@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
 
-use tokio::net::TcpStream;
+use tokio::net::TcpSocket;
 use tokio::time::timeout;
 use tsr_wire::mse::{self, KEY, MAX_CHOICE, MAX_PAD};
 use tsr_wire::peer::Handshake;
@@ -18,6 +18,8 @@ use crate::transport::{Stream, Transport};
 /// Most addresses are dead, and one that is not answers sooner.
 const CONNECT: Duration = Duration::from_secs(3);
 const HANDSHAKE: Duration = Duration::from_secs(5);
+/// Requests wait behind the blocks that are in the socket already. The system doubles this.
+const SEND_BUFFER: u32 = 64 << 10;
 
 /// A way to reach a peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +85,12 @@ async fn attempt(
     let stream = timeout(CONNECT, async {
         Ok::<_, io::Error>(match way.utp {
             false => {
-                let stream = TcpStream::connect(peer).await?;
+                let socket = match peer.is_ipv6() {
+                    true => TcpSocket::new_v6()?,
+                    false => TcpSocket::new_v4()?,
+                };
+                socket.set_send_buffer_size(SEND_BUFFER)?;
+                let stream = socket.connect(peer).await?;
                 stream.set_nodelay(true)?;
                 Stream::Tcp(stream)
             }
