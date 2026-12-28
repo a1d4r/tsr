@@ -1,4 +1,368 @@
 //! Everything about torrents that is not a wire format: peers, trackers, DHT, the scheduler and
 //! the piece cache. It hands out byte ranges of files and knows nothing of the HTTP server.
+//!
+//! All of it runs on one thread, in the tasks of a [`tokio::runtime::LocalRuntime`].
 
+mod address;
+mod announce;
+mod cache;
 pub mod http1;
+mod peer;
+mod pool;
+mod schedule;
+#[cfg(test)]
+mod simulation;
+mod state;
+mod transport;
+
+use std::fmt;
+use std::future::poll_fn;
+use std::io::{self, ErrorKind, IoSlice};
+use std::net::SocketAddr;
+use std::ops::Range;
+use std::rc::Rc;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use tokio::time::timeout;
+use tsr_wire::torrent::{Info, Torrent};
+
+pub use cache::PieceView;
+use cache::{ReaderId, SLICES, TorrentId};
+use state::{Shared, State};
+
+pub type InfoHash = [u8; 20];
+
+/// A reader waits this long for others to make room.
+const CROWDED: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// The most bytes of pieces kept in memory, all torrents together.
+    pub cache: usize,
+    /// Peers and trackers may be on this machine: for test stands.
+    pub allow_loopback: bool,
+}
+
+#[derive(Clone)]
+pub struct Engine {
+    shared: Rc<Shared>,
+}
+
+/// Why a file cannot be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    /// No such torrent, or no such file or bytes in it.
+    NotFound,
+    /// Others read so much at once that no room is left.
+    Busy,
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            OpenError::NotFound => "no such file",
+            OpenError::Busy => "too many readers for the cache",
+        })
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+/// A torrent and how it is doing.
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub hash: InfoHash,
+    /// The name, the files and the length.
+    pub info: Rc<Info>,
+    /// It has peers and holds memory. It gets closed when nobody reads it or asks about it.
+    pub open: bool,
+    /// Bytes from peers since it was added, and per second now.
+    pub downloaded: u64,
+    pub download_rate: u64,
+    pub peers: PeerCounts,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeerCounts {
+    /// Addresses known.
+    pub known: usize,
+    pub connecting: usize,
+    pub connected: usize,
+    /// Those of the connected that have every piece.
+    pub seeds: usize,
+}
+
+/// What of a torrent is in memory.
+#[derive(Clone, Debug)]
+pub struct CacheStatus {
+    pub capacity: u64,
+    /// Bytes held, in whole blocks.
+    pub filled: u64,
+    pub pieces: Vec<PieceView>,
+    /// Where each reader is and the window kept for it, as offsets in the torrent.
+    pub readers: Vec<(u64, Range<u64>)>,
+}
+
+impl Engine {
+    /// Starts an engine in the tasks of the current runtime.
+    pub fn new(config: Config) -> Engine {
+        let shared = Shared::new(config.cache, config.allow_loopback);
+        tokio::task::spawn_local(Rc::clone(&shared).run());
+        Engine { shared }
+    }
+
+    /// Adds a torrent file and connects to its peers. One known already is kept as it is.
+    pub fn add(&self, file: &[u8]) -> Result<InfoHash, String> {
+        let torrent = Torrent::parse(file)?;
+        let mut state = self.shared.state.borrow_mut();
+        let id = match state.find(&torrent.info_hash) {
+            Some(id) => id,
+            None => {
+                if !state.cache.fits(&torrent.info) {
+                    let mib = |bytes: u64| bytes.div_ceil(1 << 20);
+                    return Err(format!(
+                        "a piece of this torrent takes {} MiB and the cache has {} MiB: \
+                         start with a larger --cache",
+                        mib(torrent.info.piece_length.into()),
+                        mib(state.cache.limit()),
+                    ));
+                }
+                let mut trackers: Vec<String> = torrent.trackers.into_iter().flatten().collect();
+                trackers.sort_unstable();
+                trackers.dedup();
+                state.add(torrent.info_hash, torrent.info, trackers)
+            }
+        };
+        self.shared.open(&mut state, id, Instant::now());
+        Ok(torrent.info_hash)
+    }
+
+    /// The torrents, in the order they were added.
+    pub fn list(&self) -> Vec<Status> {
+        let state = self.shared.state.borrow();
+        let ids = state.torrents.keys();
+        ids.filter_map(|&id| status(&state, id)).collect()
+    }
+
+    /// How one torrent is doing. Asking keeps an open torrent open: players that close their
+    /// connection for a pause go on asking.
+    pub fn status(&self, hash: &InfoHash) -> Option<Status> {
+        let id = self.touch(hash)?;
+        status(&self.shared.state.borrow(), id)
+    }
+
+    /// What of a torrent is in memory. Keeps an open torrent open.
+    pub fn cache(&self, hash: &InfoHash) -> Option<CacheStatus> {
+        let id = self.touch(hash)?;
+        let state = self.shared.state.borrow();
+        let pieces: Vec<PieceView> = state.cache.pieces(id).collect();
+        Some(CacheStatus {
+            capacity: state.cache.limit(),
+            filled: pieces
+                .iter()
+                .map(|piece| u64::from(piece.held))
+                .sum::<u64>()
+                * pool::SLOT as u64,
+            pieces,
+            readers: state.cache.readers(id).collect(),
+        })
+    }
+
+    fn touch(&self, hash: &InfoHash) -> Option<TorrentId> {
+        let mut state = self.shared.state.borrow_mut();
+        let id = state.find(hash)?;
+        if state.torrents[&id].open {
+            self.shared.open(&mut state, id, Instant::now());
+        }
+        Some(id)
+    }
+
+    /// Adds addresses of peers.
+    pub fn add_peers(&self, hash: &InfoHash, peers: impl IntoIterator<Item = SocketAddr>) {
+        let id = self.shared.state.borrow().find(hash);
+        if let Some(id) = id {
+            self.shared.found(id, peers, false);
+        }
+    }
+
+    /// Closes a torrent: its readers fail, its peers are left, its memory is freed. It stays in
+    /// the list and opens again when it is read.
+    pub fn close(&self, hash: &InfoHash) {
+        let mut state = self.shared.state.borrow_mut();
+        if let Some(id) = state.find(hash) {
+            self.shared.close(&mut state, id);
+        }
+    }
+
+    /// Closes a torrent and forgets it. Says whether there was one.
+    pub fn remove(&self, hash: &InfoHash) -> bool {
+        self.close(hash);
+        let mut state = self.shared.state.borrow_mut();
+        let id = state.find(hash);
+        id.and_then(|id| state.torrents.remove(&id)).is_some()
+    }
+
+    /// Opens a reader of `range` of a file, counted as in [`Info::files`]. The range may be empty.
+    pub async fn open(
+        &self,
+        hash: &InfoHash,
+        file: usize,
+        range: Range<u64>,
+    ) -> Result<Reader, OpenError> {
+        let (reader, id) = {
+            let mut state = self.shared.state.borrow_mut();
+            let id = state.find(hash).ok_or(OpenError::NotFound)?;
+            let info = Rc::clone(&state.torrents[&id].info);
+            let file = info.files.get(file).ok_or(OpenError::NotFound)?;
+            if range.start > range.end || range.end > file.length {
+                return Err(OpenError::NotFound);
+            }
+            self.shared.open(&mut state, id, Instant::now());
+            let left = range.end - range.start;
+            if left == 0 {
+                let shared = Rc::clone(&self.shared);
+                let id = 0;
+                return Ok(Reader { shared, id, left });
+            }
+            let start = file.offset + range.start;
+            let end = file.offset + file.length;
+            let id = state.cache.open(id, start..start + left, end);
+            let shared = Rc::clone(&self.shared);
+            (Reader { shared, id, left }, id)
+        };
+        let admitted = poll_fn(|cx| {
+            let mut state = self.shared.state.borrow_mut();
+            let now = Instant::now();
+            state.cache.starve(id, now);
+            state.plan(now);
+            if state.cache.admitted(id) {
+                return Poll::Ready(Ok(()));
+            }
+            if state.cache.closed(id) {
+                return Poll::Ready(Err(OpenError::NotFound));
+            }
+            state.cache.watch(id, cx.waker());
+            Poll::Pending
+        });
+        timeout(CROWDED, admitted)
+            .await
+            .map_err(|_| OpenError::Busy)??;
+        Ok(reader)
+    }
+}
+
+fn status(state: &State, id: TorrentId) -> Option<Status> {
+    let torrent = state.torrents.get(&id)?;
+    let pieces = torrent.info.pieces.len() as u32;
+    let connected = torrent.peers.len();
+    Some(Status {
+        hash: torrent.hash,
+        info: Rc::clone(&torrent.info),
+        open: torrent.open,
+        downloaded: torrent.downloaded,
+        download_rate: torrent.rate,
+        peers: PeerCounts {
+            known: torrent.addresses.len(),
+            connecting: torrent.busy().saturating_sub(connected),
+            connected,
+            seeds: torrent
+                .peers
+                .values()
+                .filter(|peer| peer.pieces.count() == pieces)
+                .count(),
+        },
+    })
+}
+
+/// A range of a file being read. The torrent works for it until it is dropped.
+pub struct Reader {
+    shared: Rc<Shared>,
+    id: ReaderId,
+    left: u64,
+}
+
+impl Reader {
+    /// How many bytes are still to be given.
+    pub fn left(&self) -> u64 {
+        self.left
+    }
+
+    /// Waits until there is something to give. An error is final: the torrent was closed, wrong
+    /// bytes were given already, or others needed the room while this reader took nothing.
+    pub async fn ready(&mut self) -> io::Result<()> {
+        if self.left == 0 {
+            return Ok(());
+        }
+        poll_fn(|cx| {
+            let mut state = self.shared.state.borrow_mut();
+            let state = &mut *state;
+            if state.cache.closed(self.id) {
+                return Poll::Ready(Err(ErrorKind::ConnectionAborted.into()));
+            }
+            if state.cache.has_ready(self.id) {
+                return Poll::Ready(Ok(()));
+            }
+            let now = Instant::now();
+            state.cache.watch(self.id, cx.waker());
+            state.cache.starve(self.id, now);
+            if !state.cache.admitted(self.id) {
+                state.plan(now);
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    /// Waits until [`Reader::ready`] would fail.
+    pub async fn closed(&mut self) {
+        poll_fn(|cx| {
+            let mut state = self.shared.state.borrow_mut();
+            if self.left > 0 && state.cache.closed(self.id) {
+                return Poll::Ready(());
+            }
+            state.cache.watch(self.id, cx.waker());
+            Poll::Pending
+        })
+        .await
+    }
+
+    /// Hands what is ready to `write`, which says how much of it is done with. The memory may
+    /// serve other data right after, so `write` cannot keep it.
+    pub fn give(
+        &mut self,
+        write: impl FnOnce(&[IoSlice<'_>]) -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        let mut state = self.shared.state.borrow_mut();
+        let state = &mut *state;
+        let mut slices = [IoSlice::new(&[]); SLICES];
+        let count = state.cache.ready(self.id, &mut slices);
+        if count == 0 {
+            return Ok(0);
+        }
+        match write(&slices[..count]) {
+            Ok(written) => {
+                self.left -= written as u64;
+                if state.cache.advance(self.id, written as u64) {
+                    state.plan(Instant::now());
+                }
+                Ok(written)
+            }
+            Err(error) => {
+                if error.kind() == ErrorKind::WouldBlock {
+                    state.cache.block_reader(self.id, Instant::now());
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.shared.state.try_borrow_mut() {
+            state.cache.close(self.id);
+            state.plan(Instant::now());
+        }
+    }
+}
