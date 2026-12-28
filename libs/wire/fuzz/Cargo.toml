@@ -44,6 +44,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "holepunch"
+path = "fuzz_targets/holepunch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "json"
 path = "fuzz_targets/json.rs"
 test = false
