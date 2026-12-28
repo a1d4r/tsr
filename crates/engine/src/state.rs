@@ -345,7 +345,7 @@ impl Shared {
             address.failures = 0;
             address.next = Instant::now();
         }
-        let announce = torrent.announce(self);
+        let announce = torrent.announce(self, &state.cache, id);
         for tracker in &mut torrent.trackers {
             tracker.stop(self, announce);
         }
@@ -389,7 +389,7 @@ impl Shared {
             if let Some(search) = torrent.search.take() {
                 search.abort();
             }
-            let announce = torrent.announce(self);
+            let announce = torrent.announce(self, &state.cache, id);
             let strangers = |tracker: &mut Tracker| tracker.source == Source::Retracker;
             for mut tracker in torrent.trackers.extract_if(.., strangers) {
                 tracker.stop(self, announce);

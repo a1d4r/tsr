@@ -14,7 +14,7 @@ use tsr_wire::url::Url;
 
 use crate::InfoHash;
 use crate::address::{LOCAL_TRACKER, Rules};
-use crate::cache::TorrentId;
+use crate::cache::{Cache, TorrentId};
 use crate::fetch::{self, Fetched};
 use crate::state::{Shared, Source, Torrent, random};
 
@@ -40,22 +40,25 @@ const SOME: u64 = 16 << 10;
 
 impl Torrent {
     /// What to tell a tracker now.
-    pub fn announce(&self, shared: &Shared) -> Announce {
-        let length = self.info.as_ref().map_or(0, |info| info.length);
+    pub fn announce(&self, shared: &Shared, cache: &Cache, id: TorrentId) -> Announce {
+        let left = self.info.as_ref().map_or(SOME, |info| {
+            let pieces = cache.whole(id).filter_map(|piece| info.piece_size(piece));
+            info.length - pieces.map(u64::from).sum::<u64>()
+        });
         Announce {
             info_hash: self.hash,
             peer_id: shared.peer_id,
             port: shared.port,
-            uploaded: 0,
+            uploaded: self.uploaded,
             downloaded: self.downloaded,
-            left: length.saturating_sub(self.downloaded).max(SOME),
+            left,
             event: Event::Regular,
         }
     }
 }
 
 /// Announces a torrent to one tracker for as long as it is open.
-pub async fn run(shared: Rc<Shared>, torrent: TorrentId, url: String, source: Source) {
+pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source) {
     // Named by its host alone: the rest may hold the key of a user.
     let host = match Tracker::parse(&url) {
         Ok(Tracker::Http(url) | Tracker::Udp(url)) => url.host,
@@ -66,21 +69,21 @@ pub async fn run(shared: Rc<Shared>, torrent: TorrentId, url: String, source: So
     loop {
         let announce = {
             let state = shared.state.borrow();
-            let Some(torrent) = state.torrents.get(&torrent) else {
+            let Some(torrent) = state.torrents.get(&id) else {
                 return;
             };
             Announce {
                 event,
-                ..torrent.announce(&shared)
+                ..torrent.announce(&shared, &state.cache, id)
             }
         };
         let wait = match ask(&shared, &url, &announce, PATIENCE).await {
             Ok(answer) => {
                 (event, failures) = (Event::Regular, 0);
-                if let Some(torrent) = shared.state.borrow_mut().torrents.get_mut(&torrent) {
+                if let Some(torrent) = shared.state.borrow_mut().torrents.get_mut(&id) {
                     torrent.greeted(&url);
                 }
-                shared.found(torrent, answer.peers, source, private);
+                shared.found(id, answer.peers, source, private);
                 answer.interval.unwrap_or(DEFAULT_INTERVAL)
             }
             Err(error) if error.kind() == ErrorKind::Unsupported => return,

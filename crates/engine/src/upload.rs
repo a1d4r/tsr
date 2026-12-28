@@ -257,6 +257,7 @@ impl Link {
 mod tests {
     use std::net::SocketAddr;
     use std::rc::Rc;
+    use std::time::Instant;
 
     use sha1::{Digest, Sha1};
     use tokio::net::{TcpListener, TcpStream};
@@ -292,6 +293,31 @@ mod tests {
         state.cache.insert(id, info);
         drop(state);
         (shared, id)
+    }
+
+    #[test]
+    fn trackers_are_told_what_is_not_here() {
+        let (shared, id) = torrent();
+        let mut state = shared.state.borrow_mut();
+        let length = 3 * u64::from(BLOCK);
+        let reader = state.cache.open(id, 0..length, length);
+        state.plan(Instant::now());
+        let block = Block {
+            index: 1,
+            begin: 0,
+            length: BLOCK,
+        };
+        let ticket = state.cache.begin(id, &block, 1, None).unwrap();
+        let left = |state: &State| {
+            let torrent = &state.torrents[&id];
+            torrent.announce(&shared, &state.cache, id).left
+        };
+        assert_eq!(left(&state), length);
+        state.cache.filled(&ticket);
+        assert_eq!(left(&state), length - u64::from(BLOCK));
+        state.cache.close(reader);
+        state.cache.remove(id);
+        assert_eq!(left(&state), length);
     }
 
     #[tokio::test]

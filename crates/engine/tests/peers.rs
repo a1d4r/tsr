@@ -521,6 +521,8 @@ fn trackers_are_asked_through_redirects() {
         let mut reader = open(&engine, &hash, 1000..LENGTH).await;
         read(&mut reader, &film, 1000, LENGTH).await.unwrap();
         assert!(asked.borrow()[0].starts_with("GET /a?key=1&info_hash="));
+        let told = format!("&uploaded=0&downloaded=0&left={LENGTH}&");
+        assert!(asked.borrow()[0].contains(&told), "{:?}", asked.borrow()[0]);
         assert!(asked.borrow()[0].contains("&event=started"));
         engine.close(&hash);
         assert!(!engine.list()[0].open);
