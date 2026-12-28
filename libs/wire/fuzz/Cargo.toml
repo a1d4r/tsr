@@ -85,6 +85,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "pex"
+path = "fuzz_targets/pex.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "range"
 path = "fuzz_targets/range.rs"
 test = false
