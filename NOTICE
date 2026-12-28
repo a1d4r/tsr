@@ -14,3 +14,31 @@ file LICENSE). If not, see <https://www.gnu.org/licenses/>.
 
 TSR is an independent project, not affiliated with TorrServer. That name appears only to describe
 compatibility with its HTTP API.
+
+
+Origin of the code
+------------------
+
+ours
+  Copyright (C) 2026 Jyn
+  GPL-3.0-or-later
+  Taken at commit 8b5680f2 and cut to what TSR needs:
+    libs/wire/src/head.rs       crates/proto/src/http/head.rs, libs/wire/src/field.rs
+    libs/wire/src/chunked.rs    libs/wire/src/chunked.rs
+    libs/wire/src/url.rs        libs/http-client/src/url.rs
+    libs/wire/src/authority.rs  libs/wire/src/addr/text.rs
+    libs/wire/src/json.rs       libs/json/src
+    crates/engine/src/http1.rs  libs/http-client/src/http1.rs
+    app/src/file.rs             libs/journal/src/journal.rs
+
+Through ours, parts of these files follow the behaviour of:
+
+sing-box
+  https://github.com/SagerNet/sing-box
+  Copyright (C) 2022 by nekohasekai <contact-sagernet@sekai.icu>
+  GPL-3.0-or-later
+
+Go
+  https://github.com/golang/go
+  Copyright 2009 The Go Authors
+  BSD-3-Clause, LICENSES/Go.txt
