@@ -177,8 +177,8 @@ impl World {
 
     fn plan(&mut self) {
         let shift = self.cache.plan(self.now);
-        if shift.dropped {
-            self.swarm().cancel();
+        if shift.dropped || shift.jumped {
+            self.swarm().cancel(shift.jumped);
         }
         if shift != Shift::default() {
             self.swarm().fill_all();
@@ -818,6 +818,27 @@ fn a_seek_does_not_wait_behind_old_requests() {
     world.watch(player, 64, PATIENCE);
     let more = world.now - start;
     assert!(more <= 250 * MS, "the first MiB took {more:?}");
+}
+
+/// Nor does it wait for what was asked for on the way and is still wanted, but later.
+#[test]
+fn many_seeks_are_all_quick() {
+    let manner = Manner {
+        rate: 1250,
+        round_trip: 50 * MS,
+        ..FAST
+    };
+    let mut world = World::new(8192, 256, 4096, &[manner; 25]);
+    let mut random = Random(5);
+    for _ in 0..20 {
+        let player = world.play(random.below(7900) * B + 777);
+        let start = world.now;
+        world.watch(player, 64, PATIENCE);
+        let time = world.now - start;
+        assert!(time <= 120 * MS, "the first MiB took {time:?}");
+        world.watch(player, 192, PATIENCE);
+        world.stop(player);
+    }
 }
 
 /// The queue of a peer grows to what its speed and distance need, and not much further.

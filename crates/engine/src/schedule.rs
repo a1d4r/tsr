@@ -425,10 +425,7 @@ impl Swarm<'_> {
         let Some((quickest, _)) = self.peers.iter().filter_map(quick).min() else {
             return;
         };
-        for (needed_in, want) in self.cache.urgent(self.torrent) {
-            if needed_in > quickest * 2 + SOON {
-                return;
-            }
+        for (needed_in, want) in self.cache.urgent(self.torrent, quickest * 2 + SOON) {
             let left = |(&id, peer): (&PeerId, &Peer)| Some((peer.left(&want, self.now)?, id));
             let owners: Vec<_> = self.peers.iter().filter_map(left).collect();
             let Some(&(left, owner)) = owners.iter().min() else {
@@ -527,11 +524,19 @@ impl Swarm<'_> {
         }
     }
 
-    /// Cancels what is not wanted any more: a reader has moved.
-    pub fn cancel(&mut self) {
+    /// Cancels what is not wanted any more: a reader has moved. If it has `jumped`, also what can
+    /// wait: that is asked for anew after what the reader needs.
+    pub fn cancel(&mut self, jumped: bool) {
         for (&id, peer) in self.peers.iter_mut() {
             for request in &mut peer.requests {
-                if !request.cancelled && !self.cache.wants(self.torrent, &request.want) {
+                if request.cancelled {
+                    continue;
+                }
+                let wanted = self.cache.wants(self.torrent, &request.want);
+                let block = &request.want.block;
+                let later = jumped && request.begun.is_none();
+                if !wanted || later && self.cache.can_wait(self.torrent, block) {
+                    self.cache.release(self.torrent, &request.want, id);
                     request.cancelled = true;
                     peer.waiting -= 1;
                     self.orders.push(Order::Cancel(id, request.want.block));

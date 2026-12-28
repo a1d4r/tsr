@@ -376,8 +376,8 @@ impl State {
                 continue;
             }
             let mut swarm = torrent.swarm(id, &mut self.cache, now);
-            if shift.dropped {
-                swarm.cancel();
+            if shift.dropped || shift.jumped {
+                swarm.cancel(shift.jumped);
             }
             swarm.fill_all();
             torrent.send();

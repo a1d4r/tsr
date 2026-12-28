@@ -100,7 +100,7 @@ impl Trial {
         let differs = |&(at, _, other): &(u32, PeerId, u64)| at == block && other != print;
         let differs = self.versions.iter().any(differs);
         self.versions.push((block, peer, print));
-        differs && (self.suspect() || self.suspects.contains(&peer))
+        differs && self.suspect() || self.suspects.contains(&peer)
     }
 
     /// Suspects the fewest peers that explain all differences: first who takes part in most.
@@ -355,6 +355,8 @@ pub struct Shift {
     pub added: bool,
     /// Blocks that were requested are not wanted any more.
     pub dropped: bool,
+    /// There is a new reader: what it needs goes before what was requested for later.
+    pub jumped: bool,
 }
 
 /// A piece of [`Cache::pieces`].
@@ -463,6 +465,7 @@ impl Cache {
     /// The windows are to be looked at next.
     pub fn open(&mut self, torrent: TorrentId, range: Range<u64>, file_end: u64) -> ReaderId {
         self.last += 1;
+        self.shift.jumped = true;
         self.readers.push(Reader {
             id: self.last,
             torrent,
@@ -963,16 +966,9 @@ impl Cache {
         peer: PeerId,
         may: impl Fn(u32, bool) -> bool,
     ) -> Option<Found> {
-        let urgent = |key: Key| {
-            let span = self.span(key);
-            let near = |reader: &Reader| {
-                reader.pos < span.end && span.start < reader.pos.saturating_add(URGENT)
-            };
-            self.of(torrent).any(near)
-        };
         self.range(torrent, 0..u32::MAX)
             .rev()
-            .filter(|&(&key, _)| !urgent(key))
+            .filter(|&(&key, _)| !self.is_near(torrent, self.span(key)))
             .filter(|(key, piece)| {
                 piece.open && piece.missing > 0 && may(key.piece, piece.trusts(peer))
             })
@@ -1001,17 +997,19 @@ impl Cache {
                 .any(|(_, piece)| piece.open && piece.missing > 0)
     }
 
-    /// The blocks readers come to soon that are waited for, the nearest first.
-    pub fn urgent(&self, torrent: TorrentId) -> Vec<(Duration, Want)> {
+    /// The blocks waited for that readers come to within a time, if that is soon, the nearest
+    /// first.
+    pub fn urgent(&self, torrent: TorrentId, within: Duration) -> Vec<(Duration, Want)> {
         let mut urgent = Vec::new();
         for reader in self.of(torrent) {
             let length = self.piece_length(torrent);
-            let end = reader.pos + reader.covers(ZONE);
+            let end = reader.pos + reader.covers(within.min(ZONE));
             let end = end.min(reader.window.end).max(reader.pos + 1);
             let pieces = (reader.pos / length) as u32..end.div_ceil(length) as u32;
             for (&key, piece) in self.range(torrent, pieces).filter(|(_, piece)| piece.open) {
+                let start = self.span(key).start;
                 for (block, slot) in (0..).zip(&piece.blocks) {
-                    let at = self.span(key).start + u64::from(block * BLOCK);
+                    let at = start + u64::from(block * BLOCK);
                     let near = at < end && reader.pos < at + u64::from(BLOCK);
                     if near && matches!(slot.state, State::Asked | State::Filling) {
                         let want = Want {
@@ -1155,6 +1153,18 @@ impl Cache {
             .is_some_and(|piece| piece.generation == want.generation)
     }
 
+    /// Whether a reader comes to some of these bytes soon.
+    fn is_near(&self, torrent: TorrentId, bytes: Range<u64>) -> bool {
+        self.of(torrent)
+            .any(|reader| reader.pos < bytes.end && bytes.start < reader.pos.saturating_add(URGENT))
+    }
+
+    /// Whether a block can wait for what readers come to soon.
+    pub fn can_wait(&self, torrent: TorrentId, block: &Block) -> bool {
+        let start = u64::from(block.index) * self.piece_length(torrent) + u64::from(block.begin);
+        !self.is_near(torrent, start..start + u64::from(block.length))
+    }
+
     /// `peer` will not send a block it was asked for: another may be.
     pub fn release(&mut self, torrent: TorrentId, want: &Want, peer: PeerId) {
         let key = Key {
@@ -1201,6 +1211,9 @@ impl Cache {
         }
         let piece = self.pieces.get_mut(&key)?;
         let live = live.filter(|&(generation, _)| generation == piece.generation);
+        if live.is_none() && !piece.trusts(peer) {
+            return None;
+        }
         let slot = &mut piece.blocks[at as usize];
         match slot.state {
             State::Missing => piece.missing -= 1,
