@@ -2,6 +2,7 @@
 //! are given is hostile, so every length and offset is checked before it is used.
 
 pub mod authority;
+pub mod bencode;
 pub mod chunked;
 pub mod head;
 pub mod json;
