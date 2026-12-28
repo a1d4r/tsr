@@ -16,8 +16,9 @@ use crate::schedule::Pieces;
 use crate::state::{Shared, State};
 use crate::transport::Transport;
 
-const CONNECT: Duration = Duration::from_secs(5);
-const HANDSHAKE: Duration = Duration::from_secs(10);
+/// Most addresses are dead, and one that is not answers sooner.
+const CONNECT: Duration = Duration::from_secs(3);
+const HANDSHAKE: Duration = Duration::from_secs(5);
 /// Peers say something every two minutes.
 const QUIET: Duration = Duration::from_secs(150);
 const KEEP_ALIVE: Duration = Duration::from_secs(100);

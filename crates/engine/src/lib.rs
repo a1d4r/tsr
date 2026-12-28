@@ -30,7 +30,7 @@ use tsr_wire::torrent::{Info, Torrent};
 
 pub use cache::PieceView;
 use cache::{ReaderId, SLICES, TorrentId};
-use state::{Shared, State};
+use state::{Shared, Source, State};
 
 pub type InfoHash = [u8; 20];
 
@@ -183,7 +183,7 @@ impl Engine {
     pub fn add_peers(&self, hash: &InfoHash, peers: impl IntoIterator<Item = SocketAddr>) {
         let id = self.shared.state.borrow().find(hash);
         if let Some(id) = id {
-            self.shared.found(id, peers, false);
+            self.shared.found(id, peers, Source::Tracker, false);
         }
     }
 

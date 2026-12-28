@@ -79,6 +79,8 @@ struct Manner {
     repeats_unchoke: bool,
     /// Before that it chokes every time.
     flaps: bool,
+    /// It hangs up when it was asked for nothing for this long.
+    impatient: Option<Duration>,
     /// The only piece it has not.
     lacks: Option<u32>,
     /// It sends nothing for this long after so many blocks, once.
@@ -147,14 +149,18 @@ async fn serve(mut stream: TcpStream, film: &[u8], manner: Manner) -> io::Result
     loop {
         // Requests are read as they come; one block is sent between two looks at them.
         let wait = if queue.is_empty() {
-            Duration::from_secs(60)
+            manner.impatient.unwrap_or(Duration::from_secs(60))
         } else {
             Duration::ZERO
         };
-        if let Ok(count) = timeout(wait, stream.read_buf(&mut input)).await
-            && count? == 0
-        {
-            return Ok(());
+        match timeout(wait, stream.read_buf(&mut input)).await {
+            Ok(count) => {
+                if count? == 0 {
+                    return Ok(());
+                }
+            }
+            Err(_) if queue.is_empty() => return Ok(()),
+            Err(_) => {}
         }
         loop {
             let used = match parse(&input).unwrap() {
@@ -545,6 +551,30 @@ fn a_peer_that_repeats_unchoke_does_not_get_every_request() {
 }
 
 #[test]
+fn peers_that_left_an_idle_player_are_back_at_once() {
+    run(async {
+        let film = film();
+        let engine = engine(4 * PIECE);
+        let hash = engine.add(&torrent(&film, "")).unwrap();
+        let impatient = Manner {
+            impatient: Some(Duration::from_millis(100)),
+            ..Manner::default()
+        };
+        swarm(&film, &engine, &hash, &[impatient; 2]).await;
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        read(&mut reader, &film, 0, PIECE).await.unwrap();
+        // They were connected to again and left again, and are given a rest.
+        sleep(Duration::from_secs(3)).await;
+        assert_eq!(engine.status(&hash).unwrap().peers.connected, 0);
+        let rest = read(&mut reader, &film, PIECE, LENGTH);
+        timeout(Duration::from_secs(4), rest)
+            .await
+            .unwrap()
+            .unwrap();
+    });
+}
+
+#[test]
 fn a_near_peer_that_refuses_does_not_keep_others_from_the_last_blocks() {
     run(async {
         let film = film();
@@ -585,6 +615,24 @@ fn a_peer_that_paused_is_asked_again_for_what_only_it_has() {
         let mut reader = open(&engine, &hash, 0..LENGTH).await;
         let all = read(&mut reader, &film, 0, LENGTH);
         timeout(Duration::from_secs(8), all).await.unwrap().unwrap();
+    });
+}
+
+#[test]
+fn new_addresses_are_tried_after_many_dead_ones() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(&torrent(&film, "")).unwrap();
+        let dead = (1..=500).map(|port| SocketAddr::from(([127, 9, 9, 9], port)));
+        engine.add_peers(&hash, dead);
+        swarm(&film, &engine, &hash, &[Manner::default()]).await;
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        let some = read(&mut reader, &film, 0, PIECE);
+        timeout(Duration::from_secs(10), some)
+            .await
+            .unwrap()
+            .unwrap();
     });
 }
 

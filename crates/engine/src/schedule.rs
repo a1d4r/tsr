@@ -108,6 +108,8 @@ pub struct Peer {
     snubbed: bool,
     /// Pieces it says it has and does not give.
     refused: BTreeSet<u32>,
+    /// It has choked us since then, as seen by the ticks.
+    choked_since: Option<Instant>,
     /// The shortest wait for a block.
     round_trip: Option<Duration>,
     /// The time between two blocks while it had more to send, and when the last one came.
@@ -132,6 +134,7 @@ impl Default for Peer {
             starved: false,
             snubbed: false,
             refused: BTreeSet::new(),
+            choked_since: None,
             round_trip: None,
             pace: None,
             last: None,
@@ -230,6 +233,12 @@ impl Peer {
     /// Whether a block asked of this peer may be counted on.
     fn sends(&self) -> bool {
         !self.choked && !self.snubbed
+    }
+
+    /// How long it has choked us.
+    pub fn choked_for(&self, now: Instant) -> Duration {
+        self.choked_since
+            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since))
     }
 
     /// Whether the peer was asked for this block, cancelled since or not.
@@ -552,6 +561,7 @@ impl Swarm<'_> {
             return;
         };
         peer.choked = false;
+        peer.choked_since = None;
         // Peers come one after another, and the first is not to take all that is needed first.
         // The next tick shares out the rest.
         for _ in peer.waiting..DEPTH.0.min(peer.limit) {
@@ -611,6 +621,9 @@ impl Swarm<'_> {
             let silence = peer.silent.map_or(Duration::ZERO, age);
             if silence > GONE {
                 gone.push(id);
+            }
+            if peer.choked {
+                peer.choked_since.get_or_insert(now);
             }
             let (mut old, mut begun) = (LOST, GONE);
             if silence > patience && peer.waiting > 0 {

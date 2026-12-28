@@ -829,6 +829,14 @@ impl Cache {
             })
     }
 
+    /// Whether there are blocks nobody was asked for though a reader comes to them.
+    pub fn lacks(&self, torrent: TorrentId) -> bool {
+        self.of(torrent).next().is_some()
+            && self
+                .range(torrent, 0..u32::MAX)
+                .any(|(_, piece)| piece.open && piece.missing > 0)
+    }
+
     /// The blocks waited for that readers come to within a time, if that is soon, the nearest
     /// first.
     pub fn urgent(&self, torrent: TorrentId, within: Duration) -> Vec<(Duration, Want)> {

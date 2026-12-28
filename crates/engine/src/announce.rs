@@ -13,7 +13,7 @@ use tsr_wire::url::Url;
 use crate::address::{LOCAL_TRACKER, Rules};
 use crate::cache::TorrentId;
 use crate::http1::{Body, read_head};
-use crate::state::{Shared, Torrent};
+use crate::state::{Shared, Source, Torrent};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 const FAREWELL: Duration = Duration::from_secs(5);
@@ -60,7 +60,7 @@ pub async fn run(shared: Rc<Shared>, torrent: TorrentId, url: String) {
         let wait = match answer {
             Ok(answer) => {
                 (event, failures) = (Event::Regular, 0);
-                shared.found(torrent, answer.peers, private);
+                shared.found(torrent, answer.peers, Source::Tracker, private);
                 answer.interval.unwrap_or(DEFAULT_INTERVAL)
             }
             Err(error) if error.kind() == ErrorKind::Unsupported => return,
