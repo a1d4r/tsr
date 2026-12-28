@@ -34,7 +34,7 @@ cargo test --locked
 cargo deny check
 ```
 
-Фаззинг разборщиков - в `libs/wire/fuzz`, стенд для сравнения с TorrServer - в `tests/bench`.
+Фаззинг разборщиков: `libs/wire/fuzz/run.sh 60` (нужны `cargo-fuzz` и nightly). Стенд для сравнения с TorrServer - в `tests/bench`.
 
 ## Лицензия
 
