@@ -1,5 +1,5 @@
 // btbench is the load side of the stand: data generator,
-// plaintext BitTorrent seeder with an HTTP tracker, and a verifying HTTP client.
+// BitTorrent seeder with an HTTP tracker, and a verifying HTTP client.
 package main
 
 import (
@@ -26,6 +26,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/anacrolix/utp"
 )
 
 const announceURL = "http://127.0.0.1:7000/announce"
@@ -115,6 +117,7 @@ type request struct {
 type seeder struct {
 	data   []byte
 	hashes map[[20]byte]int
+	infos  map[[20]byte][]byte // given to peers that ask, if there are any
 	rate   float64
 	delay  time.Duration
 	split  time.Duration
@@ -129,27 +132,41 @@ func seed(args []string) {
 	rate := fs.Float64("rate", 0, "bytes/s per connection, 0 = unlimited")
 	delay := fs.Duration("delay", 0, "emulated round trip time")
 	split := fs.Duration("split", 0, "send every block in two halves this far apart")
+	modes := fs.String("modes", "any", "what the peers take, in turns: any, open, mse, utp, utp-mse; 'any' is TCP with either handshake")
+	metadata := fs.Bool("metadata", false, "give the info dictionary, for magnet links")
 	fs.Parse(args)
 
-	s := &seeder{data: mmap(*file), hashes: map[[20]byte]int{}, rate: *rate, delay: *delay, split: *split}
+	s := &seeder{data: mmap(*file), hashes: map[[20]byte]int{}, infos: map[[20]byte][]byte{}, rate: *rate, delay: *delay, split: *split}
 	for _, mib := range []int{1, 4, 16} {
 		t, err := os.ReadFile(fmt.Sprintf("%s.%dm.torrent", *file, mib))
 		must(err)
 		i := bytes.Index(t, []byte("4:info")) + 6
-		s.hashes[sha1.Sum(t[i:len(t)-1])] = mib << 20
+		hash := sha1.Sum(t[i : len(t)-1])
+		s.hashes[hash] = mib << 20
+		if *metadata {
+			s.infos[hash] = t[i : len(t)-1]
+		}
 	}
 	var compact []byte
+	kinds := strings.Split(*modes, ",")
 	for i := 1; i <= *peers; i++ {
+		mode := kinds[(i-1)%len(kinds)]
 		// The second octet differs so BEP 40 priorities never collide in TorrServer.
 		ip := net.IPv4(127, byte(i), 0, 1).To4()
-		ln, err := net.Listen("tcp4", net.JoinHostPort(ip.String(), "6881"))
+		var ln net.Listener
+		var err error
+		if strings.HasPrefix(mode, "utp") {
+			ln, err = utp.NewSocket("udp4", net.JoinHostPort(ip.String(), "6881"))
+		} else {
+			ln, err = net.Listen("tcp4", net.JoinHostPort(ip.String(), "6881"))
+		}
 		must(err)
 		compact = append(append(compact, ip...), 6881>>8, 6881&0xff)
 		go func() {
 			for {
 				c, err := ln.Accept()
 				must(err)
-				go s.serve(c)
+				go s.serve(c, mode)
 			}
 		}()
 	}
@@ -162,7 +179,7 @@ func seed(args []string) {
 	must(http.ListenAndServe("127.0.0.1:7000", nil))
 }
 
-func (s *seeder) serve(c net.Conn) {
+func (s *seeder) serve(c net.Conn, mode string) {
 	defer c.Close()
 	time.Sleep(s.delay)
 	r := bufio.NewReaderSize(c, 64<<10)
@@ -171,24 +188,36 @@ func (s *seeder) serve(c net.Conn) {
 		return
 	}
 	if string(start) != "\x13BitTorrent protocol" {
-		plain, err := s.acceptMSE(c, r)
+		if mode == "open" {
+			return
+		}
+		secret, err := s.acceptMSE(c, r, strings.HasSuffix(mode, "mse"))
 		if err != nil {
 			return
 		}
-		r = bufio.NewReaderSize(plain, 64<<10)
+		c = secret
+		r = bufio.NewReaderSize(c, 64<<10)
+	} else if strings.HasSuffix(mode, "mse") {
+		return
 	}
 	var hs [68]byte
 	if _, err := io.ReadFull(r, hs[:]); err != nil {
 		return
 	}
-	pieceLen, ok := s.hashes[[20]byte(hs[28:48])]
+	hash := [20]byte(hs[28:48])
+	pieceLen, ok := s.hashes[hash]
 	if !ok {
 		return
 	}
+	info := s.infos[hash]
+	extended := hs[25]&0x10 != 0 && info != nil
 	time.Sleep(s.delay)
 	clear(hs[20:28])
 	copy(hs[48:], fmt.Sprintf("-BB0001-%012d", rand.IntN(1e12)))
 	n := (len(s.data) + pieceLen - 1) / pieceLen
+	if extended {
+		hs[25] |= 0x10
+	}
 	msg := append([]byte{}, hs[:]...)
 	msg = binary.BigEndian.AppendUint32(msg, uint32(1+(n+7)/8))
 	msg = append(msg, 5)
@@ -197,6 +226,9 @@ func (s *seeder) serve(c net.Conn) {
 		bits[i/8] |= 0x80 >> (i % 8)
 	}
 	msg = append(msg, bits...)
+	if extended {
+		msg = appendExtended(msg, 0, fmt.Sprintf("d1:md11:ut_metadatai1ee13:metadata_sizei%de4:reqqi250ee", len(info)), nil)
+	}
 	if _, err := c.Write(msg); err != nil {
 		return
 	}
@@ -268,6 +300,7 @@ func (s *seeder) serve(c net.Conn) {
 		}
 	}()
 
+	var theirs byte // the id the other side takes ut_metadata under
 	for {
 		var hdr [5]byte
 		if _, err := io.ReadFull(r, hdr[:4]); err != nil {
@@ -282,6 +315,16 @@ func (s *seeder) serve(c net.Conn) {
 		}
 		if _, err := io.ReadFull(r, hdr[4:]); err != nil {
 			return
+		}
+		if hdr[4] == 20 {
+			body := make([]byte, l-1)
+			if _, err := io.ReadFull(r, body); err != nil {
+				return
+			}
+			if err := metadata(c, body, info, &theirs); err != nil {
+				return
+			}
+			continue
 		}
 		if hdr[4] != 6 && hdr[4] != 8 {
 			if _, err := r.Discard(int(l - 1)); err != nil {
@@ -314,6 +357,34 @@ func (s *seeder) serve(c net.Conn) {
 		mu.Unlock()
 		cond.Signal()
 	}
+}
+
+func appendExtended(msg []byte, id byte, dict string, data []byte) []byte {
+	msg = binary.BigEndian.AppendUint32(msg, uint32(2+len(dict)+len(data)))
+	return append(append(append(msg, 20, id), dict...), data...)
+}
+
+// metadata reads an extended message and answers a request for a part of the info dictionary.
+func metadata(c net.Conn, body, info []byte, theirs *byte) error {
+	number := func(key string) int {
+		_, rest, _ := bytes.Cut(body, []byte(key+"i"))
+		digits, _, _ := bytes.Cut(rest, []byte("e"))
+		n, _ := strconv.Atoi(string(digits))
+		return n
+	}
+	if body[0] == 0 {
+		*theirs = byte(number("11:ut_metadata"))
+		return nil
+	}
+	piece := number("5:piece")
+	if *theirs == 0 || number("8:msg_type") != 0 || piece < 0 || piece*(16<<10) >= len(info) {
+		return nil
+	}
+	part := info[piece*(16<<10):]
+	part = part[:min(len(part), 16<<10)]
+	dict := fmt.Sprintf("d8:msg_typei1e5:piecei%de10:total_sizei%dee", piece, len(info))
+	_, err := c.Write(appendExtended(nil, *theirs, dict, part))
+	return err
 }
 
 type result struct {

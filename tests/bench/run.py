@@ -7,7 +7,7 @@ Everything runs in a private network namespace with only loopback, so DHT,
 public trackers and UPnP are unreachable. DIR must hold bin/btbench,
 data/test.mkv (btbench gen) and the server binaries, torrserver and tsr.
 """
-import argparse, json, os, shutil, signal, statistics, subprocess, sys, threading, time, urllib.error, urllib.request
+import argparse, hashlib, json, os, shutil, signal, statistics, subprocess, sys, threading, time, urllib.error, urllib.request
 from pathlib import Path
 
 MIB = 1 << 20
@@ -59,6 +59,11 @@ class TorrServer:
         r = json.loads(http("POST", self.base + "/torrent/upload", body, f"multipart/form-data; boundary={b}"))
         self.hash = r["hash"]
 
+    def add_magnet(self, torrent):
+        self.hash = hashlib.sha1(torrent[torrent.index(b"4:info") + 6:-1]).hexdigest()
+        link = f"magnet:?xt=urn:btih:{self.hash}&tr=http%3A%2F%2F127.0.0.1%3A7000%2Fannounce"
+        http("POST", self.base + "/torrents", json.dumps({"action": "add", "link": link}).encode(), timeout=60)
+
     def url(self):
         return f"{self.base}/stream/test.mkv?link={self.hash}&index=1&play"
 
@@ -93,6 +98,10 @@ SCENARIOS = {
     # 1.5 times the bitrate in all: what waits for whole pieces runs dry here.
     "swarm-tight": (["-peers", "25", "-rate", "150000", "-delay", "50ms"], "get",
                     ["-rate", "2.5e6", "-len", str(80 * 10**6)], 0),
+    # One way to connect each, and all of them; the torrent is added by a magnet link.
+    **{f"magnet-{modes}": ([*SWARM, "-modes", modes.replace("+", ","), "-metadata"], "get",
+                           ["-rate", "5e6", "-len", str(100 * 10**6)], 0)
+       for modes in ("open", "mse", "utp", "utp-mse", "any+open+mse+utp+utp-mse")},
     "swarm-paced": (SWARM, "get", ["-rate", "5e6", "-len", str(330 * 10**6)], 0),
 }
 
@@ -175,7 +184,8 @@ class Stand:
             p.wait()
 
     def add(self, piece):
-        self.srv.add(Path(f"{self.data}.{piece}m.torrent").read_bytes())
+        add = self.srv.add_magnet if "-metadata" in self.seeder_args else self.srv.add
+        add(Path(f"{self.data}.{piece}m.torrent").read_bytes())
 
 
 def private_network():
