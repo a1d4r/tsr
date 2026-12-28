@@ -6,6 +6,7 @@
 mod address;
 mod announce;
 mod cache;
+pub mod dht;
 pub mod http1;
 mod peer;
 mod pool;
