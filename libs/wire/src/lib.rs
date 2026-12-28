@@ -8,5 +8,6 @@ pub mod extension;
 pub mod head;
 pub mod json;
 pub mod peer;
+pub mod range;
 pub mod torrent;
 pub mod url;
