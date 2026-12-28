@@ -1,0 +1,193 @@
+//! What stands before a peer to make it one that takes only encrypted connections, or only uTP.
+
+use std::cell::Cell;
+use std::io::{self, IoSlice, IoSliceMut};
+use std::net::SocketAddr;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use sha1::{Digest, Sha1};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::task::spawn_local;
+use tsr_utp::{connection::Connection, packet};
+use tsr_wire::mse::{KEY, Rc4};
+use tsr_wire::peer::Handshake;
+
+pub const PLAIN: u8 = 1;
+pub const RC4: u8 = 2;
+
+/// Takes encrypted handshakes, chooses this method and counts the connections it hung up on.
+pub async fn encrypted(
+    peer: SocketAddr,
+    hash: [u8; 20],
+    method: u8,
+) -> (SocketAddr, Rc<Cell<usize>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let refused = Rc::new(Cell::new(0));
+    let count = Rc::clone(&refused);
+    spawn_local(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let count = Rc::clone(&count);
+            spawn_local(async move {
+                if stream.peek(&mut [0]).await.is_ok() {
+                    let _ = decrypt(stream, peer, hash, method, &count).await;
+                }
+            });
+        }
+    });
+    (address, refused)
+}
+
+fn hashed(parts: &[&[u8]]) -> [u8; 20] {
+    let mut hash = Sha1::new();
+    parts.iter().for_each(|part| hash.update(part));
+    hash.finalize().into()
+}
+
+async fn decrypt(
+    mut stream: TcpStream,
+    peer: SocketAddr,
+    hash: [u8; 20],
+    method: u8,
+    refused: &Cell<usize>,
+) -> io::Result<()> {
+    let mut first = [0; 20];
+    stream.read_exact(&mut first).await?;
+    if first == *b"\x13BitTorrent protocol" {
+        refused.set(refused.get() + 1);
+        return Ok(());
+    }
+    // The key 1 makes the shared secret 1, whatever the other key is.
+    let mut key = [0; KEY];
+    key[KEY - 1] = 1;
+    let shared = key;
+    stream.write_all(&[&key[..], &[3; 100]].concat()).await?;
+    let mark = hashed(&[b"req1", &shared]);
+    let mut input = Vec::new();
+    let start = loop {
+        assert!(stream.read_buf(&mut input).await? > 0);
+        if let Some(at) = input.windows(20).position(|bytes| bytes == mark) {
+            break at + 40;
+        }
+    };
+    let mut receive = Rc4::new(&hashed(&[b"keyA", &shared, &hash]));
+    let mut send = Rc4::new(&hashed(&[b"keyB", &shared, &hash]));
+    while input.len() < start + 14 {
+        assert!(stream.read_buf(&mut input).await? > 0);
+    }
+    input.drain(..start);
+    receive.apply(&mut input[..14]);
+    assert_eq!(input[..12], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3]);
+    let pad = usize::from(u16::from_be_bytes([input[12], input[13]]));
+    let whole = 14 + pad + 2 + Handshake::LEN;
+    while input.len() < whole {
+        assert!(stream.read_buf(&mut input).await? > 0);
+    }
+    assert_eq!(input.len(), whole, "more was sent before the choice");
+    receive.apply(&mut input[14..]);
+    let mut to = TcpStream::connect(peer).await?;
+    to.write_all(&input[16 + pad..]).await?;
+    let mut answer = [&[0; 11][..], &[method, 0, 5], &[9; 5]].concat();
+    send.apply(&mut answer);
+    stream.write_all(&answer).await?;
+    let (from, into) = stream.into_split();
+    let (back, forth) = to.into_split();
+    let secret = |cipher| (method == RC4).then_some(cipher);
+    spawn_local(pump(from, forth, secret(receive)));
+    pump(back, into, secret(send)).await
+}
+
+async fn pump(
+    mut from: OwnedReadHalf,
+    mut to: OwnedWriteHalf,
+    mut cipher: Option<Rc4>,
+) -> io::Result<()> {
+    let mut buffer = vec![0; 5000];
+    loop {
+        let count = from.read(&mut buffer).await?;
+        if count == 0 {
+            return to.shutdown().await;
+        }
+        if let Some(cipher) = &mut cipher {
+            cipher.apply(&mut buffer[..count]);
+        }
+        to.write_all(&buffer[..count]).await?;
+    }
+}
+
+/// Takes connections over uTP, one at a time.
+pub async fn utp(peer: SocketAddr) -> SocketAddr {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    spawn_local(async move {
+        let mut datagram = vec![0; 1 << 16];
+        let (mut length, mut from) = socket.recv_from(&mut datagram).await.unwrap();
+        loop {
+            let packet = packet::parse(&datagram[..length]).unwrap();
+            if packet.header.kind == packet::Kind::Syn {
+                let mut connection = Connection::accept(&packet.header, 77, 0);
+                let to = TcpStream::connect(peer).await.unwrap();
+                let _ = carry(&socket, from, &mut connection, to).await;
+                if let Some(reset) = connection.abort(0) {
+                    let _ = socket.try_send_to(&reset, from);
+                }
+            }
+            (length, from) = socket.recv_from(&mut datagram).await.unwrap();
+        }
+    });
+    address
+}
+
+async fn carry(
+    socket: &UdpSocket,
+    peer: SocketAddr,
+    connection: &mut Connection,
+    mut to: TcpStream,
+) -> io::Result<()> {
+    let epoch = Instant::now();
+    let mut datagram = vec![0; 1 << 16];
+    let mut buffer = vec![0; 1 << 14];
+    let mut unsent = Vec::new();
+    connection.set_limit(1 << 20);
+    loop {
+        let now = epoch.elapsed().as_micros() as u64;
+        connection.expire(now);
+        while let Ok(count) = connection.read(&mut [IoSliceMut::new(&mut buffer)]) {
+            if count == 0 {
+                return Ok(());
+            }
+            to.write_all(&buffer[..count]).await?;
+        }
+        if !unsent.is_empty()
+            && let Ok(count) = connection.write(&[IoSlice::new(&unsent)])
+        {
+            unsent.drain(..count);
+        }
+        connection.flush(now, &mut |datagram| {
+            socket.try_send_to(datagram, peer).is_ok()
+        });
+        if connection.error().is_some() {
+            return Ok(());
+        }
+        tokio::select! {
+            received = socket.recv_from(&mut datagram) => {
+                let (length, _) = received?;
+                if let Some(packet) = packet::parse(&datagram[..length]) {
+                    connection.receive(&packet, epoch.elapsed().as_micros() as u64);
+                }
+            }
+            count = to.read(&mut buffer), if unsent.is_empty() => {
+                let count = count?;
+                if count == 0 {
+                    return Ok(());
+                }
+                unsent.extend(&buffer[..count]);
+            }
+            () = tokio::time::sleep(Duration::from_millis(5)) => {}
+        }
+    }
+}

@@ -3,18 +3,21 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::io::{ErrorKind, IoSlice};
-use std::net::SocketAddr;
+use std::io::{self, ErrorKind};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
+use tsr_utp::Endpoint;
 use tsr_wire::peer::Message;
 use tsr_wire::torrent::Info;
 
 use crate::address::Rules;
 use crate::cache::{Cache, PeerId, Shift, TorrentId};
+use crate::connect::Way;
 use crate::schedule::{MAX_SPARE, Order, Peer, Peers, Swarm};
 use crate::transport::Transport;
 use crate::{InfoHash, announce, peer};
@@ -33,6 +36,8 @@ const REST: Duration = Duration::from_secs(60);
 const CHOKED: Duration = Duration::from_secs(60);
 /// A torrent nobody reads or asks about is closed after this long.
 const UNUSED: Duration = Duration::from_secs(30);
+/// What the connections of a uTP socket may hold together.
+const UTP_MEMORY: usize = 4 << 20;
 const TICK: Duration = Duration::from_millis(100);
 /// Ticks in a second.
 const SECOND: u32 = 10;
@@ -45,6 +50,8 @@ pub struct Shared {
     /// The port told to trackers. Nothing listens there yet.
     pub port: u16,
     pub loopback: bool,
+    /// The uTP sockets for IPv4 and IPv6, while a torrent is open.
+    utp: RefCell<[Option<Rc<Endpoint>>; 2]>,
     /// A torrent was opened: the clock has to run.
     opened: Notify,
 }
@@ -84,6 +91,8 @@ pub struct Link {
     pub transport: Rc<Transport>,
     /// Messages not sent yet.
     pub out: Vec<u8>,
+    /// How much of `out` is ready for the socket.
+    sealed: usize,
     /// There is something in `out` that the socket did not take.
     pub stuck: Rc<Notify>,
     task: Option<AbortHandle>,
@@ -104,6 +113,8 @@ pub struct Address {
     /// one.
     id: PeerId,
     source: Source,
+    /// How it was reached the last time.
+    pub way: Option<Way>,
     task: Option<AbortHandle>,
     /// Which attempt the task is.
     attempt: u64,
@@ -145,8 +156,27 @@ impl Shared {
             peer_id,
             port: 49152 + (random() % 16384) as u16,
             loopback,
+            utp: RefCell::default(),
             opened: Notify::new(),
         })
+    }
+
+    /// The uTP socket for a family of addresses.
+    pub fn utp(&self, v6: bool) -> io::Result<Rc<Endpoint>> {
+        let mut sockets = self.utp.borrow_mut();
+        let socket = &mut sockets[usize::from(v6)];
+        if let Some(socket) = socket {
+            return Ok(Rc::clone(socket));
+        }
+        let any: IpAddr = match v6 {
+            true => Ipv6Addr::UNSPECIFIED.into(),
+            false => Ipv4Addr::UNSPECIFIED.into(),
+        };
+        let bound = std::net::UdpSocket::bind((any, 0))?;
+        bound.set_nonblocking(true)?;
+        let endpoint = Rc::new(Endpoint::new(UdpSocket::from_std(bound)?, UTP_MEMORY));
+        *socket = Some(Rc::clone(&endpoint));
+        Ok(endpoint)
     }
 
     /// Runs the clock while a torrent is open.
@@ -255,6 +285,9 @@ impl Shared {
             let farewell = announce::stop(Rc::clone(self), torrent.announce(self), url.clone());
             tokio::task::spawn_local(farewell);
         }
+        if !state.torrents.values().any(|torrent| torrent.open) {
+            self.utp.take();
+        }
     }
 
     /// Adds addresses of peers and connects to them as far as there is room.
@@ -286,6 +319,7 @@ impl Shared {
                 let address = Address {
                     id: state.last_peer,
                     source,
+                    way: None,
                     task: None,
                     attempt: 0,
                     failures: 0,
@@ -325,7 +359,7 @@ impl Shared {
         for (&peer, address) in idle.into_iter().take(MAX_PEERS - busy) {
             *attempts += 1;
             address.attempt = *attempts;
-            let task = peer::run(Rc::clone(self), id, peer, *attempts);
+            let task = peer::run(Rc::clone(self), id, peer, address.way, *attempts);
             address.task = Some(tokio::task::spawn_local(task).abort_handle());
         }
     }
@@ -389,17 +423,19 @@ impl State {
         &mut self,
         id: TorrentId,
         address: SocketAddr,
+        way: Way,
         link: Rc<Transport>,
     ) -> Option<PeerId> {
         let torrent = self.torrents.get_mut(&id).filter(|torrent| torrent.open)?;
         let entry = torrent.addresses.get_mut(&address)?;
-        (entry.failures, entry.worked) = (0, false);
+        (entry.failures, entry.worked, entry.way) = (0, false, Some(way));
         let peer = entry.id;
         torrent.peers.insert(peer, Default::default());
         let link = Link {
             address,
             transport: link,
             out: Vec::new(),
+            sealed: 0,
             stuck: Rc::new(Notify::new()),
             task: entry.task.clone(),
         };
@@ -432,7 +468,10 @@ impl State {
                 Some(_) => REST,
                 None => Duration::from_secs(1 << entry.failures.min(BACKOFF)),
             };
-        entry.failures += u32::from(peer.is_none());
+        if peer.is_none() {
+            entry.failures += 1;
+            entry.way = None;
+        }
         if let Some(peer) = peer.filter(|peer| torrent.links.remove(peer).is_some()) {
             torrent.swarm(id, &mut self.cache, now).leave(peer);
         }
@@ -549,24 +588,24 @@ impl Torrent {
 impl Link {
     /// Whether everything was sent. An error is left to the reading side, which gets it too.
     pub fn flush(&mut self) -> bool {
+        self.transport.seal(&mut self.out[self.sealed..]);
+        self.sealed = self.out.len();
         while !self.out.is_empty() {
-            match self
-                .transport
-                .try_write_vectored(&[IoSlice::new(&self.out)])
-            {
+            match self.transport.try_write(&self.out) {
                 Ok(count) => {
                     self.out.drain(..count);
                 }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return false,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                 Err(_) => self.out.clear(),
             }
         }
-        true
+        self.sealed = self.out.len();
+        self.out.is_empty()
     }
 }
 
 /// A number nobody can guess: the keys of a new hash map are such.
-fn random() -> u64 {
+pub fn random() -> u64 {
     use std::hash::{BuildHasher, RandomState};
     RandomState::new().hash_one(0)
 }

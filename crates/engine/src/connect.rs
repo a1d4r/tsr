@@ -1,0 +1,161 @@
+//! Getting through to a peer: over TCP or uTP, in the open or with an encrypted handshake.
+
+use std::cell::RefCell;
+use std::io::{self, ErrorKind};
+use std::iter;
+use std::net::SocketAddr;
+use std::pin::pin;
+use std::time::Duration;
+
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+use tsr_wire::mse::{self, KEY, MAX_CHOICE, MAX_PAD};
+use tsr_wire::peer::Handshake;
+
+use crate::state::{Shared, random};
+use crate::transport::{Stream, Transport};
+
+/// Most addresses are dead, and one that is not answers sooner.
+const CONNECT: Duration = Duration::from_secs(3);
+const HANDSHAKE: Duration = Duration::from_secs(5);
+
+/// A way to reach a peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Way {
+    pub utp: bool,
+    pub encrypted: bool,
+}
+
+/// A peer that has answered with its handshake.
+pub struct Met {
+    pub transport: Transport,
+    pub theirs: Handshake,
+    /// What came right after the handshake.
+    pub rest: Vec<u8>,
+    pub way: Way,
+}
+
+/// Goes the way that worked the last time. If none is known, tries TCP and uTP at once, as a
+/// third of the peers has only one of them, and takes the first to answer.
+pub async fn meet(
+    shared: &Shared,
+    peer: SocketAddr,
+    ours: &Handshake,
+    known: Option<Way>,
+) -> io::Result<Met> {
+    if let Some(way) = known {
+        return attempt(shared, peer, ours, way).await?;
+    }
+    let mut tcp = pin!(persuade(shared, peer, ours, false));
+    let mut utp = pin!(persuade(shared, peer, ours, true));
+    tokio::select! {
+        Ok(met) = &mut tcp => Ok(met),
+        Ok(met) = &mut utp => Ok(met),
+        else => Err(ErrorKind::HostUnreachable.into()),
+    }
+}
+
+/// Few peers want encryption, and it costs both sides: only those that hang up on an open
+/// handshake are offered it.
+async fn persuade(
+    shared: &Shared,
+    peer: SocketAddr,
+    ours: &Handshake,
+    utp: bool,
+) -> io::Result<Met> {
+    let way = |encrypted| Way { utp, encrypted };
+    match attempt(shared, peer, ours, way(false)).await? {
+        Err(error) if error.kind() != ErrorKind::InvalidData => {
+            attempt(shared, peer, ours, way(true)).await?
+        }
+        met => met,
+    }
+}
+
+/// The outer error is that of a peer that did not answer, the inner of one that hung up or
+/// answered something else.
+async fn attempt(
+    shared: &Shared,
+    peer: SocketAddr,
+    ours: &Handshake,
+    way: Way,
+) -> io::Result<io::Result<Met>> {
+    let stream = timeout(CONNECT, async {
+        Ok::<_, io::Error>(match way.utp {
+            false => {
+                let stream = TcpStream::connect(peer).await?;
+                stream.set_nodelay(true)?;
+                Stream::Tcp(stream)
+            }
+            true => Stream::Utp(shared.utp(peer.is_ipv6())?.connect(peer).await?),
+        })
+    })
+    .await??;
+    let shake = shake_hands(Transport::new(stream), ours, way);
+    Ok(timeout(HANDSHAKE, shake).await?)
+}
+
+async fn shake_hands(mut transport: Transport, ours: &Handshake, way: Way) -> io::Result<Met> {
+    let mut input = Vec::new();
+    if way.encrypted {
+        input = encrypt(&mut transport, ours).await?;
+    } else {
+        transport.write_all(&ours.encode()).await?;
+    }
+    while input.len() < Handshake::LEN {
+        transport.read_more(&mut input, Handshake::LEN).await?;
+    }
+    let rest = input.split_off(Handshake::LEN);
+    let theirs = input.first_chunk().map(Handshake::parse);
+    let theirs = theirs.unwrap_or(Err("no handshake")).map_err(invalid)?;
+    if theirs.info_hash != ours.info_hash {
+        return Err(invalid("another torrent"));
+    }
+    if theirs.peer_id == ours.peer_id {
+        return Err(invalid("connected to ourselves"));
+    }
+    Ok(Met {
+        transport,
+        theirs,
+        rest,
+        way,
+    })
+}
+
+/// Sends our handshake encrypted. Gives what has come of the peer's stream after its choice.
+async fn encrypt(transport: &mut Transport, ours: &Handshake) -> io::Result<Vec<u8>> {
+    let noise = |length| -> Vec<u8> {
+        let bytes = iter::repeat_with(random).flat_map(u64::to_ne_bytes);
+        bytes.take(length).collect()
+    };
+    let pad = || noise(random() as usize % (MAX_PAD + 1));
+    let secret = std::array::from_fn(|_| random() as u8);
+    let (begun, hello) = mse::begin(secret, &pad());
+    transport.write_all(&hello).await?;
+    let mut input = Vec::new();
+    let key = loop {
+        if let Some(key) = input.first_chunk::<KEY>() {
+            break *key;
+        }
+        transport.read_more(&mut input, KEY).await?;
+    };
+    let (offered, offer) = begun.answer(&key, ours, &pad());
+    transport.write_all(&offer).await?;
+    input.clear();
+    let agreed = loop {
+        transport.read_more(&mut input, MAX_CHOICE).await?;
+        if let Some(agreed) = offered.finish(&input).map_err(invalid)? {
+            break agreed;
+        }
+    };
+    let mut stream = input.split_off(agreed.used);
+    if let Some(mut cipher) = agreed.cipher {
+        cipher.receive.apply(&mut stream);
+        transport.cipher = Some(Box::new(RefCell::new(cipher)));
+    }
+    Ok(stream)
+}
+
+pub fn invalid(text: &'static str) -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, text)
+}

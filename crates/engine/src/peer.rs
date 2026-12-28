@@ -1,24 +1,20 @@
 //! A connection to a peer, from the first attempt to the last byte.
 
-use std::io::{self, ErrorKind, IoSlice, IoSliceMut};
+use std::io::{self, ErrorKind, IoSliceMut};
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use tokio::net::TcpStream;
-use tokio::time::timeout;
 use tsr_wire::extension::{self, MAX_REQUESTS};
 use tsr_wire::peer::{Block, Frame, Handshake, Message, PIECE_HEADER, bitfield_fits, parse};
 
 use crate::cache::{Filled, PeerId, Ticket, TorrentId};
+use crate::connect::{Met, Way, invalid, meet};
 use crate::pool::SLOT;
 use crate::schedule::Pieces;
 use crate::state::{Shared, State};
 use crate::transport::Transport;
 
-/// Most addresses are dead, and one that is not answers sooner.
-const CONNECT: Duration = Duration::from_secs(3);
-const HANDSHAKE: Duration = Duration::from_secs(5);
 /// Peers say something every two minutes.
 const QUIET: Duration = Duration::from_secs(150);
 const KEEP_ALIVE: Duration = Duration::from_secs(100);
@@ -53,7 +49,13 @@ impl Drop for Member {
     }
 }
 
-pub async fn run(shared: Rc<Shared>, torrent: TorrentId, address: SocketAddr, attempt: u64) {
+pub async fn run(
+    shared: Rc<Shared>,
+    torrent: TorrentId,
+    address: SocketAddr,
+    way: Option<Way>,
+    attempt: u64,
+) {
     let mut member = Member {
         shared: Rc::clone(&shared),
         torrent,
@@ -62,22 +64,22 @@ pub async fn run(shared: Rc<Shared>, torrent: TorrentId, address: SocketAddr, at
         peer: None,
     };
     // Why a peer left is of no use to anyone: another takes its place.
-    let _ = talk(&shared, &mut member).await;
+    let _ = talk(&shared, &mut member, way).await;
 }
 
-async fn talk(shared: &Rc<Shared>, member: &mut Member) -> io::Result<()> {
-    let stream = timeout(CONNECT, TcpStream::connect(member.address)).await??;
-    stream.set_nodelay(true)?;
-    let transport = Rc::new(Transport::Tcp(stream));
+async fn talk(shared: &Rc<Shared>, member: &mut Member, way: Option<Way>) -> io::Result<()> {
     let hash = match shared.state.borrow().torrents.get(&member.torrent) {
         Some(torrent) => torrent.hash,
         None => return Ok(()),
     };
     let ours = Handshake::new(hash, shared.peer_id);
-    let theirs = timeout(HANDSHAKE, shake_hands(&transport, &ours)).await??;
+    let met = meet(shared, member.address, &ours, way).await?;
+    let Met { theirs, rest, .. } = met;
+    let transport = Rc::new(met.transport);
     let mut connection = {
         let mut state = shared.state.borrow_mut();
-        let Some(peer) = state.join(member.torrent, member.address, Rc::clone(&transport)) else {
+        let link = Rc::clone(&transport);
+        let Some(peer) = state.join(member.torrent, member.address, met.way, link) else {
             return Ok(());
         };
         member.peer = Some(peer);
@@ -85,7 +87,7 @@ async fn talk(shared: &Rc<Shared>, member: &mut Member) -> io::Result<()> {
             torrent: member.torrent,
             peer,
             fast: theirs.fast(),
-            rest: Vec::new(),
+            rest,
             block: None,
             fed: false,
             introduced: false,
@@ -95,42 +97,6 @@ async fn talk(shared: &Rc<Shared>, member: &mut Member) -> io::Result<()> {
         connection
     };
     connection.converse(shared, &transport).await
-}
-
-async fn shake_hands(transport: &Transport, ours: &Handshake) -> io::Result<Handshake> {
-    let hello = ours.encode();
-    let mut sent = 0;
-    while sent < hello.len() {
-        transport.writable().await?;
-        match transport.try_write_vectored(&[IoSlice::new(&hello[sent..])]) {
-            Ok(count) => sent += count,
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let mut answer = [0; Handshake::LEN];
-    let mut got = 0;
-    while got < answer.len() {
-        transport.readable().await?;
-        match transport.try_read_vectored(&mut [IoSliceMut::new(&mut answer[got..])]) {
-            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
-            Ok(count) => got += count,
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let theirs = Handshake::parse(&answer).map_err(invalid)?;
-    if theirs.info_hash != ours.info_hash {
-        return Err(invalid("another torrent"));
-    }
-    if theirs.peer_id == ours.peer_id {
-        return Err(invalid("connected to ourselves"));
-    }
-    Ok(theirs)
-}
-
-fn invalid(text: &'static str) -> io::Error {
-    io::Error::new(ErrorKind::InvalidData, text)
 }
 
 /// The block that is arriving.
@@ -196,6 +162,8 @@ impl Connection {
                 None => return Ok(()),
             }
         };
+        let first = std::mem::take(&mut self.rest);
+        self.digest(shared, &first, Instant::now())?;
         let mut heard = Instant::now();
         let mut spoke = heard;
         let mut sending = false;
@@ -239,8 +207,8 @@ impl Connection {
     /// Reads once and acts on what came. Says whether anything did.
     fn receive(&mut self, shared: &Shared, transport: &Transport) -> io::Result<bool> {
         let now = Instant::now();
-        let mut state = shared.state.borrow_mut();
-        let state = &mut *state;
+        let mut guard = shared.state.borrow_mut();
+        let state = &mut *guard;
         let mut scratch = shared.scratch.borrow_mut();
         let kept = self.rest.len();
         let read = match &self.block {
@@ -284,6 +252,15 @@ impl Connection {
             input = &scratch[SLOT..][..count - missing];
             self.finish(state, now);
         }
+        drop(guard);
+        self.digest(shared, input, now)?;
+        Ok(true)
+    }
+
+    /// Acts on what came, but for what a block took of it.
+    fn digest(&mut self, shared: &Shared, input: &[u8], now: Instant) -> io::Result<()> {
+        let mut state = shared.state.borrow_mut();
+        let state = &mut *state;
         let used = self.messages(state, input, now)?;
         self.rest.clear();
         self.rest.extend_from_slice(&input[used..]);
@@ -294,7 +271,7 @@ impl Connection {
             }
             torrent.send();
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Acts on the messages in `input`, up to a block or a message that is not whole. Says how

@@ -12,6 +12,7 @@ rustls.workspace = true
 sha1.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
+tsr-utp.workspace = true
 tsr-wire.workspace = true
 webpki-roots.workspace = true
 

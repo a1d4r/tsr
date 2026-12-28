@@ -282,6 +282,7 @@ dependencies = [
  "sha1",
  "tokio",
  "tokio-rustls",
+ "tsr-utp",
  "tsr-wire",
  "webpki-roots",
 ]

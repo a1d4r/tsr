@@ -36,6 +36,7 @@ unused_result_ok = "warn"
 
 [workspace.dependencies]
 tsr-engine = { path = "crates/engine" }
+tsr-utp = { path = "libs/utp" }
 tsr-wire = { path = "libs/wire" }
 sha1 = { version = "0.11", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

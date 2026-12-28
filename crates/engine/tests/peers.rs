@@ -1,5 +1,7 @@
 //! The engine against peers and trackers on the loopback, some of them hostile.
 
+mod fronts;
+
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io;
@@ -708,6 +710,39 @@ fn a_torrent_is_removed_while_it_is_read() {
                 reader.await.unwrap();
             }
             assert!(engine.status(&hash).is_none());
+        }
+    });
+}
+
+#[test]
+fn peers_are_reached_whatever_they_speak() {
+    run(async {
+        let film = film();
+        for (utp, method) in [
+            (false, Some(fronts::RC4)),
+            (false, Some(fronts::PLAIN)),
+            (true, None),
+            (true, Some(fronts::RC4)),
+        ] {
+            let engine = engine(8 * PIECE);
+            let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+            let (mut peer, mut refused) = (seed(&film, Manner::default()).await.0, None);
+            if let Some(method) = method {
+                let (front, count) = fronts::encrypted(peer, hash, method).await;
+                (peer, refused) = (front, Some(count));
+            }
+            if utp {
+                peer = fronts::utp(peer).await;
+            }
+            // The second time the way is known.
+            for _ in 0..2 {
+                engine.add_peers(&hash, [peer]);
+                let mut reader = open(&engine, &hash, 0..LENGTH).await;
+                read(&mut reader, &film, 0, LENGTH).await.unwrap();
+                assert_eq!(engine.status(&hash).unwrap().peers.connected, 1);
+                engine.close(&hash);
+                assert_eq!(refused.as_ref().map_or(1, |count| count.get()), 1);
+            }
         }
     });
 }
