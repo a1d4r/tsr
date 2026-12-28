@@ -1,14 +1,63 @@
-//! Announces to trackers over HTTP (BEP 3, 7, 23) and UDP (BEP 15).
+//! Announces to trackers over HTTP (BEP 3, 7, 23) and UDP (BEP 15, 41).
+//!
+//! Over UDP the tracker first gives a connection id for [`udp_connect`]. It may be used for a
+//! minute, by announces of any torrent.
 
 use std::fmt::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crate::bencode::{self, Value};
+use crate::torrent::{MAX_TRACKERS, tracker_url};
+use crate::url::Url;
 
 /// The largest response read.
 pub const MAX_RESPONSE: usize = 1 << 20;
 /// The most peers taken from one response, and asked for.
 pub const MAX_PEERS: usize = 200;
+/// The largest datagram worth reading from a tracker.
+pub const MAX_DATAGRAM: usize = UDP_ANSWER + MAX_PEERS * 18;
+
+/// What an answer to a UDP announce holds before the peers.
+const UDP_ANSWER: usize = 20;
+const CONNECT: u32 = 0;
+const ANNOUNCE: u32 = 1;
+const ERROR: u32 = 3;
+
+/// The address of a tracker, by how it is asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tracker {
+    Http(Url),
+    /// The host, port and target count; the scheme does not.
+    Udp(Url),
+}
+
+impl Tracker {
+    pub fn parse(url: &str) -> Result<Tracker, String> {
+        match url.split_at_checked(6) {
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("udp://") => {
+                Url::parse(&format!("http://{rest}")).map(Tracker::Udp)
+            }
+            _ => Url::parse(url).map(Tracker::Http),
+        }
+    }
+}
+
+/// Reads a list of trackers, a URL on a line. What is no address of an HTTP or UDP tracker is
+/// passed over: public lists have comments and WebSocket trackers in them.
+pub fn parse_list(text: &str) -> Vec<String> {
+    let mut list = Vec::new();
+    // Editors on Windows start a file with a byte order mark.
+    let text = text.trim_start_matches('\u{feff}');
+    for url in text.lines().filter_map(|line| tracker_url(line.as_bytes())) {
+        if list.len() == MAX_TRACKERS {
+            break;
+        }
+        if !list.contains(&url) && Tracker::parse(&url).is_ok() {
+            list.push(url);
+        }
+    }
+    list
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -78,6 +127,78 @@ impl Announce {
         });
         out
     }
+
+    /// The datagram of an announce over UDP. `connection` is from [`parse_udp_connect`] and
+    /// `transaction` a random number; `target` is that of the tracker's URL.
+    pub fn udp(&self, connection: u64, transaction: u32, target: &str) -> Vec<u8> {
+        let [.., a, b, c, d] = self.peer_id;
+        let (event, wanted) = match self.event {
+            Event::Regular => (0u32, MAX_PEERS as u32),
+            Event::Started => (2, MAX_PEERS as u32),
+            Event::Stopped => (3, 0),
+        };
+        let mut out = Vec::with_capacity(98 + target.len() + 2);
+        out.extend_from_slice(&connection.to_be_bytes());
+        out.extend_from_slice(&ANNOUNCE.to_be_bytes());
+        out.extend_from_slice(&transaction.to_be_bytes());
+        out.extend_from_slice(&self.info_hash);
+        out.extend_from_slice(&self.peer_id);
+        for count in [self.downloaded, self.left, self.uploaded] {
+            out.extend_from_slice(&count.to_be_bytes());
+        }
+        out.extend_from_slice(&event.to_be_bytes());
+        // Our address is what the tracker sees.
+        out.extend_from_slice(&[0; 4]);
+        // The key that tells us from others at that address.
+        out.extend_from_slice(&[a, b, c, d]);
+        out.extend_from_slice(&wanted.to_be_bytes());
+        out.extend_from_slice(&self.port.to_be_bytes());
+        if target != "/" {
+            for part in target.as_bytes().chunks(255) {
+                out.extend_from_slice(&[2, part.len() as u8]);
+                out.extend_from_slice(part);
+            }
+        }
+        out
+    }
+}
+
+/// The datagram that asks a UDP tracker for a connection id. `transaction` is a random number.
+pub fn udp_connect(transaction: u32) -> [u8; 16] {
+    let mut out = [0; 16];
+    out[..8].copy_from_slice(&0x0417_2710_1980u64.to_be_bytes());
+    out[8..12].copy_from_slice(&CONNECT.to_be_bytes());
+    out[12..].copy_from_slice(&transaction.to_be_bytes());
+    out
+}
+
+/// Reads the connection id. `None` if the datagram does not answer that request: it is to be
+/// ignored, as anyone may have sent it. The error is in the tracker's words.
+pub fn parse_udp_connect(packet: &[u8], transaction: u32) -> Option<Result<u64, String>> {
+    let body = match udp_body(packet, CONNECT, transaction)? {
+        Ok(body) => body,
+        Err(error) => return Some(Err(error)),
+    };
+    Some(Ok(u64::from_be_bytes(*body.first_chunk()?)))
+}
+
+/// What follows the action and the transaction in an answer.
+fn udp_body(packet: &[u8], action: u32, transaction: u32) -> Option<Result<&[u8], String>> {
+    let (got, rest) = packet.split_first_chunk()?;
+    let (id, body) = rest.split_first_chunk()?;
+    if u32::from_be_bytes(*id) != transaction {
+        return None;
+    }
+    match u32::from_be_bytes(*got) {
+        ERROR => Some(Err(reason(body))),
+        got if got == action => Some(Ok(body)),
+        _ => None,
+    }
+}
+
+/// Why a tracker refuses, as one line of a bounded length.
+fn reason(text: &[u8]) -> String {
+    String::from_utf8_lossy(&text[..text.len().min(200)]).replace(char::is_control, " ")
 }
 
 impl Answer {
@@ -89,8 +210,7 @@ impl Answer {
         let (value, _) = bencode::parse_prefix(body)?;
         let dict = value.dict().ok_or("malformed tracker response")?;
         if let Some(reason) = dict.get("failure reason").and_then(Value::bytes) {
-            let reason = String::from_utf8_lossy(&reason[..reason.len().min(200)]);
-            return Err(reason.replace(char::is_control, " "));
+            return Err(self::reason(reason));
         }
         let mut peers = Vec::new();
         match dict.get("peers") {
@@ -115,6 +235,28 @@ impl Answer {
                 .and_then(|seconds| u32::try_from(seconds).ok()),
             peers,
         })
+    }
+
+    /// Reads the answer to a UDP announce, as [`parse_udp_connect`] does. `v6` says that the
+    /// tracker was asked over IPv6: it then gives such peers.
+    pub fn parse_udp(packet: &[u8], transaction: u32, v6: bool) -> Option<Result<Answer, String>> {
+        let body = match udp_body(packet, ANNOUNCE, transaction)? {
+            Ok(body) => body,
+            Err(error) => return Some(Err(error)),
+        };
+        let (interval, rest) = body.split_first_chunk()?;
+        // The numbers of leechers and seeds.
+        let (_, compact) = rest.split_at_checked(8)?;
+        let mut peers: Vec<_> = if v6 {
+            compact_v6(compact).take(MAX_PEERS).collect()
+        } else {
+            compact_v4(compact).take(MAX_PEERS).collect()
+        };
+        peers.retain(|peer| peer.port() != 0);
+        Some(Ok(Answer {
+            interval: Some(u32::from_be_bytes(*interval)),
+            peers,
+        }))
     }
 }
 
@@ -200,5 +342,116 @@ mod tests {
         let answer = Answer::parse(&wire).unwrap();
         assert_eq!((answer.interval, answer.peers.len()), (None, MAX_PEERS));
         assert!(Answer::parse(&vec![b'd'; MAX_RESPONSE + 1]).is_err());
+    }
+
+    #[test]
+    fn trackers_are_told_apart() {
+        let Ok(Tracker::Udp(url)) = Tracker::parse("UDP://[2001:db8::1]:6969/announce?k=1") else {
+            panic!("not a UDP tracker");
+        };
+        assert_eq!(
+            (url.host.as_str(), url.port, url.target.as_str()),
+            ("2001:db8::1", 6969, "/announce?k=1")
+        );
+        assert!(matches!(Tracker::parse("https://a/b"), Ok(Tracker::Http(url)) if url.https));
+        for url in ["wss://a", "udp://", "udp://:1", "udp://a:x", "a:80", "é"] {
+            assert!(Tracker::parse(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn lists_have_a_tracker_on_a_line() {
+        let text = "\u{feff}udp://a:1/announce\r\n\n# udp://b\n  http://c/a \nwss://d\njunk\nudp://a:1/announce\n\
+                    https://e";
+        assert_eq!(
+            parse_list(text),
+            ["udp://a:1/announce", "http://c/a", "https://e"]
+        );
+        let many: String = (0..1000).map(|at| format!("udp://{at}\n")).collect();
+        assert_eq!(parse_list(&many).len(), MAX_TRACKERS);
+    }
+
+    #[test]
+    fn announces_over_udp_are_laid_out_as_bep_15_says() {
+        assert_eq!(
+            udp_connect(0x0102_0304),
+            [
+                0, 0, 4, 0x17, 0x27, 0x10, 0x19, 0x80, 0, 0, 0, 0, 1, 2, 3, 4
+            ]
+        );
+        let mut announce = Announce {
+            info_hash: [b'h'; 20],
+            peer_id: *b"-TS0010-abcdefghijkl",
+            port: 0x1234,
+            uploaded: 1,
+            downloaded: 2,
+            left: 3,
+            event: Event::Started,
+        };
+        let head = [
+            &[0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 1, 0, 0, 0, 7][..],
+            b"hhhhhhhhhhhhhhhhhhhh-TS0010-abcdefghijkl",
+            &[0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3],
+            &[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0],
+            b"ijkl\0\0\0\xc8\x12\x34",
+        ]
+        .concat();
+        assert_eq!(head.len(), 98);
+        assert_eq!(announce.udp(9, 7, "/"), head);
+        assert_eq!(
+            announce.udp(9, 7, "/a?b"),
+            [&head[..], b"\x02\x04/a?b"].concat()
+        );
+        let long = format!("/{}", "x".repeat(299));
+        let packet = announce.udp(9, 7, &long);
+        assert_eq!(packet.len(), 98 + 2 + 255 + 2 + 45);
+        assert_eq!(
+            (packet[98..100].to_vec(), packet[355..357].to_vec()),
+            (vec![2, 255], vec![2, 45])
+        );
+        announce.event = Event::Stopped;
+        let packet = announce.udp(9, 7, "/");
+        assert_eq!((packet[83], &packet[92..96]), (3, &[0; 4][..]));
+    }
+
+    #[test]
+    fn answers_over_udp_are_matched_and_read() {
+        let packet = |action: u8, body: &[u8]| [&[0, 0, 0, action, 0, 0, 0, 7][..], body].concat();
+        let connected = packet(0, &[0, 0, 0, 0, 0, 0, 1, 2]);
+        assert_eq!(parse_udp_connect(&connected, 7), Some(Ok(0x0102)));
+        assert_eq!(parse_udp_connect(&connected, 8), None);
+        assert_eq!(parse_udp_connect(&packet(1, &[0; 8]), 7), None);
+        let refused = packet(3, b"no\nyou");
+        assert_eq!(
+            parse_udp_connect(&refused, 7),
+            Some(Err("no you".to_string()))
+        );
+        assert_eq!(
+            Answer::parse_udp(&refused, 7, false),
+            Some(Err("no you".to_string()))
+        );
+        assert_eq!(Answer::parse_udp(&refused, 8, false), None);
+
+        let numbers = [0, 0, 7, 8, 0, 0, 0, 1, 0, 0, 0, 2];
+        let v4 = b"\x01\x02\x03\x04\x1a\xe1\x05\x06\x07\x08\0\0x";
+        let v6 = [&[0x20, 1, 0xd, 0xb8][..], &[0; 11], &[1, 0x1a, 0xe1]].concat();
+        for (compact, v6, peer) in [
+            (&v4[..], false, "1.2.3.4:6881"),
+            (&v6, true, "[2001:db8::1]:6881"),
+        ] {
+            let packet = packet(1, &[&numbers, compact].concat());
+            let answer = Answer {
+                interval: Some(1800),
+                peers: vec![peer.parse().unwrap()],
+            };
+            assert_eq!(Answer::parse_udp(&packet, 7, v6), Some(Ok(answer)));
+            for end in 0..UDP_ANSWER {
+                assert_eq!(Answer::parse_udp(&packet[..end], 7, v6), None);
+                assert_eq!(parse_udp_connect(&connected[..end.min(15)], 7), None);
+            }
+        }
+        let many = packet(1, &[1; 60_000]);
+        let answer = Answer::parse_udp(&many, 7, false).unwrap().unwrap();
+        assert_eq!(answer.peers.len(), MAX_PEERS);
     }
 }
