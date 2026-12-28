@@ -12,12 +12,15 @@ use std::time::Duration;
 
 use sha1::{Digest, Sha1};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
 use tsr_engine::{Config, Engine, InfoHash, OpenError, Reader, Source};
+use tsr_wire::extension::{self, UT_METADATA, UT_PEX};
+use tsr_wire::metadata::Message as Metadata;
 use tsr_wire::peer::{Block, Frame, Handshake, Message, parse, piece_header};
+use tsr_wire::torrent::Torrent;
 
 const PIECE: usize = 64 << 10;
 const LENGTH: usize = 40 * PIECE + 12_345;
@@ -40,6 +43,10 @@ fn film() -> Rc<[u8]> {
 }
 
 fn torrent(film: &[u8], tracker: &str) -> Vec<u8> {
+    torrent_of(film, tracker, false)
+}
+
+fn torrent_of(film: &[u8], tracker: &str, private: bool) -> Vec<u8> {
     let hashes: Vec<u8> = film.chunks(PIECE).flat_map(Sha1::digest).collect();
     let mut out = format!(
         "d8:announce{}:{tracker}4:infod6:lengthi{}e4:name4:film12:piece lengthi{PIECE}e6:pieces{}:",
@@ -49,14 +56,26 @@ fn torrent(film: &[u8], tracker: &str) -> Vec<u8> {
     )
     .into_bytes();
     out.extend(hashes);
-    out.extend(b"ee");
+    out.extend(if private {
+        &b"7:privatei1eee"[..]
+    } else {
+        b"ee"
+    });
     out
+}
+
+fn magnet(film: &[u8], private: bool) -> String {
+    let file = torrent_of(film, "", private);
+    let hash = Torrent::parse(&file).unwrap().info_hash;
+    let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("magnet:?xt=urn:btih:{hash}&dn=Film")
 }
 
 fn engine(cache: usize) -> Engine {
     Engine::new(Config {
         cache,
         allow_loopback: true,
+        trackers: Vec::new(),
     })
 }
 
@@ -87,6 +106,13 @@ struct Manner {
     lacks: Option<u32>,
     /// It sends nothing for this long after so many blocks, once.
     hiccup: Option<(usize, Duration)>,
+    /// It refuses to give the info dictionary, or gives another.
+    keeps_info: bool,
+    lies_of_info: bool,
+    /// It tells of this peer.
+    knows: Option<SocketAddr>,
+    /// Its torrent is private.
+    private: bool,
 }
 
 /// Starts a peer that has all of the film. It counts its connections.
@@ -121,6 +147,26 @@ async fn serve(mut stream: TcpStream, film: &[u8], manner: Manner) -> io::Result
     stream.set_nodelay(true)?;
     greet(&mut stream).await?;
     let mut out = Vec::new();
+    let file = torrent_of(film, "", manner.private);
+    let info = Torrent::parse(&file).unwrap().info_bytes;
+    let mut payload = Vec::new();
+    let ours = extension::Handshake {
+        ut_metadata: Some(9),
+        metadata_size: Some(info.len() as u32),
+        ..Default::default()
+    };
+    ours.encode(&mut payload);
+    let id = 0;
+    let payload = &payload;
+    Message::Extended { id, payload }.encode(&mut out);
+    if let Some(SocketAddr::V4(peer)) = manner.knows {
+        let mut payload = b"d5:added6:".to_vec();
+        payload.extend(peer.ip().octets());
+        payload.extend(peer.port().to_be_bytes());
+        payload.push(b'e');
+        let (id, payload) = (UT_PEX, &payload);
+        Message::Extended { id, payload }.encode(&mut out);
+    }
     match manner.lacks {
         None => Message::HaveAll.encode(&mut out),
         Some(lacking) => {
@@ -147,6 +193,7 @@ async fn serve(mut stream: TcpStream, film: &[u8], manner: Manner) -> io::Result
         }
     }
     let (mut input, mut queue) = (Vec::new(), VecDeque::<Block>::new());
+    let mut answers = Vec::new();
     let mut sent = 0;
     loop {
         // Requests are read as they come; one block is sent between two looks at them.
@@ -170,6 +217,21 @@ async fn serve(mut stream: TcpStream, film: &[u8], manner: Manner) -> io::Result
                     match message {
                         Message::Request(block) => queue.push_back(block),
                         Message::Cancel(block) => queue.retain(|queued| *queued != block),
+                        Message::Extended { id: 9, payload } => {
+                            let Ok(Metadata::Request(piece)) = Metadata::parse(payload) else {
+                                panic!("a seed was sent something of an info dictionary");
+                            };
+                            let mut lie = info.to_vec();
+                            lie[20] ^= u8::from(manner.lies_of_info);
+                            let answer = match manner.keeps_info {
+                                true => Metadata::Reject(piece),
+                                false => Metadata::answer(&lie, piece),
+                            };
+                            let mut payload = Vec::new();
+                            answer.encode(&mut payload);
+                            let (id, payload) = (UT_METADATA, &payload);
+                            Message::Extended { id, payload }.encode(&mut answers);
+                        }
                         _ => {}
                     }
                     used
@@ -179,6 +241,8 @@ async fn serve(mut stream: TcpStream, film: &[u8], manner: Manner) -> io::Result
             };
             input.drain(..used);
         }
+        stream.write_all(&answers).await?;
+        answers.clear();
         let Some(block) = queue.pop_front() else {
             continue;
         };
@@ -715,6 +779,74 @@ fn a_torrent_is_removed_while_it_is_read() {
 }
 
 #[test]
+fn a_magnet_link_plays_over_the_connections_that_gave_its_files() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let link = magnet(&film, false);
+        let hash = engine.add(Source::Magnet(&link)).unwrap();
+        let status = engine.status(&hash).unwrap();
+        assert_eq!((status.name.as_str(), status.info), ("Film", None));
+        assert_eq!(engine.info_bytes(&hash), None);
+        let refused = engine.open(&hash, 0, 0..1).await.err();
+        assert_eq!(refused, Some(OpenError::NotFound));
+        // The dictionary comes last from the one that has it all.
+        let mut peers = Vec::new();
+        for manner in [
+            Manner {
+                lies_of_info: true,
+                ..Manner::default()
+            },
+            Manner {
+                keeps_info: true,
+                ..Manner::default()
+            },
+            Manner {
+                lacks: Some(3),
+                far: Duration::from_millis(1),
+                ..Manner::default()
+            },
+        ] {
+            let (peer, connections) = seed(&film, manner).await;
+            engine.add_peers(&hash, [peer]);
+            sleep(Duration::from_millis(50)).await;
+            peers.push(connections);
+        }
+        let info = engine.metadata(&hash).await.unwrap();
+        assert_eq!((info.name.as_str(), info.length), ("film", LENGTH as u64));
+        let file = torrent(&film, "");
+        let bytes = Torrent::parse(&file).unwrap().info_bytes;
+        assert_eq!(engine.info_bytes(&hash).unwrap()[..], *bytes);
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        read(&mut reader, &film, 0, LENGTH).await.unwrap();
+        let status = engine.status(&hash).unwrap();
+        // The pieces were told of before the files were known, and one peer lied.
+        assert_eq!((status.peers.connected, status.peers.seeds), (2, 1));
+        assert_eq!(peers.iter().map(|peer| peer.get()).max(), Some(1));
+    });
+}
+
+#[test]
+fn a_wait_for_files_ends_with_the_torrent() {
+    run(async {
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(Source::Magnet(&magnet(&film(), false))).unwrap();
+        let (info, ()) = tokio::join!(engine.metadata(&hash), async {
+            sleep(Duration::from_millis(20)).await;
+            assert!(engine.remove(&hash));
+        });
+        assert_eq!(info, None);
+        // A torrent whose pieces do not fit is of no use once that is known.
+        let film = film();
+        let small = self::engine(PIECE - 1);
+        let hash = small.add(Source::Magnet(&magnet(&film, false))).unwrap();
+        small.add_peers(&hash, [seed(&film, Manner::default()).await.0]);
+        assert_eq!(small.metadata(&hash).await, None);
+        assert!(small.list().is_empty());
+    });
+}
+
+#[test]
 fn peers_are_reached_whatever_they_speak() {
     run(async {
         let film = film();
@@ -744,5 +876,107 @@ fn peers_are_reached_whatever_they_speak() {
                 assert_eq!(refused.as_ref().map_or(1, |count| count.get()), 1);
             }
         }
+    });
+}
+
+#[test]
+fn peers_tell_of_others() {
+    run(async {
+        let film = film();
+        for private in [false, true] {
+            let engine = engine(8 * PIECE);
+            let file = torrent_of(&film, "", private);
+            let hash = engine.add(Source::File(&file)).unwrap();
+            let (other, connections) = seed(&film, Manner::default()).await;
+            let manner = Manner {
+                knows: Some(other),
+                private,
+                ..Manner::default()
+            };
+            swarm(&film, &engine, &hash, &[manner]).await;
+            assert_eq!(connections.get(), usize::from(!private));
+        }
+    });
+}
+
+/// A tracker over UDP that knows one peer, and what it was told: the torrent and the event.
+async fn udp_tracker(peer: SocketAddr) -> (String, Rc<RefCell<Vec<(InfoHash, u8)>>>) {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("udp://{}/announce", socket.local_addr().unwrap());
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&told);
+    spawn_local(async move {
+        let mut packet = [0; 200];
+        let mut lost = false;
+        loop {
+            let (length, from) = socket.recv_from(&mut packet).await.unwrap();
+            let mut answer = packet[8..16].to_vec();
+            if length == 16 {
+                // The first datagram is lost.
+                if !std::mem::replace(&mut lost, true) {
+                    continue;
+                }
+                answer.extend([5; 8]);
+            } else {
+                assert_eq!(packet[..8], [5; 8]);
+                let hash = packet[16..36].try_into().unwrap();
+                log.borrow_mut().push((hash, packet[83]));
+                answer.extend([0, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 1]);
+                let SocketAddr::V4(peer) = peer else {
+                    panic!("{peer}");
+                };
+                answer.extend(peer.ip().octets());
+                answer.extend(peer.port().to_be_bytes());
+            }
+            socket.send_to(&answer, from).await.unwrap();
+        }
+    });
+    (url, told)
+}
+
+#[test]
+fn private_torrents_have_only_trackers_of_their_own() {
+    run(async {
+        let film = film();
+        let (peer, _) = seed(&film, Manner::default()).await;
+        let (url, told) = udp_tracker(peer).await;
+        let private = Manner {
+            private: true,
+            ..Manner::default()
+        };
+        let engine = Engine::new(Config {
+            cache: 8 * PIECE,
+            allow_loopback: true,
+            trackers: vec![url.clone()],
+        });
+        let closed = engine.add(Source::File(&torrent_of(&film, "", true)));
+        let open = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+        while engine.status(&open).unwrap().peers.connected == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        engine.close(&open);
+        while told.borrow().len() < 2 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(told.take(), [(open, 2), (open, 3)]);
+        // Of a magnet link that is known only after its files are.
+        assert!(engine.remove(&closed.unwrap()));
+        let link = magnet(&film, true);
+        let hash = engine.add(Source::Magnet(&link)).unwrap();
+        while told.borrow().is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        engine.add_peers(&hash, [seed(&film, private).await.0]);
+        assert!(engine.metadata(&hash).await.unwrap().private);
+        while told.borrow().len() < 2 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(told.take(), [(hash, 2), (hash, 3)]);
+        // Its own tracker is told, and once.
+        engine.remove(&hash);
+        let file = torrent_of(&film, &url, true);
+        assert_eq!(engine.add(Source::File(&file)), Ok(hash));
+        sleep(Duration::from_millis(200)).await;
+        assert_eq!(told.take(), [(hash, 2)]);
     });
 }

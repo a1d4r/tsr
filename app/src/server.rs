@@ -51,6 +51,7 @@ pub async fn serve(options: &Options, accounts: Accounts) -> Result<(), String> 
     let engine = Engine::new(Config {
         cache: options.cache,
         allow_loopback: options.allow_loopback,
+        trackers: Vec::new(),
     });
     let rules = Rules {
         // Whoever has a password may have a server of torrent files at home.

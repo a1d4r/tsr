@@ -10,25 +10,31 @@ use std::time::{Duration, Instant};
 
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, spawn_local};
 use tsr_utp::Endpoint;
+use tsr_wire::metadata::Message as MetadataMessage;
 use tsr_wire::peer::Message;
 use tsr_wire::torrent::Info;
+use tsr_wire::tracker::Announce;
 
 use crate::address::Rules;
 use crate::cache::{Cache, PeerId, Shift, TorrentId};
 use crate::connect::Way;
+use crate::dht::Dht;
+use crate::metadata::Metadata;
 use crate::schedule::{MAX_SPARE, Order, Peer, Peers, Swarm};
 use crate::transport::Transport;
-use crate::{InfoHash, announce, peer};
+use crate::{Config, InfoHash, announce, peer};
 
 /// Connections to peers for one torrent, those being made included.
 const MAX_PEERS: usize = 50;
 /// Addresses remembered for one torrent.
 const MAX_ADDRESSES: usize = 500;
-/// Attempts at addresses that do not answer are put off for up to 2 to the power of this seconds,
-/// or of the other while a reader needs data and nobody sends any.
-const BACKOFF: u32 = 9;
+/// An address that does not answer is left alone for this many seconds, and twice as long after
+/// each of the next six attempts. Few answer later, and routers at home remember every attempt for
+/// minutes.
+const BACKOFF: u64 = 8;
+/// While a reader needs data and nobody sends any, for up to 2 to the power of this.
 const HURRY: u32 = 3;
 /// How long to stay away from a peer that let us in and sent nothing.
 const REST: Duration = Duration::from_secs(60);
@@ -50,6 +56,9 @@ pub struct Shared {
     /// The port told to trackers. Nothing listens there yet.
     pub port: u16,
     pub loopback: bool,
+    /// Trackers to ask about torrents that are not private.
+    trackers: Vec<String>,
+    pub dht: Dht,
     /// The uTP sockets for IPv4 and IPv6, while a torrent is open.
     utp: RefCell<[Option<Rc<Endpoint>>; 2]>,
     /// A torrent was opened: the clock has to run.
@@ -67,23 +76,43 @@ pub struct State {
 
 pub struct Torrent {
     pub hash: InfoHash,
-    pub info: Rc<Info>,
+    /// What to call it while `info` is not known.
+    pub name: String,
+    /// `None` until peers have given it for a magnet link.
+    pub info: Option<Rc<Info>>,
+    /// What `info` was read from; empty without it.
+    pub info_bytes: Rc<[u8]>,
+    pub metadata: Metadata,
+    /// `info` has become known, or never will.
+    pub settled: Rc<Notify>,
     /// How the scheduler sees the peers connected, and their connections.
     pub peers: Peers,
     pub links: BTreeMap<PeerId, Link>,
     pub addresses: BTreeMap<SocketAddr, Address>,
-    pub trackers: Vec<String>,
+    /// Its own trackers as they were given.
+    pub tiers: Vec<Vec<String>>,
+    /// All that are asked.
+    pub trackers: Vec<Tracker>,
+    /// The task that looks for peers in the DHT, while the torrent is open.
+    search: Option<AbortHandle>,
     /// Bytes of blocks received since the start of the program.
     pub downloaded: u64,
     /// Bytes per second.
     pub rate: u64,
-    /// The tasks of the trackers, while the torrent is open.
-    announcing: Vec<AbortHandle>,
     pub open: bool,
     used: Instant,
     turn: usize,
     orders: Vec<Order>,
     spare: u32,
+}
+
+pub struct Tracker {
+    pub url: String,
+    pub source: Source,
+    /// It knows that we are here.
+    pub told: bool,
+    /// While the torrent is open.
+    task: Option<AbortHandle>,
 }
 
 pub struct Link {
@@ -93,14 +122,16 @@ pub struct Link {
     pub out: Vec<u8>,
     /// How much of `out` is ready for the socket.
     sealed: usize,
-    /// There is something in `out` that the socket did not take.
-    pub stuck: Rc<Notify>,
+    /// The id under which the peer takes messages about the info dictionary.
+    pub metadata: u8,
+    /// The task of the peer has something to do: `out` holds what the socket did not take, or the
+    /// info dictionary has become known.
+    pub wake: Rc<Notify>,
     task: Option<AbortHandle>,
 }
 
 /// Who told of an address, the most useful first: few of those from public trackers answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(dead_code, reason = "the DHT, PEX and retrackers are not asked yet")]
 pub enum Source {
     Tracker,
     Dht,
@@ -137,7 +168,7 @@ impl Address {
 }
 
 impl Shared {
-    pub fn new(cache: usize, loopback: bool) -> Rc<Shared> {
+    pub fn new(config: Config) -> Rc<Shared> {
         let mut peer_id = *b"-TS0010-            ";
         for byte in &mut peer_id[8..] {
             *byte = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-."
@@ -145,7 +176,7 @@ impl Shared {
         }
         Rc::new(Shared {
             state: RefCell::new(State {
-                cache: Cache::new(cache),
+                cache: Cache::new(config.cache),
                 torrents: BTreeMap::new(),
                 last_torrent: 0,
                 last_peer: 0,
@@ -155,7 +186,9 @@ impl Shared {
             scratch: RefCell::new(vec![0; peer::SCRATCH].into_boxed_slice()),
             peer_id,
             port: 49152 + (random() % 16384) as u16,
-            loopback,
+            loopback: config.allow_loopback,
+            trackers: config.trackers,
+            dht: Dht::new(),
             utp: RefCell::default(),
             opened: Notify::new(),
         })
@@ -226,9 +259,13 @@ impl Shared {
                     .map(|peer| u64::from(peer.measure()));
                 torrent.rate = rates.sum();
             }
+            torrent.metadata.tick(now);
             torrent.send();
             // Nobody was asked for what is needed, and nobody can be.
-            let hurry = torrent.peers.values().all(|peer| peer.choked) && state.cache.lacks(id);
+            let hurry = match torrent.info {
+                Some(_) => torrent.peers.values().all(|peer| peer.choked) && state.cache.lacks(id),
+                None => !torrent.metadata.is_coming(),
+            };
             self.connect(torrent, id, &mut state.last_attempt, hurry, now);
         }
         if state.ticks.is_multiple_of(SECOND) {
@@ -248,12 +285,17 @@ impl Shared {
         if std::mem::replace(&mut torrent.open, true) {
             return;
         }
-        state.cache.insert(id, Rc::clone(&torrent.info));
-        for url in &torrent.trackers {
-            let task = announce::run(Rc::clone(self), id, url.clone());
-            torrent
-                .announcing
-                .push(tokio::task::spawn_local(task).abort_handle());
+        if let Some(info) = &torrent.info {
+            state.cache.insert(id, Rc::clone(info));
+        }
+        for tracker in &mut torrent.trackers {
+            let task = announce::run(Rc::clone(self), id, tracker.url.clone(), tracker.source);
+            tracker.task = Some(spawn_local(task).abort_handle());
+        }
+        // Test stands have no part in the DHT.
+        if !self.loopback && !torrent.is_private() {
+            let task = announce::search(Rc::clone(self), id, torrent.hash);
+            torrent.search = Some(spawn_local(task).abort_handle());
         }
         self.connect(torrent, id, &mut state.last_attempt, false, now);
         self.opened.notify_one();
@@ -271,8 +313,9 @@ impl Shared {
         torrent.links.clear();
         torrent.peers.clear();
         torrent.rate = 0;
-        for task in torrent.announcing.drain(..) {
-            task.abort();
+        torrent.metadata = Metadata::new(torrent.hash);
+        if let Some(search) = torrent.search.take() {
+            search.abort();
         }
         for address in torrent.addresses.values_mut() {
             if let Some(task) = address.task.take() {
@@ -281,12 +324,58 @@ impl Shared {
             address.failures = 0;
             address.next = Instant::now();
         }
-        for url in &torrent.trackers {
-            let farewell = announce::stop(Rc::clone(self), torrent.announce(self), url.clone());
-            tokio::task::spawn_local(farewell);
+        let announce = torrent.announce(self);
+        for tracker in &mut torrent.trackers {
+            tracker.stop(self, announce);
         }
         if !state.torrents.values().any(|torrent| torrent.open) {
             self.utp.take();
+        }
+    }
+
+    /// Forgets a torrent. Says whether there was one.
+    pub fn remove(self: &Rc<Shared>, state: &mut State, id: TorrentId) -> bool {
+        self.close(state, id);
+        let torrent = state.torrents.remove(&id);
+        torrent
+            .map(|torrent| torrent.settled.notify_waiters())
+            .is_some()
+    }
+
+    /// Peers have given the info dictionary of a magnet link, checked against its hash. The
+    /// connections stay as they are and go on to the blocks.
+    pub fn learn(self: &Rc<Shared>, state: &mut State, id: TorrentId, bytes: Vec<u8>) {
+        let info = Info::parse(&bytes).map_err(str::to_string);
+        let info = info.and_then(|info| state.cache.fits(&info).map(|()| Rc::new(info)));
+        let Some(torrent) = state.torrents.get_mut(&id) else {
+            return;
+        };
+        let info = match info {
+            Ok(info) => info,
+            Err(error) => {
+                eprintln!("{} cannot be used: {error}", torrent.name);
+                self.remove(state, id);
+                return;
+            }
+        };
+        state.cache.insert(id, Rc::clone(&info));
+        torrent.name.clone_from(&info.name);
+        torrent.info = Some(info);
+        torrent.info_bytes = bytes.into();
+        torrent.metadata = Metadata::new(torrent.hash);
+        torrent.settled.notify_waiters();
+        if torrent.is_private() {
+            if let Some(search) = torrent.search.take() {
+                search.abort();
+            }
+            let announce = torrent.announce(self);
+            let strangers = |tracker: &mut Tracker| tracker.source == Source::Retracker;
+            for mut tracker in torrent.trackers.extract_if(.., strangers) {
+                tracker.stop(self, announce);
+            }
+        }
+        for link in torrent.links.values() {
+            link.wake.notify_one();
         }
     }
 
@@ -360,24 +449,53 @@ impl Shared {
             *attempts += 1;
             address.attempt = *attempts;
             let task = peer::run(Rc::clone(self), id, peer, address.way, *attempts);
-            address.task = Some(tokio::task::spawn_local(task).abort_handle());
+            address.task = Some(spawn_local(task).abort_handle());
         }
     }
 }
 
 impl State {
-    pub fn add(&mut self, hash: InfoHash, info: Info, trackers: Vec<String>) -> TorrentId {
+    /// Adds a torrent by its info dictionary, if that is known.
+    pub fn add(
+        &mut self,
+        shared: &Shared,
+        hash: InfoHash,
+        name: String,
+        info: Option<(Info, &[u8])>,
+        tiers: Vec<Vec<String>>,
+    ) -> TorrentId {
         self.last_torrent += 1;
+        let private = info.as_ref().is_some_and(|(info, _)| info.private);
+        let mut own: Vec<_> = tiers.iter().flatten().cloned().collect();
+        own.sort_unstable();
+        own.dedup();
+        let tracker = |url: &String, source| Tracker {
+            url: url.clone(),
+            source,
+            told: false,
+            task: None,
+        };
+        let others = shared.trackers.iter();
+        let others = others.filter(|url| !private && !own.contains(url));
+        let others = others.map(|url| tracker(url, Source::Retracker));
+        let trackers = own.iter().map(|url| tracker(url, Source::Tracker));
+        let trackers = trackers.chain(others).collect();
+        let (info, info_bytes) = info.unzip();
         let torrent = Torrent {
             hash,
-            info: Rc::new(info),
+            name,
+            info: info.map(Rc::new),
+            info_bytes: info_bytes.unwrap_or_default().into(),
+            metadata: Metadata::new(hash),
+            settled: Rc::default(),
             peers: Peers::new(),
             links: BTreeMap::new(),
             addresses: BTreeMap::new(),
             trackers,
+            tiers,
+            search: None,
             downloaded: 0,
             rate: 0,
-            announcing: Vec::new(),
             open: false,
             used: Instant::now(),
             turn: 0,
@@ -436,7 +554,8 @@ impl State {
             transport: link,
             out: Vec::new(),
             sealed: 0,
-            stuck: Rc::new(Notify::new()),
+            metadata: 0,
+            wake: Rc::default(),
             task: entry.task.clone(),
         };
         torrent.links.insert(peer, link);
@@ -466,19 +585,40 @@ impl State {
             + match peer {
                 Some(_) if entry.worked => Duration::from_secs(1),
                 Some(_) => REST,
-                None => Duration::from_secs(1 << entry.failures.min(BACKOFF)),
+                None => Duration::from_secs(BACKOFF << entry.failures.min(6)),
             };
         if peer.is_none() {
             entry.failures += 1;
             entry.way = None;
         }
         if let Some(peer) = peer.filter(|peer| torrent.links.remove(peer).is_some()) {
+            torrent.metadata.leave(peer, now);
             torrent.swarm(id, &mut self.cache, now).leave(peer);
         }
     }
 }
 
+impl Tracker {
+    /// Says goodbye if it was greeted.
+    fn stop(&mut self, shared: &Rc<Shared>, announce: Announce) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        if std::mem::take(&mut self.told) {
+            spawn_local(announce::stop(
+                Rc::clone(shared),
+                announce,
+                self.url.clone(),
+            ));
+        }
+    }
+}
+
 impl Torrent {
+    pub fn is_private(&self) -> bool {
+        self.info.as_ref().is_some_and(|info| info.private)
+    }
+
     pub fn swarm<'a>(&'a mut self, id: TorrentId, cache: &'a mut Cache, now: Instant) -> Swarm<'a> {
         Swarm {
             torrent: id,
@@ -491,13 +631,21 @@ impl Torrent {
         }
     }
 
+    /// A tracker has answered, so it is to be told when we leave.
+    pub fn greeted(&mut self, url: &str) {
+        let mut trackers = self.trackers.iter_mut();
+        if let Some(tracker) = trackers.find(|tracker| tracker.url == url) {
+            tracker.told = true;
+        }
+    }
+
     /// How many peers are connected or being connected to.
     pub fn busy(&self) -> usize {
         let addresses = self.addresses.values();
         addresses.filter(|address| address.task.is_some()).count()
     }
 
-    /// The peer sent a block: its address is worth coming back to.
+    /// The peer sent something of use: its address is worth coming back to.
     pub fn worked(&mut self, peer: PeerId) {
         let link = self.links.get(&peer).map(|link| link.address);
         if let Some(address) = link.and_then(|address| self.addresses.get_mut(&address)) {
@@ -558,6 +706,7 @@ impl Torrent {
             if let Some(address) = self.addresses.get_mut(&link.address) {
                 (address.failures, address.worked) = (1, false);
             }
+            self.metadata.leave(peer, now);
             self.swarm(id, cache, now).leave(peer);
             if let Some(task) = link.task {
                 task.abort();
@@ -577,15 +726,27 @@ impl Torrent {
                 message.encode(&mut link.out);
             }
         }
+        for (peer, piece) in self.metadata.orders.drain(..) {
+            if let Some(link) = self.links.get_mut(&peer) {
+                link.send_metadata(MetadataMessage::Request(piece));
+            }
+        }
         for link in self.links.values_mut().filter(|link| !link.out.is_empty()) {
             if !link.flush() {
-                link.stuck.notify_one();
+                link.wake.notify_one();
             }
         }
     }
 }
 
 impl Link {
+    pub fn send_metadata(&mut self, message: MetadataMessage<'_>) {
+        let mut payload = Vec::new();
+        message.encode(&mut payload);
+        let (id, payload) = (self.metadata, &payload);
+        Message::Extended { id, payload }.encode(&mut self.out);
+    }
+
     /// Whether everything was sent. An error is left to the reading side, which gets it too.
     pub fn flush(&mut self) -> bool {
         self.transport.seal(&mut self.out[self.sealed..]);
@@ -623,8 +784,20 @@ mod tests {
             files: Vec::new(),
             private: false,
         };
-        let shared = Shared::new(1 << 20, true);
-        let id = shared.state.borrow_mut().add([0; 20], info, Vec::new());
+        let shared = Shared::new(Config {
+            cache: 1 << 20,
+            allow_loopback: true,
+            trackers: Vec::new(),
+        });
+        let mut state = shared.state.borrow_mut();
+        let id = state.add(
+            &shared,
+            [0; 20],
+            String::new(),
+            Some((info, &[])),
+            Vec::new(),
+        );
+        drop(state);
         (shared, id)
     }
 

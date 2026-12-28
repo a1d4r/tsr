@@ -10,6 +10,7 @@ mod connect;
 pub mod dht;
 pub mod fetch;
 pub mod http1;
+mod metadata;
 mod peer;
 mod pool;
 mod schedule;
@@ -18,8 +19,6 @@ mod simulation;
 mod state;
 mod transport;
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::fmt;
 use std::future::poll_fn;
 use std::io::{self, ErrorKind, IoSlice};
@@ -30,6 +29,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use tokio::time::timeout;
+use tsr_wire::magnet::Magnet;
 use tsr_wire::torrent::{Info, Torrent, info_hash};
 
 pub use address::Rules;
@@ -41,13 +41,17 @@ pub type InfoHash = [u8; 20];
 
 /// A reader waits this long for others to make room.
 const CROWDED: Duration = Duration::from_secs(5);
+/// How often a wait for the files of a torrent is said to go on.
+const WAITING: Duration = Duration::from_secs(10);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Config {
     /// The most bytes of pieces kept in memory, all torrents together.
     pub cache: usize,
-    /// Peers and trackers may be on this machine: for test stands.
+    /// Peers and trackers may be on this machine, and the DHT is not asked: for test stands.
     pub allow_loopback: bool,
+    /// Trackers to ask about every torrent that is not private, besides its own.
+    pub trackers: Vec<String>,
 }
 
 /// What a torrent is added by.
@@ -62,13 +66,6 @@ pub enum Source<'a> {
 #[derive(Clone)]
 pub struct Engine {
     shared: Rc<Shared>,
-    origins: Rc<RefCell<BTreeMap<InfoHash, Origin>>>,
-}
-
-/// What it takes to add a torrent again.
-struct Origin {
-    info_bytes: Rc<[u8]>,
-    trackers: Vec<Vec<String>>,
 }
 
 /// Why a file cannot be read.
@@ -131,10 +128,9 @@ pub struct CacheStatus {
 impl Engine {
     /// Starts an engine in the tasks of the current runtime.
     pub fn new(config: Config) -> Engine {
-        let shared = Shared::new(config.cache, config.allow_loopback);
+        let shared = Shared::new(config);
         tokio::task::spawn_local(Rc::clone(&shared).run());
-        let origins = Rc::default();
-        Engine { shared, origins }
+        Engine { shared }
     }
 
     /// Adds a torrent and connects to its peers. One known already is kept as it is, and opened.
@@ -144,7 +140,19 @@ impl Engine {
                 let torrent = Torrent::parse(file)?;
                 self.insert(torrent.info, torrent.info_bytes, torrent.trackers)
             }
-            Source::Magnet(_) => Err("magnet is not supported yet".to_string()),
+            Source::Magnet(link) => {
+                let link = Magnet::parse(link)?;
+                let hash = link.info_hash;
+                let hex = || hash.iter().map(|byte| format!("{byte:02x}")).collect();
+                let name = link.name.unwrap_or_else(hex);
+                // Each of its trackers is as good as the others.
+                let tiers = link.trackers.into_iter().map(|url| vec![url]).collect();
+                self.open_or_add(hash, |state| {
+                    Ok(state.add(&self.shared, hash, name, None, tiers))
+                })?;
+                self.add_peers(&hash, link.peers);
+                Ok(hash)
+            }
         }
     }
 
@@ -164,55 +172,63 @@ impl Engine {
         trackers: Vec<Vec<String>>,
     ) -> Result<InfoHash, String> {
         let hash = info_hash(info_bytes);
+        self.open_or_add(hash, |state| {
+            state.cache.fits(&info)?;
+            let (name, info) = (info.name.clone(), Some((info, info_bytes)));
+            Ok(state.add(&self.shared, hash, name, info, trackers))
+        })?;
+        Ok(hash)
+    }
+
+    fn open_or_add(
+        &self,
+        hash: InfoHash,
+        add: impl FnOnce(&mut State) -> Result<TorrentId, String>,
+    ) -> Result<(), String> {
         let mut state = self.shared.state.borrow_mut();
         let id = match state.find(&hash) {
             Some(id) => id,
-            None => {
-                if !state.cache.fits(&info) {
-                    let mib = |bytes: u64| bytes.div_ceil(1 << 20);
-                    return Err(format!(
-                        "a piece of this torrent takes {} MiB and the cache has {} MiB: \
-                         start with a larger --cache",
-                        mib(info.piece_length.into()),
-                        mib(state.cache.limit()),
-                    ));
-                }
-                let mut urls: Vec<String> = trackers.iter().flatten().cloned().collect();
-                urls.sort_unstable();
-                urls.dedup();
-                let info_bytes = info_bytes.into();
-                let origin = Origin {
-                    info_bytes,
-                    trackers,
-                };
-                self.origins.borrow_mut().insert(hash, origin);
-                state.add(hash, info, urls)
-            }
+            None => add(&mut state)?,
         };
         self.shared.open(&mut state, id, Instant::now());
-        Ok(hash)
+        Ok(())
     }
 
     /// The info dictionary of a torrent, exactly as its hash was taken of.
     pub fn info_bytes(&self, hash: &InfoHash) -> Option<Rc<[u8]>> {
-        let origins = self.origins.borrow();
-        origins
-            .get(hash)
-            .map(|origin| Rc::clone(&origin.info_bytes))
+        let state = self.shared.state.borrow();
+        let torrent = &state.torrents[&state.find(hash)?];
+        torrent
+            .info
+            .is_some()
+            .then(|| Rc::clone(&torrent.info_bytes))
     }
 
     /// The trackers of a torrent in their tiers, as they were given.
     pub fn trackers(&self, hash: &InfoHash) -> Vec<Vec<String>> {
-        let origins = self.origins.borrow();
-        let trackers = origins.get(hash).map(|origin| origin.trackers.clone());
-        trackers.unwrap_or_default()
+        let state = self.shared.state.borrow();
+        let tiers = state.find(hash).map(|id| state.torrents[&id].tiers.clone());
+        tiers.unwrap_or_default()
     }
 
     /// Waits until the files of a torrent are known, and keeps it open for that. `None` if there
-    /// is no such torrent, or it was removed.
-    #[expect(clippy::unused_async, reason = "magnet links will have to wait")]
+    /// is no such torrent, or it was removed: also by the engine, when it has no use for what the
+    /// peers gave.
     pub async fn metadata(&self, hash: &InfoHash) -> Option<Rc<Info>> {
-        self.status(hash)?.info
+        loop {
+            let settled = {
+                let mut state = self.shared.state.borrow_mut();
+                let id = state.find(hash)?;
+                let torrent = &state.torrents[&id];
+                if let Some(info) = &torrent.info {
+                    return Some(Rc::clone(info));
+                }
+                let settled = Rc::clone(&torrent.settled);
+                self.shared.open(&mut state, id, Instant::now());
+                settled
+            };
+            let _ = timeout(WAITING, settled.notified()).await;
+        }
     }
 
     /// The torrents, in the order they were added.
@@ -274,11 +290,9 @@ impl Engine {
 
     /// Closes a torrent and forgets it. Says whether there was one.
     pub fn remove(&self, hash: &InfoHash) -> bool {
-        self.close(hash);
         let mut state = self.shared.state.borrow_mut();
         let id = state.find(hash);
-        self.origins.borrow_mut().remove(hash);
-        id.and_then(|id| state.torrents.remove(&id)).is_some()
+        id.is_some_and(|id| self.shared.remove(&mut state, id))
     }
 
     /// Opens a reader of `range` of a file, counted as in [`Info::files`]. The range may be empty.
@@ -291,7 +305,8 @@ impl Engine {
         let (reader, id) = {
             let mut state = self.shared.state.borrow_mut();
             let id = state.find(hash).ok_or(OpenError::NotFound)?;
-            let info = Rc::clone(&state.torrents[&id].info);
+            let info = state.torrents[&id].info.clone();
+            let info = info.ok_or(OpenError::NotFound)?;
             let file = info.files.get(file).ok_or(OpenError::NotFound)?;
             if range.start > range.end || range.end > file.length {
                 return Err(OpenError::NotFound);
@@ -332,12 +347,12 @@ impl Engine {
 
 fn status(state: &State, id: TorrentId) -> Option<Status> {
     let torrent = state.torrents.get(&id)?;
-    let pieces = torrent.info.pieces.len() as u32;
+    let pieces = torrent.info.as_ref().map(|info| info.pieces.len() as u32);
     let connected = torrent.peers.len();
     Some(Status {
         hash: torrent.hash,
-        name: torrent.info.name.clone(),
-        info: Some(Rc::clone(&torrent.info)),
+        name: torrent.name.clone(),
+        info: torrent.info.clone(),
         open: torrent.open,
         downloaded: torrent.downloaded,
         download_rate: torrent.rate,
@@ -348,7 +363,7 @@ fn status(state: &State, id: TorrentId) -> Option<Status> {
             seeds: torrent
                 .peers
                 .values()
-                .filter(|peer| peer.pieces.count() == pieces)
+                .filter(|peer| Some(peer.pieces.count()) == pieces)
                 .count(),
         },
     })

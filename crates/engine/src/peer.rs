@@ -5,14 +5,18 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use tsr_wire::extension::{self, MAX_REQUESTS};
+use tsr_wire::extension::{self, MAX_REQUESTS, UT_METADATA, UT_PEX};
+use tsr_wire::metadata::Message as MetadataMessage;
 use tsr_wire::peer::{Block, Frame, Handshake, Message, PIECE_HEADER, bitfield_fits, parse};
+use tsr_wire::pex;
+use tsr_wire::torrent::MAX_SIZE;
 
 use crate::cache::{Filled, PeerId, Ticket, TorrentId};
 use crate::connect::{Met, Way, invalid, meet};
+use crate::metadata::Arrived;
 use crate::pool::SLOT;
 use crate::schedule::Pieces;
-use crate::state::{Shared, State};
+use crate::state::{Shared, Source, State};
 use crate::transport::Transport;
 
 /// Peers say something every two minutes.
@@ -26,6 +30,8 @@ const FRESH: usize = SLOT + PIECE_HEADER;
 const TAIL: usize = 4 << 10;
 /// The longest message taken, if the bitfield is not longer.
 const MAX_MESSAGE: usize = 32 << 10;
+/// The bitfield of a torrent of the most pieces an info dictionary has room for.
+const MAX_BITFIELD: usize = MAX_SIZE / 20 / 8;
 /// Unsent bytes a peer may leave us with.
 const MAX_UNSENT: usize = 64 << 10;
 /// Blocks a peer may send that it was never asked for.
@@ -86,8 +92,11 @@ async fn talk(shared: &Rc<Shared>, member: &mut Member, way: Option<Way>) -> io:
         let connection = Connection {
             torrent: member.torrent,
             peer,
+            address: member.address,
             fast: theirs.fast(),
             rest,
+            early: Vec::new(),
+            exchanged: Vec::new(),
             block: None,
             fed: false,
             introduced: false,
@@ -110,9 +119,15 @@ struct Incoming {
 struct Connection {
     torrent: TorrentId,
     peer: PeerId,
+    address: SocketAddr,
     fast: bool,
     /// The start of a message that is not whole yet.
     rest: Vec<u8>,
+    /// The messages about pieces that came before the info dictionary was known: they cannot be
+    /// checked without it.
+    early: Vec<u8>,
+    /// Addresses the peer has told of.
+    exchanged: Vec<SocketAddr>,
     block: Option<Incoming>,
     /// A block has come since the peer was last asked for more.
     fed: bool,
@@ -127,6 +142,7 @@ impl Connection {
         let Some(torrent) = state.torrents.get_mut(&self.torrent) else {
             return;
         };
+        let private = torrent.is_private();
         let Some(link) = torrent.links.get_mut(&self.peer) else {
             return;
         };
@@ -134,7 +150,10 @@ impl Connection {
             Message::HaveNone.encode(&mut link.out);
         }
         if theirs.extended() {
+            // Info dictionaries are only taken, and private torrents have no peer exchange.
             let ours = extension::Handshake {
+                ut_metadata: torrent.info.is_none().then_some(UT_METADATA),
+                ut_pex: (!private).then_some(UT_PEX),
                 reqq: Some(MAX_REQUESTS),
                 client: Some(concat!("TSR ", env!("CARGO_PKG_VERSION")).as_bytes()),
                 ..Default::default()
@@ -152,13 +171,13 @@ impl Connection {
         torrent.send();
     }
 
-    async fn converse(&mut self, shared: &Shared, transport: &Transport) -> io::Result<()> {
-        let stuck = {
+    async fn converse(&mut self, shared: &Rc<Shared>, transport: &Transport) -> io::Result<()> {
+        let wake = {
             let state = shared.state.borrow();
             let torrent = state.torrents.get(&self.torrent);
             let link = torrent.and_then(|torrent| torrent.links.get(&self.peer));
             match link {
-                Some(link) => Rc::clone(&link.stuck),
+                Some(link) => Rc::clone(&link.wake),
                 None => return Ok(()),
             }
         };
@@ -177,7 +196,10 @@ impl Connection {
                         heard = Instant::now();
                     }
                 }
-                () = stuck.notified() => sending = true,
+                () = wake.notified() => {
+                    sending = true;
+                    self.catch_up(shared, &mut shared.state.borrow_mut(), Instant::now())?;
+                }
                 ready = transport.writable(), if sending => {
                     ready?;
                     let mut state = shared.state.borrow_mut();
@@ -205,7 +227,7 @@ impl Connection {
     }
 
     /// Reads once and acts on what came. Says whether anything did.
-    fn receive(&mut self, shared: &Shared, transport: &Transport) -> io::Result<bool> {
+    fn receive(&mut self, shared: &Rc<Shared>, transport: &Transport) -> io::Result<bool> {
         let now = Instant::now();
         let mut guard = shared.state.borrow_mut();
         let state = &mut *guard;
@@ -258,10 +280,11 @@ impl Connection {
     }
 
     /// Acts on what came, but for what a block took of it.
-    fn digest(&mut self, shared: &Shared, input: &[u8], now: Instant) -> io::Result<()> {
-        let mut state = shared.state.borrow_mut();
-        let state = &mut *state;
-        let used = self.messages(state, input, now)?;
+    fn digest(&mut self, shared: &Rc<Shared>, input: &[u8], now: Instant) -> io::Result<()> {
+        let mut guard = shared.state.borrow_mut();
+        let state = &mut *guard;
+        self.catch_up(shared, state, now)?;
+        let used = self.messages(shared, state, input, now)?;
         self.rest.clear();
         self.rest.extend_from_slice(&input[used..]);
         if let Some(torrent) = state.torrents.get_mut(&self.torrent) {
@@ -271,25 +294,46 @@ impl Connection {
             }
             torrent.send();
         }
+        if !self.exchanged.is_empty() {
+            drop(guard);
+            shared.found(self.torrent, self.exchanged.drain(..), Source::Pex, false);
+        }
+        Ok(())
+    }
+
+    /// Acts on what the peer said of its pieces, if the info dictionary has become known.
+    fn catch_up(&mut self, shared: &Rc<Shared>, state: &mut State, now: Instant) -> io::Result<()> {
+        let torrent = state.torrents.get(&self.torrent);
+        if torrent.is_some_and(|torrent| torrent.info.is_some()) && !self.early.is_empty() {
+            let early = std::mem::take(&mut self.early);
+            self.messages(shared, state, &early, now)?;
+        }
         Ok(())
     }
 
     /// Acts on the messages in `input`, up to a block or a message that is not whole. Says how
     /// much that took.
-    fn messages(&mut self, state: &mut State, input: &[u8], now: Instant) -> io::Result<usize> {
+    fn messages(
+        &mut self,
+        shared: &Rc<Shared>,
+        state: &mut State,
+        input: &[u8],
+        now: Instant,
+    ) -> io::Result<usize> {
         let mut at = 0;
         while self.block.is_none() {
             match parse(&input[at..]).map_err(invalid)? {
                 Frame::More(length) => {
                     let torrent = state.torrents.get(&self.torrent);
-                    let pieces = torrent.map_or(0, |torrent| torrent.info.pieces.len());
-                    if length > MAX_MESSAGE.max(pieces.div_ceil(8) + 5) {
+                    let info = torrent.and_then(|torrent| torrent.info.as_ref());
+                    let bitfield = info.map_or(MAX_BITFIELD, |info| info.pieces.len().div_ceil(8));
+                    if length > MAX_MESSAGE.max(bitfield + 5) {
                         return Err(invalid("peer message too long"));
                     }
                     break;
                 }
                 Frame::Message(message, length) => {
-                    self.message(state, message, now)?;
+                    self.message(shared, state, message, now)?;
                     at += length;
                 }
                 Frame::Piece(block) => {
@@ -317,7 +361,8 @@ impl Connection {
         let Some(torrent) = state.torrents.get_mut(&self.torrent) else {
             return Err(invalid("the torrent is gone"));
         };
-        if !block.is_in(&torrent.info) {
+        let info = torrent.info.as_ref();
+        if !info.is_some_and(|info| block.is_in(info)) {
             return Err(invalid("a block that is not in the torrent"));
         }
         let mut ticket = None;
@@ -364,7 +409,7 @@ impl Connection {
                 swarm.fill_all();
                 eprintln!(
                     "piece {piece} of {:?} is wrong, sent by {} peers",
-                    torrent.info.name,
+                    torrent.name,
                     senders.len()
                 );
                 if senders.len() == 1 {
@@ -382,11 +427,31 @@ impl Connection {
         }
     }
 
-    fn message(&mut self, state: &mut State, message: Message<'_>, now: Instant) -> io::Result<()> {
+    fn message(
+        &mut self,
+        shared: &Rc<Shared>,
+        state: &mut State,
+        message: Message<'_>,
+        now: Instant,
+    ) -> io::Result<()> {
         let Some(torrent) = state.torrents.get_mut(&self.torrent) else {
             return Ok(());
         };
-        let pieces = torrent.info.pieces.len() as u32;
+        let about_pieces = matches!(
+            message,
+            Message::Bitfield(_) | Message::HaveAll | Message::HaveNone | Message::Have(_)
+        );
+        let pieces = match &torrent.info {
+            Some(info) => info.pieces.len() as u32,
+            None if about_pieces => {
+                message.encode(&mut self.early);
+                return match self.early.len() > 2 * MAX_BITFIELD {
+                    true => Err(invalid("too much said of pieces nobody knows")),
+                    false => Ok(()),
+                };
+            }
+            None => 0,
+        };
         let introduced = self.introduced;
         self.introduced |= matches!(
             message,
@@ -401,6 +466,14 @@ impl Connection {
             }
             Message::Have(piece) if piece >= pieces => {
                 return Err(invalid("a piece that is not in the torrent"));
+            }
+            Message::Port(port) if !torrent.is_private() => {
+                let node = SocketAddr::new(self.address.ip(), port);
+                shared.dht.add_node(node);
+                return Ok(());
+            }
+            Message::Extended { id, payload } => {
+                return self.extended(shared, state, id, payload, now);
             }
             Message::Request(block) if self.fast => {
                 // Nothing is given yet, so the peer stays choked and is told so.
@@ -425,16 +498,76 @@ impl Connection {
             Message::Unchoke => swarm.unchoke(self.peer),
             Message::Have(piece) => swarm.have(self.peer, piece, pieces),
             Message::Reject(block) => swarm.reject(self.peer, &block),
-            Message::Extended { id: 0, payload } => {
-                let theirs = extension::Handshake::parse(payload).map_err(invalid)?;
-                if let (Some(peer), Some(limit)) = (swarm.peers.get_mut(&self.peer), theirs.reqq) {
-                    peer.limit(limit);
-                }
-            }
             _ => {}
         }
         if let (Some(has), Some(peer)) = (has, swarm.peers.get_mut(&self.peer)) {
             peer.pieces = has;
+        }
+        Ok(())
+    }
+
+    fn extended(
+        &mut self,
+        shared: &Rc<Shared>,
+        state: &mut State,
+        id: u8,
+        payload: &[u8],
+        now: Instant,
+    ) -> io::Result<()> {
+        let Some(torrent) = state.torrents.get_mut(&self.torrent) else {
+            return Ok(());
+        };
+        let Some(link) = torrent.links.get_mut(&self.peer) else {
+            return Ok(());
+        };
+        match id {
+            0 => {
+                let theirs = extension::Handshake::parse(payload).map_err(invalid)?;
+                if let (Some(peer), Some(limit)) = (torrent.peers.get_mut(&self.peer), theirs.reqq)
+                {
+                    peer.limit(limit);
+                }
+                link.metadata = theirs.ut_metadata.unwrap_or(link.metadata);
+                if let Some(size) = theirs.metadata_size
+                    && torrent.info.is_none()
+                    && link.metadata != 0
+                {
+                    torrent.metadata.offer(self.peer, size, now);
+                }
+            }
+            UT_METADATA => match MetadataMessage::parse(payload).map_err(invalid)? {
+                MetadataMessage::Request(piece) if link.metadata != 0 => {
+                    if link.out.len() > MAX_UNSENT {
+                        return Err(invalid("a peer that does not read"));
+                    }
+                    link.send_metadata(MetadataMessage::Reject(piece));
+                }
+                MetadataMessage::Reject(_) => torrent.metadata.refuse(self.peer, now),
+                MetadataMessage::Data {
+                    piece,
+                    total_size,
+                    data,
+                } => {
+                    torrent.worked(self.peer);
+                    let metadata = &mut torrent.metadata;
+                    match metadata.arrived(self.peer, piece, total_size, data, now) {
+                        Arrived::More => {}
+                        Arrived::Whole(info) => {
+                            shared.learn(state, self.torrent, info);
+                            // Before what comes next.
+                            self.catch_up(shared, state, now)?;
+                        }
+                        Arrived::Liar(peer) => {
+                            torrent.ban(self.torrent, peer, &mut state.cache, now);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            UT_PEX if !torrent.is_private() => {
+                self.exchanged.extend(pex::parse(payload).map_err(invalid)?);
+            }
+            _ => {}
         }
         Ok(())
     }

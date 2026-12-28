@@ -1,4 +1,4 @@
-//! Announces to trackers.
+//! Asks trackers and the DHT for peers.
 
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -12,6 +12,7 @@ use tsr_wire::tracker::{
 };
 use tsr_wire::url::Url;
 
+use crate::InfoHash;
 use crate::address::{LOCAL_TRACKER, Rules};
 use crate::cache::TorrentId;
 use crate::fetch::{self, Fetched};
@@ -29,27 +30,32 @@ const RESEND: [Duration; 3] = [
 /// What a tracker may choose for the seconds between announces.
 const INTERVAL: (u32, u32) = (60, 3600);
 const DEFAULT_INTERVAL: u32 = 1800;
-/// The least that is said to be left. Not 0: that is a seed, which
+/// The DHT is searched again for a torrent of fewer peers than this, after a pause that doubles
+/// from the one to the other.
+const ENOUGH: usize = 20;
+const PAUSE: (Duration, Duration) = (Duration::from_secs(20), Duration::from_secs(600));
+/// What is said to be left of a torrent whose length is not known. Not 0: that is a seed, which
 /// is not told of other seeds.
 const SOME: u64 = 16 << 10;
 
 impl Torrent {
     /// What to tell a tracker now.
     pub fn announce(&self, shared: &Shared) -> Announce {
+        let length = self.info.as_ref().map_or(0, |info| info.length);
         Announce {
             info_hash: self.hash,
             peer_id: shared.peer_id,
             port: shared.port,
             uploaded: 0,
             downloaded: self.downloaded,
-            left: self.info.length.saturating_sub(self.downloaded).max(SOME),
+            left: length.saturating_sub(self.downloaded).max(SOME),
             event: Event::Regular,
         }
     }
 }
 
 /// Announces a torrent to one tracker for as long as it is open.
-pub async fn run(shared: Rc<Shared>, torrent: TorrentId, url: String) {
+pub async fn run(shared: Rc<Shared>, torrent: TorrentId, url: String, source: Source) {
     // Named by its host alone: the rest may hold the key of a user.
     let host = match Tracker::parse(&url) {
         Ok(Tracker::Http(url) | Tracker::Udp(url)) => url.host,
@@ -71,12 +77,16 @@ pub async fn run(shared: Rc<Shared>, torrent: TorrentId, url: String) {
         let wait = match ask(&shared, &url, &announce, PATIENCE).await {
             Ok(answer) => {
                 (event, failures) = (Event::Regular, 0);
-                shared.found(torrent, answer.peers, Source::Tracker, private);
+                if let Some(torrent) = shared.state.borrow_mut().torrents.get_mut(&torrent) {
+                    torrent.greeted(&url);
+                }
+                shared.found(torrent, answer.peers, source, private);
                 answer.interval.unwrap_or(DEFAULT_INTERVAL)
             }
             Err(error) if error.kind() == ErrorKind::Unsupported => return,
             Err(error) => {
-                if failures == 0 {
+                // Of the trackers nobody chose for this torrent some never answer.
+                if failures == 0 && source == Source::Tracker {
                     eprintln!("tracker {host}: {error}");
                 }
                 failures += 1;
@@ -186,4 +196,26 @@ async fn exchange<T>(
         }
     }
     Err(ErrorKind::TimedOut.into())
+}
+
+/// Looks for the peers of a torrent in the DHT for as long as it is open.
+pub async fn search(shared: Rc<Shared>, torrent: TorrentId, hash: InfoHash) {
+    let mut pause = PAUSE.0;
+    loop {
+        // Without a socket for it there may be one later.
+        if let Ok(mut search) = shared.dht.search(hash) {
+            while let Some(peers) = search.next().await {
+                shared.found(torrent, peers, Source::Dht, false);
+            }
+        }
+        loop {
+            sleep(pause).await;
+            pause = (pause * 2).min(PAUSE.1);
+            let state = shared.state.borrow();
+            let connected = state.torrents.get(&torrent).map(|t| t.peers.len());
+            if connected.is_none_or(|connected| connected < ENOUGH) {
+                break;
+            }
+        }
+    }
 }

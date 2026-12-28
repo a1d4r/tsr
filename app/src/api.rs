@@ -986,6 +986,46 @@ mod tests {
     }
 
     #[test]
+    fn a_magnet_link_is_saved_once_its_files_are_known() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let info = info_hash(Torrent::parse(&show()).unwrap().info_bytes);
+            let hash = hex(&info);
+            let tracker = "http://127.0.0.1:1/a";
+            let add = format!(
+                r#"{{"action":"add","save_to_db":true,
+                    "link":"magnet:?xt=urn:btih:{hash}&dn=My_show&tr={tracker}"}}"#
+            );
+            let status = command(&server, "/torrents", &add).await;
+            assert_eq!(number(&status, "stat"), 1);
+            assert_eq!(field(&status, "title"), "My show");
+            assert_eq!(status.get("file_stats"), None);
+            // The player comes before the peers do.
+            let mut client = crate::stand::Client::new(server.address).await;
+            let play = format!(
+                "GET /stream?link={hash}&index=2&play HTTP/1.1\r\nRange: bytes=0-7\r\n\r\n"
+            );
+            client.send(play).await;
+            sleep(Duration::from_millis(50)).await;
+            let file = server.directory.0.join(&hash).with_extension("torrent");
+            assert!(!file.exists());
+            server.meet_peer(&info).await;
+            let head = client.head().await;
+            assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+            assert_eq!(client.body(8).await, [0, 0, 0, 0, 0, 0, 0, 1]);
+            while !file.exists() {
+                sleep(Duration::from_millis(10)).await;
+            }
+            let saved = std::fs::read(&file).unwrap();
+            let saved = Torrent::parse(&saved).unwrap();
+            assert_eq!(
+                (saved.info_hash, saved.trackers),
+                (info, vec![vec![tracker.to_string()]])
+            );
+        });
+    }
+
+    #[test]
     fn torrents_nobody_uses_or_saved_are_forgotten() {
         run(async {
             let (server, link) = start().await;

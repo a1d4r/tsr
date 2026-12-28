@@ -406,8 +406,17 @@ impl Cache {
     }
 
     /// Whether a piece of this torrent can be held at all.
-    pub fn fits(&self, info: &Info) -> bool {
-        info.piece_length.div_ceil(BLOCK) <= self.limit
+    pub fn fits(&self, info: &Info) -> Result<(), String> {
+        if info.piece_length.div_ceil(BLOCK) <= self.limit {
+            return Ok(());
+        }
+        let mib = |bytes: u64| bytes.div_ceil(1 << 20);
+        Err(format!(
+            "a piece of this torrent takes {} MiB and the cache has {} MiB: \
+             start with a larger --cache",
+            mib(info.piece_length.into()),
+            mib(self.limit()),
+        ))
     }
 
     pub fn insert(&mut self, torrent: TorrentId, info: Rc<Info>) {

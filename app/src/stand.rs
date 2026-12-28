@@ -13,8 +13,10 @@ use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::timeout;
 use tsr_engine::{Config, Engine, Rules};
+use tsr_wire::extension::{self, UT_METADATA};
+use tsr_wire::metadata::Message as Metadata;
 use tsr_wire::peer::{Frame, Handshake, Message, parse, piece_header};
-use tsr_wire::torrent::info_hash;
+use tsr_wire::torrent::{Torrent, info_hash};
 
 use crate::access::Accounts;
 use crate::api::App;
@@ -94,9 +96,22 @@ pub fn post(path: &str, body: &str) -> String {
     format!("POST {path} HTTP/1.1\r\nContent-Length: {length}\r\n\r\n{body}")
 }
 
-/// Gives every block it is asked for.
+fn extended(id: u8, payload: &[u8], out: &mut Vec<u8>) {
+    Message::Extended { id, payload }.encode(out);
+}
+
+/// Gives every block it is asked for, and the files of the show.
 async fn seed(listener: TcpListener) -> io::Result<()> {
     let film = film();
+    let show = show();
+    let info = Torrent::parse(&show).unwrap().info_bytes;
+    let mut hello_too = Vec::new();
+    let ours = extension::Handshake {
+        ut_metadata: Some(1),
+        metadata_size: Some(info.len() as u32),
+        ..Default::default()
+    };
+    ours.encode(&mut hello_too);
     loop {
         let (mut stream, _) = listener.accept().await?;
         let mut hello = [0; Handshake::LEN];
@@ -104,6 +119,7 @@ async fn seed(listener: TcpListener) -> io::Result<()> {
         let theirs = Handshake::parse(&hello).unwrap();
         let mut out = Handshake::new(theirs.info_hash, [7; 20]).encode().to_vec();
         Message::HaveAll.encode(&mut out);
+        extended(0, &hello_too, &mut out);
         Message::Unchoke.encode(&mut out);
         let mut input = Vec::new();
         while stream.write_all(&out).await.is_ok() {
@@ -112,10 +128,20 @@ async fn seed(listener: TcpListener) -> io::Result<()> {
                 break;
             }
             while let Frame::Message(message, used) = parse(&input).unwrap() {
-                if let Message::Request(block) = message {
-                    let start = block.index as usize * PIECE + block.begin as usize;
-                    out.extend(piece_header(&block));
-                    out.extend(&film[start..start + block.length as usize]);
+                match message {
+                    Message::Request(block) => {
+                        let start = block.index as usize * PIECE + block.begin as usize;
+                        out.extend(piece_header(&block));
+                        out.extend(&film[start..start + block.length as usize]);
+                    }
+                    Message::Extended { id: 1, payload } => {
+                        if let Ok(Metadata::Request(piece)) = Metadata::parse(payload) {
+                            let mut part = Vec::new();
+                            Metadata::answer(info, piece).encode(&mut part);
+                            extended(UT_METADATA, &part, &mut out);
+                        }
+                    }
+                    _ => {}
                 }
                 input.drain(..used);
             }
@@ -154,6 +180,7 @@ impl Server {
         let engine = Engine::new(Config {
             cache: CACHE,
             allow_loopback: true,
+            trackers: Vec::new(),
         });
         let rules = Rules {
             private: false,
@@ -178,11 +205,7 @@ impl Server {
     pub async fn add(&self, torrent: &[u8]) -> String {
         let (head, _) = self.ask(form(&[], torrent)).await;
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-        let hash = info_hash(
-            tsr_wire::torrent::Torrent::parse(torrent)
-                .unwrap()
-                .info_bytes,
-        );
+        let hash = info_hash(Torrent::parse(torrent).unwrap().info_bytes);
         self.meet_peer(&hash).await;
         hex(&hash)
     }

@@ -298,11 +298,13 @@ impl Library {
 
     /// A magnet link nobody has the files of is of no use, saved or not.
     fn give_up(&self, hash: &InfoHash) {
-        if let Some(status) = self.engine.status(hash)
-            && status.info.is_none()
-        {
+        let status = self.engine.status(hash);
+        if status.is_none_or(|status| status.info.is_none()) {
             self.engine.remove(hash);
-            self.entries.borrow_mut().remove(hash);
+            let mut entries = self.entries.borrow_mut();
+            if entries.get(hash).is_some_and(|entry| entry.length == 0) {
+                entries.remove(hash);
+            }
         }
     }
 
