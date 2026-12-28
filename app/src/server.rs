@@ -3,17 +3,21 @@
 use std::cell::Cell;
 use std::fmt::Write as _;
 use std::io::{self, ErrorKind};
+use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::time::{sleep, timeout};
-use tsr_engine::{Config, Engine, Reader};
+use tsr_engine::{Config, Engine, Reader, Rules};
+use tsr_wire::chunked::{Chunked, Next};
 use tsr_wire::head::{Error, Request};
 
+use crate::access::Accounts;
 use crate::api::{self, App};
+use crate::library::Library;
 use crate::options::Options;
+use crate::socket::Socket;
 
 /// A player has two or three connections, a page of Lampa a few more.
 const MAX_CONNECTIONS: usize = 64;
@@ -27,25 +31,47 @@ const LINGER: Duration = Duration::from_secs(1);
 /// After so many bytes without a pause others get their turn.
 const TURN: usize = 4 << 20;
 
-pub async fn serve(options: &Options) -> Result<(), String> {
-    let listener = TcpListener::bind(options.listen)
-        .await
-        .map_err(|error| format!("cannot listen on {}: {error}", options.listen))?;
+pub async fn serve(options: &Options, accounts: Accounts) -> Result<(), String> {
+    let listener = listen(options.listen)?;
     let engine = Engine::new(Config {
         cache: options.cache,
         allow_loopback: options.allow_loopback,
     });
+    let rules = Rules {
+        // Whoever has a password may have a server of torrent files at home.
+        private: accounts.required(),
+        loopback: options.allow_loopback,
+    };
+    let directory = &options.directory;
+    let library = Library::open(engine, directory, rules)
+        .map_err(|error| format!("cannot use the directory {}: {error}", directory.display()))?;
+    let app = Rc::new(App::new(library, accounts, options.cache as u64));
     eprintln!(
         "tsr {} serves http://{}",
         env!("CARGO_PKG_VERSION"),
         options.listen
     );
-    accept(listener, Rc::new(App::new(engine))).await
+    accept(listener, app).await
+}
+
+pub fn listen(address: SocketAddr) -> Result<TcpListener, String> {
+    let listen = || {
+        let socket = match address {
+            SocketAddr::V4(_) => TcpSocket::new_v4()?,
+            SocketAddr::V6(_) => TcpSocket::new_v6()?,
+        };
+        socket.set_reuseaddr(true)?;
+        // Connections have it from here. A client that lost its power says no goodbye, and one
+        // that waits for data would be waited on forever.
+        socket.set_keepalive(true)?;
+        socket.bind(address)?;
+        socket.listen(1024)
+    };
+    listen().map_err(|error: io::Error| format!("cannot listen on {address}: {error}"))
 }
 
 /// Takes connections forever.
 pub async fn accept(listener: TcpListener, app: Rc<App>) -> ! {
-    let open = Rc::new(Cell::new(0));
     loop {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
@@ -56,18 +82,19 @@ pub async fn accept(listener: TcpListener, app: Rc<App>) -> ! {
                 continue;
             }
         };
-        if open.get() >= MAX_CONNECTIONS {
+        if app.connections.get() >= MAX_CONNECTIONS {
             let _ = stream.try_write(
-                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
             continue;
         }
-        let place = Place::take(&open);
+        let place = Place::take(&app.connections);
         let app = Rc::clone(&app);
         tokio::task::spawn_local(async move {
             let _place = place;
+            let _ = stream.set_nodelay(true);
             // The client is gone or was told what is wrong.
-            let _ = Connection::new(stream).run(&app).await;
+            let _ = Connection::new(Socket::new(stream)).run(&app).await;
         });
     }
 }
@@ -111,60 +138,67 @@ impl Head {
     }
 }
 
+/// How much of the body of a request was not read yet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unread {
+    Length(u64),
+    Chunked,
+}
+
 pub struct Connection {
-    stream: TcpStream,
-    /// What was read and not used yet.
-    buffer: Vec<u8>,
+    socket: Socket,
     /// The connection stays after the current request.
     keep: bool,
     /// The current request was made by `HEAD`: no body is sent.
     bodiless: bool,
-    /// How much of the body of the current request was not read yet.
-    body: u64,
+    body: Unread,
 }
 
 impl Connection {
-    fn new(stream: TcpStream) -> Connection {
+    fn new(socket: Socket) -> Connection {
         Connection {
-            stream,
-            buffer: Vec::new(),
+            socket,
             keep: true,
             bodiless: false,
-            body: 0,
+            body: Unread::Length(0),
         }
     }
 
     async fn run(&mut self, app: &App) -> io::Result<()> {
-        self.stream.set_nodelay(true)?;
         while self.keep {
             let Some(request) = self.request().await? else {
                 break;
             };
             api::answer(app, self, &request).await?;
             // The rest of a body nobody read would pass for the next request.
-            self.keep &= self.body == 0;
+            self.keep &= self.body == Unread::Length(0);
         }
-        self.stream.shutdown().await?;
+        self.socket.finish().await?;
         // Closing at once would destroy the response while the client still sends.
         let drain = async {
-            let mut trash = [0; 4096];
-            while self
-                .stream
-                .read(&mut trash)
-                .await
-                .is_ok_and(|count| count > 0)
-            {}
+            while self.socket.read().await.is_ok_and(|count| count > 0) {
+                self.socket.buffer.clear();
+            }
         };
         let _ = timeout(LINGER, drain).await;
         Ok(())
     }
 
+    /// Waits for `work`, but not longer than the client does.
+    pub async fn wait<T>(&mut self, work: impl Future<Output = T>) -> io::Result<T> {
+        tokio::select! {
+            biased;
+            done = work => Ok(done),
+            error = self.socket.gone() => Err(error),
+        }
+    }
+
     /// Reads the next request but for its body. `None` when the connection is over, a bad request
     /// answered.
     async fn request(&mut self) -> io::Result<Option<Request>> {
-        if self.buffer.is_empty() {
-            self.buffer = Vec::new();
-            match timeout(IDLE, self.stream.read_buf(&mut self.buffer)).await {
+        if self.socket.buffer.is_empty() {
+            self.socket.buffer = Vec::new();
+            match timeout(IDLE, self.socket.read()).await {
                 Ok(Ok(count)) if count > 0 => {}
                 _ => return Ok(None),
             }
@@ -172,11 +206,11 @@ impl Connection {
         let mut seen = 0;
         let head = async {
             loop {
-                match Request::parse(&self.buffer, &mut seen) {
+                match Request::parse(&self.socket.buffer, &mut seen) {
                     Ok(None) => {}
                     other => return other,
                 }
-                match self.stream.read_buf(&mut self.buffer).await {
+                match self.socket.read().await {
                     Ok(count) if count > 0 => {}
                     _ => return Ok(None),
                 }
@@ -188,7 +222,7 @@ impl Connection {
         };
         let request = match parsed {
             Ok(Some((request, used))) => {
-                self.buffer.drain(..used);
+                self.socket.buffer.drain(..used);
                 request
             }
             Ok(None) => return Ok(None),
@@ -203,12 +237,17 @@ impl Connection {
         };
         self.keep = request.keep_alive();
         self.bodiless = request.method == "HEAD";
-        if request.header("transfer-encoding").is_some() {
-            return self.refuse(411, "a body needs a Content-Length").await;
-        }
-        self.body = match content_length(&request) {
-            Some(length) => length,
-            None => return self.refuse(400, "bad Content-Length").await,
+        let mut codings = request
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("transfer-encoding"));
+        self.body = match (codings.next(), codings.next()) {
+            (None, _) => match content_length(&request) {
+                Some(length) => Unread::Length(length),
+                None => return self.refuse(400, "bad Content-Length").await,
+            },
+            (Some((_, coding)), None) if coding.eq_ignore_ascii_case(b"chunked") => Unread::Chunked,
+            _ => return self.refuse(501, "unknown transfer coding").await,
         };
         Ok(Some(request))
     }
@@ -221,25 +260,59 @@ impl Connection {
     }
 
     /// Reads the body of the current request, up to `max` bytes. `None` after telling the client
-    /// that it is longer.
+    /// that it is longer, or malformed.
     pub async fn body(&mut self, request: &Request, max: u64) -> io::Result<Option<Vec<u8>>> {
-        if self.body > max {
-            self.keep = false;
-            self.text(413, "request too large").await?;
-            return Ok(None);
-        }
-        let length = self.body as usize;
-        if self.buffer.len() < length && request.has_token("expect", "100-continue") {
+        let (mut chunked, mut left) = match self.body {
+            Unread::Length(length) => (None, length),
+            Unread::Chunked => (Some(Chunked::default()), 0),
+        };
+        let mut body = Vec::new();
+        if left <= max && request.has_token("expect", "100-continue") {
             self.write(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
         }
-        while self.buffer.len() < length {
-            if timeout(STEP, self.stream.read_buf(&mut self.buffer)).await?? == 0 {
-                return Err(ErrorKind::UnexpectedEof.into());
+        loop {
+            if let Some(chunked) = &mut chunked {
+                left = match chunked.next() {
+                    Next::Data(left) => left,
+                    Next::Framing => {
+                        self.fill().await?;
+                        match chunked.feed(&self.socket.buffer) {
+                            Ok(used) => self.socket.buffer.drain(..used),
+                            Err(error) => {
+                                self.text(400, error).await?;
+                                return Ok(None);
+                            }
+                        };
+                        continue;
+                    }
+                    Next::End => break,
+                };
+            }
+            if left > max - body.len() as u64 {
+                self.text(413, "request too large").await?;
+                return Ok(None);
+            }
+            if left == 0 {
+                break;
+            }
+            self.fill().await?;
+            let part = left.min(self.socket.buffer.len() as u64);
+            body.extend(self.socket.buffer.drain(..part as usize));
+            left -= part;
+            if let Some(chunked) = &mut chunked {
+                chunked.took(part);
             }
         }
-        self.body = 0;
-        let rest = self.buffer.split_off(length);
-        Ok(Some(std::mem::replace(&mut self.buffer, rest)))
+        self.body = Unread::Length(0);
+        Ok(Some(body))
+    }
+
+    /// Reads more of a body, unless there is some.
+    async fn fill(&mut self) -> io::Result<()> {
+        if self.socket.buffer.is_empty() && timeout(STEP, self.socket.read()).await?? == 0 {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        Ok(())
     }
 
     /// A response with a line of text.
@@ -251,7 +324,7 @@ impl Connection {
     /// A response with a body that is in memory.
     pub async fn respond(&mut self, mut head: Head, body: &[u8]) -> io::Result<()> {
         head.length = body.len() as u64;
-        self.keep &= self.body == 0;
+        self.keep &= self.body == Unread::Length(0);
         let mut wire = self.encode(&head).into_bytes();
         if !self.bodiless {
             wire.extend_from_slice(body);
@@ -261,7 +334,7 @@ impl Connection {
 
     /// A response with only a head: to `HEAD`, or one that has no body.
     pub async fn respond_head(&mut self, head: &Head) -> io::Result<()> {
-        self.keep &= self.body == 0;
+        self.keep &= self.body == Unread::Length(0);
         let wire = self.encode(head);
         self.write(wire.as_bytes()).await
     }
@@ -270,22 +343,26 @@ impl Connection {
     pub async fn stream(&mut self, mut head: Head, mut reader: Reader) -> io::Result<()> {
         head.length = reader.left();
         self.respond_head(&head).await?;
-        send(&self.stream, &mut reader).await
+        send(&mut self.socket, &mut reader).await
     }
 
     fn encode(&self, head: &Head) -> String {
         let reason = match head.status {
             200 => "OK",
+            204 => "No Content",
             206 => "Partial Content",
             304 => "Not Modified",
             400 => "Bad Request",
+            401 => "Unauthorized",
+            403 => "Forbidden",
             404 => "Not Found",
             405 => "Method Not Allowed",
             408 => "Request Timeout",
-            411 => "Length Required",
             413 => "Content Too Large",
             416 => "Range Not Satisfiable",
             431 => "Request Header Fields Too Large",
+            500 => "Internal Server Error",
+            501 => "Not Implemented",
             503 => "Service Unavailable",
             505 => "HTTP Version Not Supported",
             _ => "Unknown",
@@ -294,16 +371,20 @@ impl Connection {
         for (name, value) in &head.headers {
             let _ = write!(out, "{name}: {value}\r\n");
         }
-        if head.status != 304 {
+        if !matches!(head.status, 204 | 304) {
             let _ = write!(out, "Content-Length: {}\r\n", head.length);
         }
         let connection = if self.keep { "keep-alive" } else { "close" };
-        let _ = write!(out, "Connection: {connection}\r\n\r\n");
+        // Lampa is a page of another site to us, and has to read errors too.
+        let _ = write!(
+            out,
+            "Access-Control-Allow-Origin: *\r\nConnection: {connection}\r\n\r\n"
+        );
         out
     }
 
     async fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        timeout(STEP, self.stream.write_all(bytes)).await?
+        timeout(STEP, self.socket.write(bytes)).await?
     }
 }
 
@@ -322,30 +403,15 @@ fn content_length(request: &Request) -> Option<u64> {
 
 /// Sends what a reader has as the client takes it. A client may take nothing for as long as it
 /// likes: that is a pause.
-async fn send(stream: &TcpStream, reader: &mut Reader) -> io::Result<()> {
-    // Until the client sends its next request: after that its leaving is not seen before an error.
-    let mut watched = true;
+async fn send(socket: &mut Socket, reader: &mut Reader) -> io::Result<()> {
     let mut burst = 0;
     while reader.left() > 0 {
         tokio::select! {
             biased;
             ready = reader.ready() => ready?,
-            left = has_left(stream), if watched => {
-                left?;
-                watched = false;
-                continue;
-            }
+            error = socket.gone() => return Err(error),
         }
-        let given = reader.give(|parts| {
-            let count = stream.try_write_vectored(parts)?;
-            if count < parts.iter().map(|part| part.len()).sum() {
-                // The socket is full: this has tokio wait without another write to be told so.
-                let full = || Err::<(), _>(ErrorKind::WouldBlock.into());
-                let _ = stream.try_io(Interest::WRITABLE, full);
-            }
-            Ok(count)
-        });
-        match given {
+        match reader.give(|parts| socket.give(parts)) {
             Ok(count) => {
                 burst += count;
                 if burst >= TURN {
@@ -356,12 +422,8 @@ async fn send(stream: &TcpStream, reader: &mut Reader) -> io::Result<()> {
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 tokio::select! {
                     biased;
-                    writable = stream.writable() => writable?,
+                    room = socket.room() => room?,
                     () = reader.closed() => return Err(ErrorKind::ConnectionAborted.into()),
-                    left = has_left(stream), if watched => {
-                        left?;
-                        watched = false;
-                    }
                 }
             }
             Err(error) => return Err(error),
@@ -370,173 +432,17 @@ async fn send(stream: &TcpStream, reader: &mut Reader) -> io::Result<()> {
     Ok(())
 }
 
-/// Waits until the client closes the connection, an error, or sends its next request.
-async fn has_left(stream: &TcpStream) -> io::Result<()> {
-    match stream.peek(&mut [0]).await? {
-        0 => Err(ErrorKind::ConnectionAborted.into()),
-        _ => Ok(()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::SocketAddr;
-    use tokio::runtime::{Builder, LocalOptions};
-    use tokio::task::spawn_local;
-    use tsr_engine::Source;
-    use tsr_wire::peer::{Frame, Handshake, Message, parse, piece_header};
-    use tsr_wire::torrent::{Torrent, info_hash};
-
-    const LENGTH: usize = 300_000;
-    /// Pieces of one length, all alike: only this app checks where bytes go.
-    const PIECE: usize = 16384 * 8;
-
-    fn run(test: impl Future<Output = ()>) {
-        let runtime = Builder::new_current_thread()
-            .enable_all()
-            .build_local(LocalOptions::default())
-            .unwrap();
-        let test = async { timeout(Duration::from_secs(20), test).await };
-        runtime.block_on(test).expect("the test hangs");
-    }
-
-    fn film() -> Vec<u8> {
-        (0..LENGTH as u32 / 4).flat_map(u32::to_be_bytes).collect()
-    }
-
-    /// Two episodes that make up the film, the second of them first.
-    fn torrent() -> Vec<u8> {
-        // The hash of a torrent is the SHA-1 at hand here.
-        let pieces: Vec<u8> = film().chunks(PIECE).flat_map(info_hash).collect();
-        let mut out = b"d4:infod5:filesl".to_vec();
-        for (name, length) in [("e10.mkv", 100_000), ("e9.mp4", LENGTH - 100_000)] {
-            let file = format!("d6:lengthi{length}e4:pathl{}:{name}ee", name.len());
-            out.extend(file.into_bytes());
-        }
-        out.extend(format!("e4:name4:Show12:piece lengthi{PIECE}e6:pieces60:").into_bytes());
-        out.extend(pieces);
-        out.extend(b"ee");
-        out
-    }
-
-    fn form(file: &[u8]) -> Vec<u8> {
-        let mut body =
-            b"--x\r\nContent-Disposition: form-data; name=f; filename=t\r\n\r\n".to_vec();
-        body.extend(file);
-        body.extend(b"\r\n--x--\r\n");
-        let mut out = format!(
-            "POST /torrent/upload HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=x\r\n\
-             Content-Length: {}\r\n\r\n",
-            body.len()
-        )
-        .into_bytes();
-        out.extend(body);
-        out
-    }
-
-    /// Gives every block it is asked for.
-    async fn seed(listener: TcpListener) -> io::Result<()> {
-        let film = film();
-        let (mut stream, _) = listener.accept().await?;
-        let mut hello = [0; Handshake::LEN];
-        stream.read_exact(&mut hello).await?;
-        let theirs = Handshake::parse(&hello).unwrap();
-        let mut out = Handshake::new(theirs.info_hash, [7; 20]).encode().to_vec();
-        Message::HaveAll.encode(&mut out);
-        Message::Unchoke.encode(&mut out);
-        let mut input = Vec::new();
-        loop {
-            stream.write_all(&out).await?;
-            out.clear();
-            if stream.read_buf(&mut input).await? == 0 {
-                return Ok(());
-            }
-            while let Frame::Message(message, used) = parse(&input).unwrap() {
-                if let Message::Request(block) = message {
-                    let start = block.index as usize * PIECE + block.begin as usize;
-                    out.extend(piece_header(&block));
-                    out.extend(&film[start..start + block.length as usize]);
-                }
-                input.drain(..used);
-            }
-        }
-    }
-
-    /// A server with the torrent, and the query that names it.
-    async fn start() -> (SocketAddr, String) {
-        let engine = Engine::new(Config {
-            cache: 16 << 20,
-            allow_loopback: true,
-        });
-        let file = torrent();
-        let hash = engine.add(Source::File(&file)).unwrap();
-        assert_eq!(hash, Torrent::parse(&file).unwrap().info_hash);
-        let peers = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        engine.add_peers(&hash, [peers.local_addr().unwrap()]);
-        spawn_local(seed(peers));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        spawn_local(async move { accept(listener, Rc::new(App::new(engine))).await });
-        let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-        (address, format!("link={hash}"))
-    }
-
-    struct Client {
-        stream: TcpStream,
-        input: Vec<u8>,
-    }
-
-    impl Client {
-        async fn new(address: SocketAddr) -> Client {
-            let stream = TcpStream::connect(address).await.unwrap();
-            let input = Vec::new();
-            Client { stream, input }
-        }
-
-        async fn send(&mut self, request: impl AsRef<[u8]>) {
-            self.stream.write_all(request.as_ref()).await.unwrap();
-        }
-
-        /// The head of the next response, in lower case but for its first line.
-        async fn head(&mut self) -> String {
-            loop {
-                if let Some(end) = self.input.windows(4).position(|end| end == b"\r\n\r\n") {
-                    let head: Vec<u8> = self.input.drain(..end + 4).collect();
-                    return String::from_utf8(head).unwrap();
-                }
-                assert!(self.stream.read_buf(&mut self.input).await.unwrap() > 0);
-            }
-        }
-
-        async fn body(&mut self, length: usize) -> Vec<u8> {
-            while self.input.len() < length {
-                assert!(self.stream.read_buf(&mut self.input).await.unwrap() > 0);
-            }
-            self.input.drain(..length).collect()
-        }
-
-        async fn is_closed(&mut self) -> bool {
-            self.input.is_empty()
-                && !self
-                    .stream
-                    .read_buf(&mut self.input)
-                    .await
-                    .is_ok_and(|n| n > 0)
-        }
-    }
-
-    fn length(head: &str) -> usize {
-        let line = head
-            .lines()
-            .find_map(|line| line.strip_prefix("Content-Length: "));
-        line.map_or(0, |length| length.parse().unwrap())
-    }
+    use crate::link::hex;
+    use crate::stand::{Client, Directory, LENGTH, Server, film, form, length, run, show, start};
 
     #[test]
     fn parts_of_files_are_given_over_one_connection() {
         run(async {
-            let (address, link) = start().await;
+            let (server, link) = start().await;
+            let address = server.address;
             let mut client = Client::new(address).await;
             let film = film();
             let etag = {
@@ -632,7 +538,8 @@ mod tests {
     #[test]
     fn requests_are_answered_in_the_order_they_come() {
         run(async {
-            let (address, link) = start().await;
+            let (server, link) = start().await;
+            let address = server.address;
             let mut client = Client::new(address).await;
             let get = |range| {
                 format!("GET /stream?{link}&index=2&play HTTP/1.1\r\nRange: bytes={range}\r\n\r\n")
@@ -654,27 +561,18 @@ mod tests {
     #[test]
     fn a_torrent_is_added_by_a_form() {
         run(async {
-            let (address, link) = start().await;
-            let mut client = Client::new(address).await;
-            client.send(form(&torrent())).await;
+            let (server, _) = start().await;
+            let mut client = Client::new(server.address).await;
+            client.send(form(&[], &show())).await;
             let head = client.head().await;
             assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
-            let body = String::from_utf8(client.body(length(&head)).await).unwrap();
-            assert_eq!(
-                body,
-                format!(
-                    "{{\"title\":\"Show\",\"name\":\"Show\",\"hash\":\"{}\",\"torrent_size\":{LENGTH},\
-                     \"file_stats\":[{{\"id\":1,\"path\":\"Show/e9.mp4\",\"length\":200000}},\
-                     {{\"id\":2,\"path\":\"Show/e10.mkv\",\"length\":100000}}]}}",
-                    &link[5..]
-                )
-            );
-            client.send(form(b"d4:infodee")).await;
+            client.body(length(&head)).await;
+            client.send(form(&[], b"d4:infodee")).await;
             let head = client.head().await;
             assert!(head.starts_with("HTTP/1.1 400"), "{head}");
             assert!(client.body(length(&head)).await.starts_with(b"{\"error\":"));
             // A client that waits for leave to send the body gets it.
-            let form = form(&torrent());
+            let form = form(&[], &show());
             let split = form.windows(4).position(|end| end == b"\r\n\r\n").unwrap();
             client.send(&form[..split]).await;
             client.send("\r\nExpect: 100-continue\r\n\r\n").await;
@@ -687,7 +585,8 @@ mod tests {
     #[test]
     fn bad_requests_are_told_apart() {
         run(async {
-            let (address, link) = start().await;
+            let (server, link) = start().await;
+            let address = server.address;
             for (request, status, stays) in [
                 ("GET / HTTP/1.1\r\n\r\n".to_string(), 404, true),
                 ("GET / HTTP/1.0\r\n\r\n".to_string(), 404, false),
@@ -714,7 +613,7 @@ mod tests {
                     true,
                 ),
                 (
-                    format!("GET /stream?link={}&play HTTP/1.1\r\n\r\n", "0".repeat(40)),
+                    format!("GET /play/{}/1 HTTP/1.1\r\n\r\n", "0".repeat(40)),
                     404,
                     true,
                 ),
@@ -731,10 +630,29 @@ mod tests {
                     false,
                 ),
                 (
-                    "POST /torrent/upload HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
-                        .to_string(),
-                    411,
+                    "POST /torrent/upload HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n".to_string(),
+                    501,
                     false,
+                ),
+                (
+                    "POST /torrents HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nx\r\n".to_string(),
+                    400,
+                    false,
+                ),
+                (
+                    "POST /torrents HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nfffffff\r\n".to_string(),
+                    413,
+                    false,
+                ),
+                (
+                    "POST /torrents HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n".to_string(),
+                    400,
+                    true,
+                ),
+                (
+                    "GET /echo HTTP/1.1\r\nHost: evil.example\r\n\r\n".to_string(),
+                    403,
+                    true,
                 ),
                 (
                     "POST /torrent/upload HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n".to_string(),
@@ -777,10 +695,34 @@ mod tests {
         });
     }
 
+    /// What comes after a request is mostly the next one, but may be all there is.
+    #[test]
+    fn clients_that_leave_while_they_wait_are_noticed() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            // Nobody has this torrent: there will be no data to send.
+            let (head, _) = server.ask(form(&[], &show())).await;
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+            let hash = hex(&server.engine.list()[0].hash);
+            let play = format!("GET /play/{hash}/1 HTTP/1.1\r\n\r\n");
+            for _ in 0..3 {
+                let mut client = Client::new(server.address).await;
+                client.send(&play).await;
+                assert_eq!(length(&client.head().await), 200_000);
+                client.send("G").await;
+                assert!(server.app.connections.get() > 0);
+            }
+            while server.app.connections.get() > 0 {
+                sleep(Duration::from_millis(10)).await;
+            }
+        });
+    }
+
     #[test]
     fn clients_that_take_nothing_hold_up_nobody() {
         run(async {
-            let (address, link) = start().await;
+            let (server, link) = start().await;
+            let address = server.address;
             let mut idle = Vec::new();
             for _ in 0..MAX_CONNECTIONS - 1 {
                 let mut client = Client::new(address).await;

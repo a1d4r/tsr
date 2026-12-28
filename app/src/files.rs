@@ -1,12 +1,62 @@
 //! How clients see the files of a torrent: their numbers and their types.
 
 use std::cmp::Ordering;
+use std::rc::Rc;
 
-use tsr_wire::torrent::Info;
+use tsr_wire::json::Value;
+use tsr_wire::torrent::{File, Info};
+
+/// The files of a torrent as clients number them.
+pub struct Files {
+    pub info: Rc<Info>,
+    order: Vec<usize>,
+}
+
+impl Files {
+    pub fn new(info: Rc<Info>) -> Files {
+        let order = order(&info);
+        Files { info, order }
+    }
+
+    /// The position in [`Info::files`] of the file with this number.
+    pub fn position(&self, number: usize) -> Option<usize> {
+        self.order.get(number.checked_sub(1)?).copied()
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    /// The files with their numbers.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, &File)> {
+        (1..).zip(self.order.iter().map(|&at| &self.info.files[at]))
+    }
+
+    /// The files as TorrServer lists them.
+    pub fn list(&self) -> Value {
+        let info = &self.info;
+        let files = self.iter().map(|(id, file)| {
+            // The only file may also stand in a directory, which then has a name of its own.
+            let path = match info.files.len() == 1 && file.path == info.name {
+                true => file.path.clone(),
+                false => format!("{}/{}", info.name, file.path),
+            };
+            let mut members = vec![
+                ("id".to_string(), (id as u64).into()),
+                ("path".to_string(), Value::String(path)),
+            ];
+            if file.length > 0 {
+                members.push(("length".to_string(), file.length.into()));
+            }
+            Value::Object(members)
+        });
+        Value::Array(files.collect())
+    }
+}
 
 /// The files as positions in [`Info::files`], in the order TorrServer numbers them in, from 1.
 /// Clients keep these numbers with what has been watched.
-pub fn order(info: &Info) -> Vec<usize> {
+fn order(info: &Info) -> Vec<usize> {
     let mut order: Vec<usize> = (0..info.files.len()).collect();
     order.sort_by(|&a, &b| compare(&info.files[a].path, &info.files[b].path));
     order
@@ -57,8 +107,10 @@ pub fn content_type(path: &str) -> &'static str {
         "flac" => "audio/flac",
         "ogg" | "oga" | "opus" => "audio/ogg",
         "wav" => "audio/x-wav",
+        "mka" => "audio/x-matroska",
         "srt" => "text/srt",
         "ass" | "ssa" => "text/ssa",
+        "txt" => "text/plain; charset=utf-8",
         "jpg" | "jpeg" => "image/jpeg",
         "png" => "image/png",
         _ => "application/octet-stream",
