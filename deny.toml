@@ -1,0 +1,30 @@
+# Known vulnerabilities, licenses and sources of the dependencies: cargo deny check
+
+[graph]
+targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+
+[advisories]
+unmaintained = "all"
+yanked = "deny"
+
+[licenses]
+# What the dependencies allowed in this project come under; all are compatible with the GPL.
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+]
+unused-allowed-license = "allow"
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

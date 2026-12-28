@@ -1,0 +1,11 @@
+[package]
+name = "tsr-utp"
+description = "uTP (BEP 29): the state machine without I/O and its tokio sockets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

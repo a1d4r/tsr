@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = ["app", "crates/*", "libs/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101.0"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+non_ascii_idents = "warn"
+unit_bindings = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+allow_attributes_without_reason = "warn"
+await_holding_refcell_ref = "warn"
+clone_on_ref_ptr = "warn"
+dbg_macro = "warn"
+exit = "warn"
+get_unwrap = "warn"
+implicit_clone = "warn"
+inefficient_to_string = "warn"
+large_types_passed_by_value = "warn"
+manual_string_new = "warn"
+needless_collect = "warn"
+redundant_clone = "warn"
+significant_drop_in_scrutinee = "warn"
+todo = "warn"
+try_err = "warn"
+unused_async = "warn"
+unused_result_ok = "warn"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# A panic in a connection's task ends only that connection.
+panic = "unwind"
