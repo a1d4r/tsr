@@ -11,6 +11,7 @@ pub mod krpc;
 pub mod magnet;
 pub mod metadata;
 pub mod mse;
+pub mod multipart;
 pub mod peer;
 pub mod pex;
 pub mod range;

@@ -50,6 +50,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "multipart"
+path = "fuzz_targets/multipart.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "peer"
 path = "fuzz_targets/peer.rs"
 test = false
