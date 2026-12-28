@@ -6,4 +6,5 @@ pub mod bencode;
 pub mod chunked;
 pub mod head;
 pub mod json;
+pub mod torrent;
 pub mod url;
