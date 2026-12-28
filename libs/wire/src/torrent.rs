@@ -201,7 +201,7 @@ fn path(file: Dict<'_>) -> Result<String, &'static str> {
 
 /// `name` as one component of a path. It ends up in HTTP headers, playlists and players that
 /// save files, so what would leave the directory or start a line is replaced.
-fn component(name: &[u8]) -> String {
+pub(crate) fn component(name: &[u8]) -> String {
     let name: String = String::from_utf8_lossy(&name[..name.len().min(MAX_PATH + 1)])
         .chars()
         .map(|c| match c {
