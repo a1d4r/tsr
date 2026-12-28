@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Seeks, pauses and torn blocks that have hung or corrupted a server before.
 
-hang.py --work DIR --target new --scenarios back,stall,flap,drip --pieces 4,16 --caches 16,32,64
+hang.py --work DIR --target new --scenarios player,back,stall,flap,drip --pieces 4,16 --caches 16,32,64
 
 Every byte is compared with the source. Exits with 1 if anything hung, differed or crashed.
 """
@@ -127,7 +127,38 @@ def drip(stand, source, rng, problems):
         time.sleep(0.3)
 
 
+def player(stand, source, rng, problems):
+    """How VLC and PotPlayer open a file: the start, then the index at the end on a connection of its
+    own while the first stays open, then the place to play from. A seek asks for the index again.
+    With more connections than pieces in the cache one that took nothing for a while is closed: the
+    player connects again."""
+    for place in (0, 333 * MIB + 77777, 700 * MIB + 1):
+        start = Reader(stand, 0, 20)
+        attempt(problems, "the start", start, 300 << 10, source)
+        index = Reader(stand, FILE_LEN - 5 * MIB, 20)
+        end = Reader(stand, FILE_LEN - (200 << 10), 20)
+        attempt(problems, "the end", end, 200 << 10, source)
+        attempt(problems, "before the end", index, 100 << 10, source)
+        playing = Reader(stand, place, 20)
+        attempt(problems, f"playing from {place}", playing, 70 * MIB, source)
+        again = Reader(stand, FILE_LEN - (200 << 10), 20)
+        attempt(problems, "the end again", again, 200 << 10, source)
+        try:
+            playing.read(90 * MIB, source)
+        except Broken as e:
+            if str(e) != "closed":
+                problems.append(f"playing on: {e} at {playing.got / MIB:.2f} MiB")
+            playing.close()
+            got = playing.got
+            playing = Reader(stand, playing.at, 20)
+            attempt(problems, "playing on, connected again", playing, 90 * MIB - got, source)
+        for r in (start, index, end, playing, again):
+            r.close()
+
+
 SCENARIOS = {
+    "player": (FAST, player),
+    "player-swarm": (SWARM, player),
     "back": (FAST, back),
     "stall": (FAST, stall),
     "flap": (FAST, flap),
