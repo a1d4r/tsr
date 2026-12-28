@@ -1,5 +1,5 @@
 //! The messages of the DHT (BEP 5, 32) as a read-only node (BEP 43) needs them: it asks
-//! `get_peers`, reads the replies and answers nobody.
+//! `get_peers`, reads the replies, may announce itself and answers nobody.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -13,6 +13,9 @@ pub type Id = [u8; 20];
 
 /// What a query is matched with its answer by.
 pub type Transaction = [u8; 4];
+
+/// The longest token taken from a node. Those in use have up to 20 bytes.
+const MAX_TOKEN: usize = 64;
 
 const NODE_V4: usize = 26;
 const NODE_V6: usize = 38;
@@ -32,10 +35,35 @@ pub fn get_peers(out: &mut Vec<u8>, transaction: Transaction, id: &Id, info_hash
     out.extend_from_slice(b"1:y1:qe");
 }
 
+/// Appends the query that tells a node of a peer of the torrent: us, at the port the query comes
+/// from. Nodes that do not look at that take `port`. `token` is from the node's reply.
+pub fn announce_peer(
+    out: &mut Vec<u8>,
+    transaction: Transaction,
+    id: &Id,
+    info_hash: &Id,
+    port: u16,
+    token: &[u8],
+) {
+    out.extend_from_slice(b"d1:ad2:id");
+    bencode::put_bytes(out, id);
+    out.extend_from_slice(b"12:implied_porti1e9:info_hash");
+    bencode::put_bytes(out, info_hash);
+    out.extend_from_slice(b"4:port");
+    bencode::put_int(out, port.into());
+    out.extend_from_slice(b"5:token");
+    bencode::put_bytes(out, token);
+    out.extend_from_slice(b"e1:q13:announce_peer2:roi1e1:t");
+    bencode::put_bytes(out, &transaction);
+    out.extend_from_slice(b"1:y1:qe");
+}
+
 /// An answer to a query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Answer<'a> {
     pub transaction: Transaction,
+    /// The address the query came from, as the node saw it (BEP 42).
+    pub seen: Option<SocketAddr>,
     /// `None` if the node refused.
     pub reply: Option<Reply<'a>>,
 }
@@ -43,6 +71,8 @@ pub struct Answer<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reply<'a> {
     pub id: Id,
+    /// What the node wants to see in an [`announce_peer`].
+    pub token: Option<&'a [u8]>,
     /// Whole records of [`NODE_V4`] and [`NODE_V6`] bytes.
     nodes: [&'a [u8]; 2],
     values: Option<List<'a>>,
@@ -64,7 +94,12 @@ impl<'a> Answer<'a> {
             Some(b"e") => None,
             _ => return Err("not an answer"),
         };
-        Ok(Answer { transaction, reply })
+        let seen = dict.get("ip").and_then(Value::bytes).and_then(address_of);
+        Ok(Answer {
+            transaction,
+            seen,
+            reply,
+        })
     }
 }
 
@@ -81,6 +116,10 @@ impl<'a> Reply<'a> {
                 .and_then(Value::bytes)
                 .and_then(|id| id.try_into().ok())
                 .ok_or("a DHT reply without an id")?,
+            token: dict
+                .get("token")
+                .and_then(Value::bytes)
+                .filter(|token| token.len() <= MAX_TOKEN),
             nodes: [nodes("nodes", NODE_V4), nodes("nodes6", NODE_V6)],
             values: dict.get("values").and_then(Value::list),
         })
@@ -174,11 +213,18 @@ mod tests {
             want.list().unwrap().iter().collect::<Vec<_>>(),
             [Value::Bytes(b"n4"), Value::Bytes(b"n6")]
         );
+        out.clear();
+        announce_peer(&mut out, *b"aabb", &ID, &HASH, 6881, b"aoeusnth");
+        assert_eq!(
+            out,
+            b"d1:ad2:id20:abcdefghij012345678912:implied_porti1e9:info_hash20:mnopqrstuvwxyz1234564:porti6881e5:token8:aoeusnthe1:q13:announce_peer2:roi1e1:t4:aabb1:y1:qe"
+        );
     }
 
     #[test]
     fn a_reply_gives_nodes_and_peers_of_both_families() {
-        let mut packet = b"d1:rd2:id20:abcdefghij01234567895:nodes27:".to_vec();
+        let mut packet =
+            b"d2:ip6:\x04\x03\x02\x01\x1a\xe21:rd2:id20:abcdefghij01234567895:nodes27:".to_vec();
         // The odd byte at the end is not a node.
         packet.extend_from_slice(b"mnopqrstuvwxyz123456\x01\x02\x03\x04\x1a\xe1x6:nodes638:");
         packet.extend_from_slice(b"mnopqrstuvwxyz123456\x20\x01\x0d\xb8\0\0\0\0\0\0\0\0\0\0\0\x01");
@@ -187,8 +233,9 @@ mod tests {
         packet.extend_from_slice(b"1:t4:aabb1:y1:re");
         let answer = Answer::parse(&packet).unwrap();
         assert_eq!(answer.transaction, *b"aabb");
+        assert_eq!(answer.seen, Some("4.3.2.1:6882".parse().unwrap()));
         let reply = answer.reply.unwrap();
-        assert_eq!(reply.id, ID);
+        assert_eq!((reply.id, reply.token), (ID, Some(&b"xx"[..])));
         assert_eq!(
             reply.nodes(false).collect::<Vec<_>>(),
             [(HASH, "1.2.3.4:6881".parse().unwrap())]
@@ -213,6 +260,7 @@ mod tests {
             Answer::parse(refusal),
             Ok(Answer {
                 transaction: *b"aabb",
+                seen: None,
                 reply: None
             })
         );
@@ -232,9 +280,13 @@ mod tests {
         ] {
             assert!(Answer::parse(packet.as_bytes()).is_err(), "{packet:?}");
         }
-        let odd =
-            b"d1:rd2:id20:abcdefghij01234567895:nodesi1e6:nodes6le6:values3:abce1:t4:aabb1:y1:re";
-        let reply = Answer::parse(odd).unwrap().reply.unwrap();
+        let token = "x".repeat(MAX_TOKEN + 1);
+        let odd = format!(
+            "d2:ip5:abcde1:rd2:id20:abcdefghij01234567895:nodesi1e6:nodes6le5:token65:{token}6:values3:abce1:t4:aabb1:y1:re"
+        );
+        let answer = Answer::parse(odd.as_bytes()).unwrap();
+        let reply = answer.reply.unwrap();
+        assert_eq!((answer.seen, reply.token), (None, None));
         assert_eq!(reply.nodes(false).count() + reply.nodes(true).count(), 0);
         assert_eq!(reply.peers().count(), 0);
     }
