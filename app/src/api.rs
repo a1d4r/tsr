@@ -31,6 +31,8 @@ pub struct App {
     accounts: Accounts,
     /// The limit of the cache in bytes.
     cache: u64,
+    /// In bytes per second.
+    upload_limit: Option<u64>,
     /// Forms are read into memory, so not many at a time.
     uploads: Semaphore,
     /// How many connections there are.
@@ -47,11 +49,12 @@ fn refuse<T>(status: u16, text: impl Into<String>) -> Outcome<T> {
 }
 
 impl App {
-    pub fn new(library: Library, accounts: Accounts, cache: u64) -> App {
+    pub fn new(library: Library, accounts: Accounts, cache: u64, upload_limit: Option<u64>) -> App {
         App {
             library: Rc::new(library),
             accounts,
             cache,
+            upload_limit,
             uploads: Semaphore::new(2),
             connections: Rc::default(),
         }
@@ -262,7 +265,7 @@ async fn torrents(app: &App, body: &Value) -> Outcome<Option<Value>> {
 
 fn settings(app: &App, body: &Value) -> Outcome<Option<Value>> {
     match text(body, "action").as_str() {
-        "get" => Ok(Some(status::settings(app.cache))),
+        "get" => Ok(Some(status::settings(app.cache, app.upload_limit))),
         "set" | "def" => refuse(400, "settings are the flags tsr is started with"),
         _ => refuse(400, "action is empty"),
     }
@@ -641,7 +644,7 @@ mod tests {
     }
 
     /// Numbers that say how the stand does, not what the server is.
-    const VARIES: [&str; 24] = [
+    const VARIES: [&str; 25] = [
         "timestamp",
         "stat",
         "stat_string",
@@ -659,6 +662,7 @@ mod tests {
         "bytes_read_data",
         "bytes_read_useful_data",
         "bytes_written",
+        "bytes_written_data",
         "chunks_read",
         "chunks_read_useful",
         "pieces_dirtied_good",

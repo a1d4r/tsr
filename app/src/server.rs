@@ -85,7 +85,12 @@ pub async fn serve(options: &Options, accounts: Accounts) -> Result<(), String> 
     let directory = &options.directory;
     let library = Library::open(engine, directory, rules)
         .map_err(|error| format!("cannot use the directory {}: {error}", directory.display()))?;
-    let app = Rc::new(App::new(library, accounts, options.cache as u64));
+    let app = Rc::new(App::new(
+        library,
+        accounts,
+        options.cache as u64,
+        options.upload_limit,
+    ));
     eprintln!(
         "tsr {} serves http://{}",
         env!("CARGO_PKG_VERSION"),

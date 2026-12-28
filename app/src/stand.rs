@@ -189,7 +189,7 @@ impl Server {
         };
         let library = Library::open(engine.clone(), &directory.0, rules).unwrap();
         let accounts = account.map_or(Accounts::default(), |text| Accounts::parse(text).unwrap());
-        let app = Rc::new(App::new(library, accounts, CACHE as u64));
+        let app = Rc::new(App::new(library, accounts, CACHE as u64, None));
         let listener = listen("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = listener.local_addr().unwrap();
         let served = Rc::clone(&app);

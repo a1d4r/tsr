@@ -80,6 +80,7 @@ fn describe(
             let planned = preload.map_or(0, |preload| preload.planned);
             count(&mut members, "preload_size", planned);
             count(&mut members, "download_speed", status.download_rate);
+            count(&mut members, "upload_speed", status.upload_rate);
             let peers = status.peers;
             let idle = peers
                 .known
@@ -92,6 +93,9 @@ fn describe(
                 ("half_open_peers", peers.connecting),
             ] {
                 count(&mut members, name, value as u64);
+            }
+            for name in ["bytes_written", "bytes_written_data"] {
+                count(&mut members, name, status.uploaded);
             }
             for name in ["bytes_read", "bytes_read_data", "bytes_read_useful_data"] {
                 count(&mut members, name, status.downloaded);
@@ -151,7 +155,7 @@ pub fn cache(library: &Library, hash: &InfoHash) -> Value {
 
 /// What TorrServer's settings would be. Lampa takes a server without `CacheSize` for another
 /// program; TorrServe reads them all.
-pub fn settings(cache: u64) -> Value {
+pub fn settings(cache: u64, upload_limit: Option<u64>) -> Value {
     let mut members: Members = vec![
         member("CacheSize", cache),
         member("ReaderReadAHead", 95),
@@ -160,7 +164,7 @@ pub fn settings(cache: u64) -> Value {
         member("TorrentDisconnectTimeout", 30),
         member("ConnectionsLimit", 50),
         member("DownloadRateLimit", 0),
-        member("UploadRateLimit", 0),
+        member("UploadRateLimit", upload_limit.unwrap_or(0) >> 10),
         member("PeersListenPort", 0),
         member("TorrentsSavePath", ""),
         member("FriendlyName", ""),
@@ -168,7 +172,7 @@ pub fn settings(cache: u64) -> Value {
     for (name, value) in [
         ("ResponsiveMode", true),
         ("DisableUPNP", true),
-        ("DisableUpload", true),
+        ("DisableUpload", upload_limit == Some(0)),
         ("UseDisk", false),
         ("RemoveCacheOnDrop", false),
         ("ForceEncrypt", false),
