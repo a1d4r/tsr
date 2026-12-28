@@ -10,6 +10,9 @@ Streams video from torrents over HTTP.
 Usage: tsr [OPTIONS]
 
   --listen ADDRESS:PORT      where to serve, 127.0.0.1:8090 by default
+  --listen-tls ADDRESS:PORT  where to serve HTTPS; needs --cert and --key
+  --cert FILE                the certificate and those that vouch for it, in PEM
+  --key FILE                 its key, in PEM
   --auth USER:PASSWORD       ask for a password; @FILE has one or more of these, a
                              line each, and keeps them out of the list of processes
   --no-auth                  serve other machines without a password
@@ -34,12 +37,20 @@ pub enum Command {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Options {
     pub listen: SocketAddr,
+    pub tls: Option<Tls>,
     /// An account, or a file of them after a `@`.
     pub auth: Option<String>,
     /// In bytes.
     pub cache: usize,
     pub directory: PathBuf,
     pub allow_loopback: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Tls {
+    pub listen: SocketAddr,
+    pub certificate: PathBuf,
+    pub key: PathBuf,
 }
 
 fn address(name: &str, value: &str) -> Result<SocketAddr, String> {
@@ -50,12 +61,14 @@ fn address(name: &str, value: &str) -> Result<SocketAddr, String> {
 pub fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, String> {
     let mut options = Options {
         listen: SocketAddr::from(([127, 0, 0, 1], 8090)),
+        tls: None,
         auth: None,
         cache: 64 << 20,
         directory: PathBuf::from("torrents"),
         allow_loopback: false,
     };
     let mut no_auth = false;
+    let (mut listen_tls, mut certificate, mut key) = (None, None, None);
     let mut arguments = arguments.map(|argument| {
         let shown = |argument: OsString| format!("argument {argument:?} is not UTF-8");
         argument.into_string().map_err(shown)
@@ -74,6 +87,9 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, Strin
         };
         match name {
             "--listen" => options.listen = address(name, &value()?)?,
+            "--listen-tls" => listen_tls = Some(address(name, &value()?)?),
+            "--cert" => certificate = Some(PathBuf::from(value()?)),
+            "--key" => key = Some(PathBuf::from(value()?)),
             "--auth" => options.auth = Some(value()?),
             "--cache" => {
                 let value = value()?;
@@ -102,11 +118,23 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, Strin
             return Err(format!("{name} takes no value"));
         }
     }
+    options.tls = match (listen_tls, certificate, key) {
+        (None, None, None) => None,
+        (Some(listen), Some(certificate), Some(key)) => Some(Tls {
+            listen,
+            certificate,
+            key,
+        }),
+        _ => return Err("--listen-tls, --cert and --key go together".to_string()),
+    };
     if no_auth && options.auth.is_some() {
         return Err("--auth and --no-auth contradict each other".to_string());
     }
-    let open = options.listen;
-    if !open.ip().is_loopback() && !no_auth && options.auth.is_none() {
+    let mut listens = [Some(options.listen), listen_tls].into_iter().flatten();
+    if let Some(open) = listens.find(|address| !address.ip().is_loopback())
+        && !no_auth
+        && options.auth.is_none()
+    {
         return Err(format!(
             "at {open} anyone who can reach it may add torrents: \
              set a password with --auth, or confirm with --no-auth"
@@ -132,14 +160,21 @@ mod tests {
         assert_eq!((options.cache, options.allow_loopback), (64 << 20, false));
         let expected = Options {
             listen: "0.0.0.0:80".parse().unwrap(),
+            tls: Some(Tls {
+                listen: "[::]:443".parse().unwrap(),
+                certificate: "c".into(),
+                key: "k".into(),
+            }),
             auth: None,
             cache: 128 << 20,
             directory: "x".into(),
             allow_loopback: true,
         };
         for line in [
-            "--listen 0.0.0.0:80 --no-auth --cache 128 --allow-loopback --upload-limit 0 --dir x",
-            "--upload-limit=0 --no-auth --cache=128 --listen=0.0.0.0:80 --allow-loopback --dir=x",
+            "--listen 0.0.0.0:80 --no-auth --cache 128 --allow-loopback --upload-limit 0 --dir x \
+             --listen-tls [::]:443 --cert c --key k",
+            "--upload-limit=0 --no-auth --cache=128 --listen=0.0.0.0:80 --allow-loopback --dir=x \
+             --key=k --cert=c --listen-tls=[::]:443",
         ] {
             let Ok(Command::Run(options)) = read(line) else {
                 panic!("{line} is refused");
@@ -159,6 +194,9 @@ mod tests {
         for (line, error) in [
             ("--listen 0.0.0.0:80", "--no-auth"),
             ("--listen [::]:80", "--no-auth"),
+            ("--listen-tls 0.0.0.0:80 --cert a --key b", "--no-auth"),
+            ("--listen-tls 127.0.0.1:80 --cert a", "go together"),
+            ("--key b", "go together"),
             ("--auth a:b --no-auth", "contradict"),
             ("--listen localhost", "--listen"),
             ("--listen", "--listen needs a value"),

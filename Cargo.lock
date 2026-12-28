@@ -266,7 +266,9 @@ dependencies = [
 name = "tsr"
 version = "0.1.0"
 dependencies = [
+ "rustls",
  "tokio",
+ "tokio-rustls",
  "tsr-engine",
  "tsr-wire",
 ]

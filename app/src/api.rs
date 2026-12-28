@@ -513,7 +513,7 @@ async fn list(
     files: &Files,
     from: Option<usize>,
 ) -> io::Result<()> {
-    let origin = playlist::origin(request);
+    let origin = playlist::origin(request, to.is_secret());
     let body = playlist::write(files, &hex(hash), &origin, from);
     let name = decode(name).replace(|c: char| c == '/' || c == '"' || c.is_control(), "");
     let name = match name.to_ascii_lowercase() {

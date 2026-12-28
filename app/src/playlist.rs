@@ -25,14 +25,14 @@ const TRACKS: &[&str] = &[
 ];
 
 /// The scheme and the host a client reaches us by, through a proxy or not.
-pub fn origin(request: &Request) -> String {
+pub fn origin(request: &Request, https: bool) -> String {
     let header = |name| {
         let value = request.header(name)?;
         std::str::from_utf8(value)
             .ok()
             .filter(|value| !value.is_empty())
     };
-    let scheme = header("x-forwarded-proto").unwrap_or("http");
+    let scheme = header("x-forwarded-proto").unwrap_or(if https { "https" } else { "http" });
     let host = header("x-forwarded-host").or_else(|| header("host"));
     format!("{scheme}://{}", host.unwrap_or("localhost"))
 }

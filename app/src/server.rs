@@ -4,11 +4,18 @@ use std::cell::Cell;
 use std::fmt::Write as _;
 use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
+use rustls::ServerConfig;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::time::{sleep, timeout};
+use tokio_rustls::TlsAcceptor;
+use tsr_engine::fetch::cryptography;
 use tsr_engine::{Config, Engine, Reader, Rules};
 use tsr_wire::chunked::{Chunked, Next};
 use tsr_wire::head::{Error, Request};
@@ -33,6 +40,10 @@ const TURN: usize = 4 << 20;
 
 pub async fn serve(options: &Options, accounts: Accounts) -> Result<(), String> {
     let listener = listen(options.listen)?;
+    let secret = match &options.tls {
+        Some(tls) => Some((listen(tls.listen)?, acceptor(&tls.certificate, &tls.key)?)),
+        None => None,
+    };
     let engine = Engine::new(Config {
         cache: options.cache,
         allow_loopback: options.allow_loopback,
@@ -51,7 +62,12 @@ pub async fn serve(options: &Options, accounts: Accounts) -> Result<(), String> 
         env!("CARGO_PKG_VERSION"),
         options.listen
     );
-    accept(listener, app).await
+    if let (Some((listener, acceptor)), Some(tls)) = (secret, &options.tls) {
+        eprintln!("and https://{}", tls.listen);
+        let app = Rc::clone(&app);
+        tokio::task::spawn_local(async move { accept(listener, Some(acceptor), app).await });
+    }
+    accept(listener, None, app).await
 }
 
 pub fn listen(address: SocketAddr) -> Result<TcpListener, String> {
@@ -70,8 +86,27 @@ pub fn listen(address: SocketAddr) -> Result<TcpListener, String> {
     listen().map_err(|error: io::Error| format!("cannot listen on {address}: {error}"))
 }
 
+/// Reads a certificate, with those that vouch for it, and its key, all in PEM.
+fn acceptor(certificate: &Path, key: &Path) -> Result<TlsAcceptor, String> {
+    let shown = |path: &Path, error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let chain = CertificateDer::pem_file_iter(certificate)
+        .and_then(Iterator::collect)
+        .map_err(|error| shown(certificate, &error))?;
+    let private = PrivateKeyDer::from_pem_file(key).map_err(|error| shown(key, &error))?;
+    let mut config = ServerConfig::builder_with_provider(cryptography())
+        .with_safe_default_protocol_versions()
+        .and_then(|config| {
+            config
+                .with_no_client_auth()
+                .with_single_cert(chain, private)
+        })
+        .map_err(|error| shown(certificate, &error))?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(TlsAcceptor::from(Arc::new(config)))
+}
+
 /// Takes connections forever.
-pub async fn accept(listener: TcpListener, app: Rc<App>) -> ! {
+pub async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, app: Rc<App>) -> ! {
     loop {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
@@ -83,18 +118,27 @@ pub async fn accept(listener: TcpListener, app: Rc<App>) -> ! {
             }
         };
         if app.connections.get() >= MAX_CONNECTIONS {
-            let _ = stream.try_write(
+            if tls.is_none() {
+                let _ = stream.try_write(
                     b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
+            }
             continue;
         }
         let place = Place::take(&app.connections);
-        let app = Rc::clone(&app);
+        let (app, tls) = (Rc::clone(&app), tls.clone());
         tokio::task::spawn_local(async move {
             let _place = place;
             let _ = stream.set_nodelay(true);
+            let socket = match tls {
+                None => Socket::plain(stream),
+                Some(tls) => match timeout(HEAD, tls.accept(stream)).await {
+                    Ok(Ok(stream)) => Socket::secret(stream),
+                    _ => return,
+                },
+            };
             // The client is gone or was told what is wrong.
-            let _ = Connection::new(Socket::new(stream)).run(&app).await;
+            let _ = Connection::new(socket).run(&app).await;
         });
     }
 }
@@ -162,6 +206,10 @@ impl Connection {
             bodiless: false,
             body: Unread::Length(0),
         }
+    }
+
+    pub fn is_secret(&self) -> bool {
+        self.socket.is_secret()
     }
 
     async fn run(&mut self, app: &App) -> io::Result<()> {
@@ -429,7 +477,7 @@ async fn send(socket: &mut Socket, reader: &mut Reader) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
-    Ok(())
+    socket.flush().await
 }
 
 #[cfg(test)]
@@ -437,6 +485,10 @@ mod tests {
     use super::*;
     use crate::link::hex;
     use crate::stand::{Client, Directory, LENGTH, Server, film, form, length, run, show, start};
+    use rustls::pki_types::ServerName;
+    use rustls::{ClientConfig, RootCertStore};
+    use tokio::net::TcpStream;
+    use tokio_rustls::TlsConnector;
 
     #[test]
     fn parts_of_files_are_given_over_one_connection() {
@@ -715,6 +767,56 @@ mod tests {
             while server.app.connections.get() > 0 {
                 sleep(Duration::from_millis(10)).await;
             }
+        });
+    }
+
+    #[test]
+    fn files_are_given_over_tls() {
+        run(async {
+            let (server, link) = start().await;
+            let pem = Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../tests/localhost.pem"
+            ));
+            let tls = acceptor(pem, pem).unwrap();
+            let listener = listen("127.0.0.1:0".parse().unwrap()).unwrap();
+            let address = listener.local_addr().unwrap();
+            let app = Rc::clone(&server.app);
+            tokio::task::spawn_local(async move { accept(listener, Some(tls), app).await });
+
+            let mut roots = RootCertStore::empty();
+            roots
+                .add(CertificateDer::from_pem_file(pem).unwrap())
+                .unwrap();
+            let config = ClientConfig::builder_with_provider(cryptography())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let connector = TlsConnector::from(Arc::new(config));
+            // One that says nothing does not keep the others waiting.
+            let _silent = TcpStream::connect(address).await.unwrap();
+            let stream = TcpStream::connect(address).await.unwrap();
+            let name = ServerName::try_from("localhost").unwrap();
+            let mut client = Client::over(connector.connect(name, stream).await.unwrap());
+            for (index, range) in [(1, 100_000..LENGTH), (2, 0..100_000)] {
+                let request = format!(
+                    "GET /stream?{link}&index={index}&play HTTP/1.1\r\nRange: bytes=1-\r\n\r\n"
+                );
+                client.send(&request).await;
+                let head = client.head().await;
+                assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+                let body = client.body(length(&head)).await;
+                assert!(body == film()[range.start + 1..range.end], "{index}");
+            }
+            client
+                .send(format!(
+                    "GET /stream?{link}&m3u HTTP/1.1\r\nHost: a.lan:1\r\n\r\n"
+                ))
+                .await;
+            let head = client.head().await;
+            let list = String::from_utf8(client.body(length(&head)).await).unwrap();
+            assert!(list.contains("\nhttps://a.lan:1/stream/e9.mp4?"), "{list}");
         });
     }
 

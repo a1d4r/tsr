@@ -165,7 +165,7 @@ impl Server {
         let listener = listen("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = listener.local_addr().unwrap();
         let served = Rc::clone(&app);
-        spawn_local(async move { accept(listener, served).await });
+        spawn_local(async move { accept(listener, None, served).await });
         Server {
             app,
             engine,
