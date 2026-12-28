@@ -78,7 +78,8 @@ cargo test --locked
 cargo deny check
 ```
 
-Фаззинг разборщиков: `libs/wire/fuzz/run.sh 60` (нужны `cargo-fuzz` и nightly). Стенд для сравнения с TorrServer - в `tests/bench`.
+Фаззинг разборщиков: `libs/wire/fuzz/run.sh 60` и `libs/utp/fuzz/run.sh 60` (нужны `cargo-fuzz` и nightly).
+Обмен по uTP с libtorrent в Docker: `libs/utp/interop/run.sh`. Стенд для сравнения с TorrServer - в `tests/bench`.
 
 ## Лицензия
 

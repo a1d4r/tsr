@@ -1,6 +1,7 @@
 //! Getting the info dictionary a magnet link names from peers, several at a time. No I/O: whom to
 //! ask for what comes out as orders.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -73,14 +74,15 @@ impl Metadata {
 
     /// A peer says it has a dictionary of `size` bytes.
     pub fn offer(&mut self, id: PeerId, size: u32, now: Instant) {
-        let peer = Peer {
-            size,
-            asked: Vec::new(),
-            heard: now,
-            idle: false,
-        };
-        self.peers.entry(id).or_insert(peer);
-        self.fill(now);
+        if let Entry::Vacant(entry) = self.peers.entry(id) {
+            entry.insert(Peer {
+                size,
+                asked: Vec::new(),
+                heard: now,
+                idle: false,
+            });
+            self.fill(now);
+        }
     }
 
     pub fn leave(&mut self, id: PeerId, now: Instant) {
@@ -91,7 +93,11 @@ impl Metadata {
 
     /// The peer refuses to send a piece.
     pub fn refuse(&mut self, id: PeerId, now: Instant) {
-        if let Some(peer) = self.peers.get_mut(&id) {
+        if let Some(peer) = self
+            .peers
+            .get_mut(&id)
+            .filter(|peer| !peer.asked.is_empty())
+        {
             peer.asked.clear();
             (peer.idle, peer.heard) = (true, now);
             self.fill(now);
@@ -322,10 +328,15 @@ mod tests {
         metadata.tick(late);
         assert!(!metadata.is_coming());
         metadata.offer(9, size, late);
-        assert_eq!(serve(&mut metadata, &info, &[], late), Arrived::Whole(info));
-        metadata.refuse(9, late);
+        let arrived = serve(&mut metadata, &info, &[], late);
+        assert_eq!(arrived, Arrived::Whole(info.clone()));
+        // Those that refuse are asked again later.
+        let mut metadata = Metadata::new(info_hash(&info));
+        metadata.offer(9, size, now);
+        metadata.refuse(9, now);
+        metadata.orders.clear();
         assert!(!metadata.is_coming());
-        metadata.tick(late + REST * 2);
+        metadata.tick(now + REST * 2);
         assert!(metadata.is_coming() && !metadata.orders.is_empty());
     }
 }
