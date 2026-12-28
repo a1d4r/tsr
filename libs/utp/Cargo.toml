@@ -10,5 +10,9 @@ publish.workspace = true
 [dependencies]
 tokio.workspace = true
 
+[dev-dependencies]
+sha1.workspace = true
+tsr-wire.workspace = true
+
 [lints]
 workspace = true

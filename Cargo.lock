@@ -175,7 +175,9 @@ dependencies = [
 name = "tsr-utp"
 version = "0.1.0"
 dependencies = [
+ "sha1",
  "tokio",
+ "tsr-wire",
 ]
 
 [[package]]
