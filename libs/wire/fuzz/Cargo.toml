@@ -64,6 +64,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "metadata"
+path = "fuzz_targets/metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "multipart"
 path = "fuzz_targets/multipart.rs"
 test = false
