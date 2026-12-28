@@ -248,7 +248,10 @@ mod tests {
 
     /// Answers all orders, those of liars with other bytes, until something comes of it.
     fn serve(metadata: &mut Metadata, info: &[u8], liars: &[PeerId], now: Instant) -> Arrived {
-        while !metadata.orders.is_empty() {
+        for _ in 0..1000 {
+            if metadata.orders.is_empty() {
+                return Arrived::More;
+            }
             for (id, piece) in std::mem::take(&mut metadata.orders) {
                 let Message::Data { data, .. } = Message::answer(info, piece) else {
                     panic!("piece {piece} was asked for");
@@ -261,7 +264,7 @@ mod tests {
                 }
             }
         }
-        Arrived::More
+        panic!("it never ends");
     }
 
     fn info() -> Vec<u8> {
