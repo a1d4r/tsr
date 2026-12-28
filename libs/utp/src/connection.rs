@@ -20,8 +20,9 @@ pub const PACKET: usize = 1232;
 pub const MIN_LIMIT: usize = 64 << 10;
 /// The most received data a connection holds.
 pub const MAX_LIMIT: usize = 1 << 20;
-/// The most a connection holds of data to send.
-const SEND_LIMIT: usize = 256 << 10;
+/// The most a connection holds of data to send. What is written last waits for all of it, so it is
+/// no more than a fast peer needs.
+const SEND_LIMIT: usize = 128 << 10;
 /// Packets sent and not acknowledged; far below half the numbers there are.
 const MAX_NUMBERED: usize = 1024;
 /// How far past a gap a packet is kept: as far as a selective acknowledgment reaches.
