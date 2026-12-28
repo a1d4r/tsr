@@ -14,20 +14,26 @@ use std::time::Duration;
 
 use socket2::SockRef;
 use tokio::net::UdpSocket;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use crate::Micros;
 use crate::connection::Connection;
-use crate::packet;
+use crate::packet::{self, Header, Kind};
 
 /// The largest datagram there is.
 const DATAGRAM: usize = 64 << 10;
 const RECEIVE_BUFFER: usize = 4 << 20;
 /// How many datagrams are read before the readers of the connections get their turn.
 const BATCH: usize = 64;
+/// Connections that wait to be taken; more are turned away.
+const WAITING: usize = 16;
 
-/// A UDP socket that carries uTP connections, only those opened here: nobody can connect to it.
+/// What came, and from where.
+pub type Datagram = (Vec<u8>, SocketAddr);
+
+/// A UDP socket that carries uTP connections and lets other datagrams through. Nobody can connect
+/// to it before [`Endpoint::listen`].
 ///
 /// Its streams outlive it.
 pub struct Endpoint(Rc<Shared>);
@@ -66,8 +72,8 @@ struct Shared {
     /// The socket has refused a datagram.
     blocked: Cell<bool>,
     driver: Notify,
-    #[cfg(test)]
-    accepted: RefCell<Option<Vec<Rc<Slot>>>>,
+    incoming: RefCell<Option<mpsc::Sender<Stream>>>,
+    others: RefCell<Option<mpsc::Sender<Datagram>>>,
 }
 
 impl Endpoint {
@@ -86,11 +92,37 @@ impl Endpoint {
             alarm: Cell::new(None),
             blocked: Cell::new(false),
             driver: Notify::new(),
-            #[cfg(test)]
-            accepted: RefCell::default(),
+            incoming: RefCell::default(),
+            others: RefCell::default(),
         });
         tokio::task::spawn_local(drive(Driving(Rc::clone(&shared))));
         Endpoint(shared)
+    }
+
+    /// Takes the connections that peers open from now on, until the endpoint is dropped. The peer
+    /// has yet to show that it gets our answers: its address may be made up. Only the last call
+    /// counts.
+    pub fn listen(&self) -> mpsc::Receiver<Stream> {
+        let (sender, incoming) = mpsc::channel(WAITING);
+        self.0.incoming.replace(Some(sender));
+        incoming
+    }
+
+    /// Whether peers can connect.
+    pub fn is_listening(&self) -> bool {
+        let incoming = self.0.incoming.borrow();
+        incoming.as_ref().is_some_and(|sender| !sender.is_closed())
+    }
+
+    /// Hands over the datagrams that are not uTP, as far as `others` has room, until the endpoint
+    /// is dropped: another protocol may use the port too. Only the last call counts.
+    pub fn pass_others(&self, others: mpsc::Sender<Datagram>) {
+        self.0.others.replace(Some(others));
+    }
+
+    /// For sending such datagrams; what comes is read by the endpoint.
+    pub fn socket(&self) -> &UdpSocket {
+        &self.0.socket
     }
 
     /// Connects to `peer`, an address of the socket's own family. Gives up after seven seconds.
@@ -124,11 +156,17 @@ impl Endpoint {
 
 impl Drop for Endpoint {
     fn drop(&mut self) {
+        self.0.incoming.take();
+        self.0.others.take();
         self.0.driver.notify_one();
     }
 }
 
 impl Stream {
+    pub fn peer_addr(&self) -> SocketAddr {
+        self.slot.peer
+    }
+
     /// Reads without waiting; `Ok(0)` is the end of the stream.
     pub fn try_read_vectored(&self, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
         let read = self.shared.with(&self.slot, |c| c.read(bufs));
@@ -285,15 +323,44 @@ impl Shared {
         }
     }
 
-    fn deliver(&self, datagram: &[u8], from: SocketAddr, now: Micros) -> Option<Rc<Slot>> {
-        let packet = packet::parse(datagram)?;
-        #[cfg(test)]
-        self.accept(&packet, from, now);
-        let slot = self.slots.borrow().get(&packet.header.id).cloned()?;
+    fn deliver(
+        self: &Rc<Shared>,
+        datagram: &[u8],
+        from: SocketAddr,
+        now: Micros,
+    ) -> Option<Rc<Slot>> {
+        let Some(packet) = packet::parse(datagram) else {
+            if let Some(others) = &*self.others.borrow()
+                && let Ok(place) = others.try_reserve()
+            {
+                place.send((datagram.to_vec(), from));
+            }
+            return None;
+        };
+        let syn = packet.header.kind == Kind::Syn;
+        // What follows a SYN comes with the next id.
+        let id = packet.header.id.wrapping_add(syn.into());
+        let slot = self.slots.borrow().get(&id).cloned();
+        let Some(slot) = slot else {
+            return syn
+                .then(|| self.accept(&packet.header, from, now))
+                .flatten();
+        };
         if (slot.peer.ip(), slot.peer.port()) != (from.ip(), from.port()) {
             return None;
         }
         self.with(&slot, |c| c.receive(&packet, now));
+        Some(slot)
+    }
+
+    fn accept(self: &Rc<Shared>, syn: &Header, from: SocketAddr, now: Micros) -> Option<Rc<Slot>> {
+        let incoming = self.incoming.borrow();
+        let place = incoming.as_ref()?.try_reserve().ok()?;
+        let slot = self.open(from, Connection::accept(syn, random(), now));
+        place.send(Stream {
+            shared: Rc::clone(self),
+            slot: Rc::clone(&slot),
+        });
         Some(slot)
     }
 
@@ -330,12 +397,12 @@ impl Drop for Driving {
 }
 
 async fn drive(driving: Driving) {
-    let shared = &*driving.0;
+    let shared = &driving.0;
     let mut buffer = vec![0; DATAGRAM].into_boxed_slice();
     let mut touched: Vec<Rc<Slot>> = Vec::new();
     let mut sleep = pin!(tokio::time::sleep_until(shared.epoch));
     let mut armed = None;
-    while Rc::strong_count(&driving.0) > 1 || !shared.slots.borrow().is_empty() {
+    while Rc::strong_count(shared) > 1 || !shared.slots.borrow().is_empty() {
         if armed != shared.alarm.get() {
             armed = shared.alarm.get();
             if let Some(at) = armed {
@@ -408,37 +475,11 @@ mod tests {
 
     const MIB: usize = 1 << 20;
 
-    impl Shared {
-        pub(super) fn accept(&self, packet: &packet::Packet<'_>, from: SocketAddr, now: Micros) {
-            let id = packet.header.id.wrapping_add(1);
-            let mut accepted = self.accepted.borrow_mut();
-            let Some(accepted) = &mut *accepted else {
-                return;
-            };
-            if packet.header.kind != packet::Kind::Syn || self.slots.borrow().contains_key(&id) {
-                return;
-            }
-            let slot = self.open(from, Connection::accept(&packet.header, random(), now));
-            self.flush(&slot);
-            accepted.push(slot);
-        }
-    }
-
     impl Endpoint {
         async fn bind(address: &str) -> (Endpoint, SocketAddr) {
             let socket = UdpSocket::bind(address).await.unwrap();
             let address = socket.local_addr().unwrap();
-            let endpoint = Endpoint::new(socket, 4 * MIB);
-            *endpoint.0.accepted.borrow_mut() = Some(Vec::new());
-            (endpoint, address)
-        }
-
-        fn accepted(&self) -> Stream {
-            let slot = self.0.accepted.borrow_mut().as_mut().unwrap().pop();
-            Stream {
-                shared: Rc::clone(&self.0),
-                slot: slot.expect("a connection was accepted"),
-            }
+            (Endpoint::new(socket, 4 * MIB), address)
         }
 
         fn connections(&self) -> usize {
@@ -454,8 +495,9 @@ mod tests {
         let test = async {
             let (server, at) = Endpoint::bind(address).await;
             let (client, _) = Endpoint::bind(address).await;
+            let mut incoming = server.listen();
             let near = client.connect(at).await.unwrap();
-            let far = server.accepted();
+            let far = incoming.recv().await.unwrap();
             test(server, far, client, near).await;
         };
         tokio::time::timeout(Duration::from_secs(30), LocalSet::new().run_until(test))
@@ -591,10 +633,11 @@ mod tests {
             let (server, at) = Endpoint::bind("127.0.0.1:0").await;
             let (client, _) = Endpoint::bind("127.0.0.1:0").await;
             let data = vec![1; 2 * MIB];
+            let mut incoming = server.listen();
             let mut streams = Vec::new();
             for _ in 0..12 {
                 let near = client.connect(at).await.unwrap();
-                streams.push((near, server.accepted()));
+                streams.push((near, incoming.recv().await.unwrap()));
             }
             let writes = streams.iter().map(|(near, _)| near);
             for near in writes {
@@ -604,6 +647,82 @@ mod tests {
             }
             let held = server.0.held.get();
             assert!((3 * MIB..=5 * MIB).contains(&held), "{held} bytes held");
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
+    async fn connections_are_taken_only_while_someone_waits_for_them() {
+        let test = async {
+            let (server, at) = Endpoint::bind("127.0.0.1:0").await;
+            let (client, _) = Endpoint::bind("127.0.0.1:0").await;
+            let soon = Duration::from_millis(50);
+            let connect = async || tokio::time::timeout(soon, client.connect(at)).await;
+            assert!(!server.is_listening());
+            assert!(connect().await.is_err());
+            let incoming = server.listen();
+            assert!(server.is_listening());
+            let mut streams = Vec::new();
+            for _ in 0..WAITING {
+                streams.push(connect().await.unwrap().unwrap());
+            }
+            assert!(connect().await.is_err());
+            assert_eq!(server.connections(), WAITING);
+            drop(incoming);
+            assert!(!server.is_listening());
+            assert_eq!(server.connections(), 0, "those nobody took are reset");
+            assert!(connect().await.is_err());
+
+            let mut incoming = server.listen();
+            drop(server);
+            assert!(incoming.recv().await.is_none());
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
+    async fn a_syn_sent_again_is_answered_again() {
+        let test = async {
+            let (server, at) = Endpoint::bind("127.0.0.1:0").await;
+            let mut incoming = server.listen();
+            let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let mut connection = Connection::connect(u16::MAX, 5, 0);
+            let mut syn = Vec::new();
+            connection.flush(0, &mut |datagram| {
+                syn = datagram.to_vec();
+                true
+            });
+            for _ in 0..2 {
+                client.send_to(&syn, at).await.unwrap();
+                let mut answer = [0; 100];
+                let length = client.recv(&mut answer).await.unwrap();
+                let header = packet::parse(&answer[..length]).unwrap().header;
+                assert_eq!((header.kind, header.id), (Kind::State, u16::MAX));
+                assert_eq!((header.ack, server.connections()), (5, 1));
+            }
+            let peer = incoming.try_recv().unwrap().peer_addr();
+            assert_eq!(peer, client.local_addr().unwrap());
+            assert!(incoming.try_recv().is_err());
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
+    async fn other_datagrams_pass_through() {
+        let test = async {
+            let (server, at) = Endpoint::bind("127.0.0.1:0").await;
+            let (client, from) = Endpoint::bind("127.0.0.1:0").await;
+            let (sender, mut others) = mpsc::channel(8);
+            server.pass_others(sender);
+            client.socket().writable().await.unwrap();
+            for _ in 0..20 {
+                client.socket().try_send_to(b"d1:y1:qe", at).unwrap();
+            }
+            let datagram = others.recv().await.unwrap();
+            assert_eq!(datagram, (b"d1:y1:qe".to_vec(), from));
+            let _incoming = server.listen();
+            client.connect(at).await.unwrap();
+            assert_eq!(others.len(), 7);
         };
         LocalSet::new().run_until(test).await;
     }
