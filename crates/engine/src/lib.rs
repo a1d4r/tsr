@@ -18,6 +18,7 @@ mod schedule;
 mod simulation;
 mod state;
 mod transport;
+mod upload;
 
 use std::fmt;
 use std::future::poll_fn;
@@ -52,6 +53,8 @@ pub struct Config {
     pub allow_loopback: bool,
     /// Trackers to ask about every torrent that is not private, besides its own.
     pub trackers: Vec<String>,
+    /// The most bytes per second given to peers, all torrents together. With 0 they get nothing.
+    pub upload_limit: Option<u64>,
 }
 
 /// What a torrent is added by.
@@ -101,6 +104,9 @@ pub struct Status {
     /// Bytes from peers since it was added, and per second now.
     pub downloaded: u64,
     pub download_rate: u64,
+    /// The same of bytes to peers.
+    pub uploaded: u64,
+    pub upload_rate: u64,
     pub peers: PeerCounts,
 }
 
@@ -356,6 +362,8 @@ fn status(state: &State, id: TorrentId) -> Option<Status> {
         open: torrent.open,
         downloaded: torrent.downloaded,
         download_rate: torrent.rate,
+        uploaded: torrent.uploaded,
+        upload_rate: torrent.upload_rate,
         peers: PeerCounts {
             known: torrent.addresses.len(),
             connecting: torrent.busy().saturating_sub(connected),

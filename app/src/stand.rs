@@ -181,6 +181,7 @@ impl Server {
             cache: CACHE,
             allow_loopback: true,
             trackers: Vec::new(),
+            upload_limit: None,
         });
         let rules = Rules {
             private: false,

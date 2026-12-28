@@ -24,6 +24,7 @@ use crate::dht::Dht;
 use crate::metadata::Metadata;
 use crate::schedule::{MAX_SPARE, Order, Peer, Peers, Swarm};
 use crate::transport::Transport;
+use crate::upload::{Quota, TERM, Upload};
 use crate::{Config, InfoHash, announce, peer};
 
 /// Connections to peers for one torrent, those being made included.
@@ -47,9 +48,11 @@ const CHOKED: Duration = Duration::from_secs(60);
 const UNUSED: Duration = Duration::from_secs(30);
 /// What the connections of a uTP socket may hold together.
 const UTP_MEMORY: usize = 4 << 20;
+/// What a buffer of messages keeps when it is empty: most of them have held no block.
+const SPARE: usize = 4 << 10;
 const TICK: Duration = Duration::from_millis(100);
 /// Ticks in a second.
-const SECOND: u32 = 10;
+pub const SECOND: u32 = 10;
 
 pub struct Shared {
     pub state: RefCell<State>,
@@ -71,6 +74,7 @@ pub struct Shared {
 pub struct State {
     pub cache: Cache,
     pub torrents: BTreeMap<TorrentId, Torrent>,
+    pub quota: Quota,
     last_torrent: TorrentId,
     last_peer: PeerId,
     last_attempt: u64,
@@ -102,6 +106,11 @@ pub struct Torrent {
     pub downloaded: u64,
     /// Bytes per second.
     pub rate: u64,
+    /// Bytes of blocks given to peers since the start of the program, and when the rate was last
+    /// measured.
+    pub uploaded: u64,
+    measured: u64,
+    pub upload_rate: u64,
     pub open: bool,
     used: Instant,
     turn: usize,
@@ -127,8 +136,9 @@ pub struct Link {
     sealed: usize,
     /// The id under which the peer takes messages about the info dictionary.
     pub metadata: u8,
-    /// The task of the peer has something to do: `out` holds what the socket did not take, or the
-    /// info dictionary has become known.
+    pub upload: Upload,
+    /// The task of the peer has something to do: `out` holds what the socket did not take, blocks
+    /// may be given, or the info dictionary has become known.
     pub wake: Rc<Notify>,
     task: Option<AbortHandle>,
 }
@@ -181,6 +191,7 @@ impl Shared {
             state: RefCell::new(State {
                 cache: Cache::new(config.cache),
                 torrents: BTreeMap::new(),
+                quota: Quota::new(config.upload_limit),
                 last_torrent: 0,
                 last_peer: 0,
                 last_attempt: 0,
@@ -239,6 +250,7 @@ impl Shared {
         if state.cache.crowded() {
             state.plan(now);
         }
+        state.refill();
         let mut unused = Vec::new();
         for (&id, torrent) in &mut state.torrents {
             if !torrent.open {
@@ -261,6 +273,12 @@ impl Shared {
                     .values_mut()
                     .map(|peer| u64::from(peer.measure()));
                 torrent.rate = rates.sum();
+                let given =
+                    torrent.uploaded - std::mem::replace(&mut torrent.measured, torrent.uploaded);
+                torrent.upload_rate = (torrent.upload_rate + given) / 2;
+            }
+            if state.ticks.is_multiple_of(TERM) && state.quota.is_open() {
+                torrent.review();
             }
             torrent.metadata.tick(now);
             torrent.send();
@@ -315,7 +333,7 @@ impl Shared {
         state.cache.remove(id);
         torrent.links.clear();
         torrent.peers.clear();
-        torrent.rate = 0;
+        (torrent.rate, torrent.upload_rate) = (0, 0);
         torrent.metadata = Metadata::new(torrent.hash);
         if let Some(search) = torrent.search.take() {
             search.abort();
@@ -503,6 +521,9 @@ impl State {
             search: None,
             downloaded: 0,
             rate: 0,
+            uploaded: 0,
+            measured: 0,
+            upload_rate: 0,
             open: false,
             used: Instant::now(),
             turn: 0,
@@ -523,6 +544,12 @@ impl State {
     /// Looks at the windows again: a reader has come, gone or moved.
     pub fn plan(&mut self, now: Instant) {
         let shift = self.cache.plan(now);
+        for (id, piece) in std::mem::take(&mut self.cache.lost) {
+            let torrent = self.torrents.get_mut(&id);
+            if let Some(torrent) = torrent.filter(|_| self.quota.is_open()) {
+                torrent.lost(piece);
+            }
+        }
         self.shifted(shift, now);
     }
 
@@ -565,6 +592,7 @@ impl State {
             out: Vec::new(),
             sealed: 0,
             metadata: 0,
+            upload: Upload::default(),
             wake: Rc::default(),
             task: entry.task.clone(),
         };
@@ -771,6 +799,9 @@ impl Link {
             }
         }
         self.sealed = self.out.len();
+        if self.out.is_empty() && self.out.capacity() > SPARE {
+            self.out = Vec::new();
+        }
         self.out.is_empty()
     }
 }
@@ -798,6 +829,7 @@ mod tests {
             cache: 1 << 20,
             allow_loopback: true,
             trackers: Vec::new(),
+            upload_limit: None,
         });
         let mut state = shared.state.borrow_mut();
         let id = state.add(

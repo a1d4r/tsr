@@ -120,6 +120,8 @@ pub struct Peer {
     /// Bytes of blocks since the last [`Peer::measure`], and per second before.
     received: u32,
     rate: u32,
+    /// Bytes of blocks lately: every term of the slots counts half of the one before.
+    pub given: u64,
 }
 
 impl Default for Peer {
@@ -141,6 +143,7 @@ impl Default for Peer {
             silent: None,
             received: 0,
             rate: 0,
+            given: 0,
         }
     }
 }
@@ -274,6 +277,7 @@ impl Peer {
     /// are asked for.
     fn arrived(&mut self, block: &Block, generation: Option<u64>, now: Instant) -> Option<Request> {
         self.received = self.received.saturating_add(block.length);
+        self.given += u64::from(block.length);
         self.snubbed = false;
         let last = self.last.replace(now);
         let request = generation.and_then(|generation| {

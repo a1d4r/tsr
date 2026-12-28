@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use sha1::{Digest, Sha1};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 use tokio::task::spawn_local;
 use tsr_utp::{connection::Connection, packet};
 use tsr_wire::mse::{KEY, Rc4};
@@ -19,12 +19,10 @@ pub const PLAIN: u8 = 1;
 pub const RC4: u8 = 2;
 
 /// Takes encrypted handshakes, chooses this method and counts the connections it hung up on.
-pub async fn encrypted(
-    peer: SocketAddr,
-    hash: [u8; 20],
-    method: u8,
-) -> (SocketAddr, Rc<Cell<usize>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+pub fn encrypted(peer: SocketAddr, hash: [u8; 20], method: u8) -> (SocketAddr, Rc<Cell<usize>>) {
+    let listener = tight();
+    listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = listener.listen(16).unwrap();
     let address = listener.local_addr().unwrap();
     let refused = Rc::new(Cell::new(0));
     let count = Rc::clone(&refused);
@@ -40,6 +38,14 @@ pub async fn encrypted(
         }
     });
     (address, refused)
+}
+
+/// A socket that does not hide it when the other side reads nothing.
+fn tight() -> TcpSocket {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(1 << 16).unwrap();
+    socket.set_send_buffer_size(1 << 16).unwrap();
+    socket
 }
 
 fn hashed(parts: &[&[u8]]) -> [u8; 20] {
@@ -89,7 +95,7 @@ async fn decrypt(
     }
     assert_eq!(input.len(), whole, "more was sent before the choice");
     receive.apply(&mut input[14..]);
-    let mut to = TcpStream::connect(peer).await?;
+    let mut to = tight().connect(peer).await?;
     to.write_all(&input[16 + pad..]).await?;
     let mut answer = [&[0; 11][..], &[method, 0, 5], &[9; 5]].concat();
     send.apply(&mut answer);

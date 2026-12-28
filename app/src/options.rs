@@ -20,7 +20,8 @@ Usage: tsr [OPTIONS]
   --dir PATH                 where to keep the torrents saved, ./torrents by default
   --trackers FILE            ask these trackers about every torrent that is not private,
                              a URL on a line, instead of the few built in
-  --upload-limit KIB         upload to peers per second; only 0, none, works yet
+  --upload-limit KIB         give peers no more per second; 0 is nothing, and without this
+                             there is no limit
   --allow-loopback           peers and trackers may be on this machine, for tests
   --version                  print the version
   --help                     print this help
@@ -31,7 +32,7 @@ const MIN_CACHE: usize = 16;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    Run(Options),
+    Run(Box<Options>),
     Help,
     Version,
 }
@@ -47,6 +48,8 @@ pub struct Options {
     pub directory: PathBuf,
     /// A file of trackers for all torrents.
     pub trackers: Option<PathBuf>,
+    /// In bytes per second.
+    pub upload_limit: Option<u64>,
     pub allow_loopback: bool,
 }
 
@@ -70,6 +73,7 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, Strin
         cache: 64 << 20,
         directory: PathBuf::from("torrents"),
         trackers: None,
+        upload_limit: None,
         allow_loopback: false,
     };
     let mut no_auth = false;
@@ -108,9 +112,13 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, Strin
                     ))?;
             }
             "--upload-limit" => {
-                if value()? != "0" {
-                    return Err("--upload-limit: only 0 is supported yet".to_string());
-                }
+                let value = value()?;
+                let limit = value
+                    .parse()
+                    .ok()
+                    .and_then(|kib: u64| kib.checked_mul(1 << 10));
+                options.upload_limit =
+                    Some(limit.ok_or(format!("--upload-limit: {value:?} is not a number of KiB"))?);
             }
             "--dir" => options.directory = PathBuf::from(value()?),
             "--trackers" => options.trackers = Some(PathBuf::from(value()?)),
@@ -146,7 +154,7 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, Strin
              set a password with --auth, or confirm with --no-auth"
         ));
     }
-    Ok(Command::Run(options))
+    Ok(Command::Run(Box::new(options)))
 }
 
 #[cfg(test)]
@@ -164,6 +172,7 @@ mod tests {
         };
         assert_eq!(options.listen.to_string(), "127.0.0.1:8090");
         assert_eq!((options.cache, options.allow_loopback), (64 << 20, false));
+        assert_eq!(options.upload_limit, None);
         let expected = Options {
             listen: "0.0.0.0:80".parse().unwrap(),
             tls: Some(Tls {
@@ -175,18 +184,19 @@ mod tests {
             cache: 128 << 20,
             directory: "x".into(),
             trackers: Some("t".into()),
+            upload_limit: Some(300 << 10),
             allow_loopback: true,
         };
         for line in [
-            "--listen 0.0.0.0:80 --no-auth --cache 128 --allow-loopback --upload-limit 0 --dir x \
+            "--listen 0.0.0.0:80 --no-auth --cache 128 --allow-loopback --upload-limit 300 --dir x \
              --listen-tls [::]:443 --cert c --key k --trackers t",
-            "--upload-limit=0 --no-auth --cache=128 --listen=0.0.0.0:80 --allow-loopback --dir=x \
+            "--upload-limit=300 --no-auth --cache=128 --listen=0.0.0.0:80 --allow-loopback --dir=x \
              --key=k --cert=c --listen-tls=[::]:443 --trackers=t",
         ] {
             let Ok(Command::Run(options)) = read(line) else {
                 panic!("{line} is refused");
             };
-            assert_eq!(options, expected, "{line}");
+            assert_eq!(*options, expected, "{line}");
         }
         let Ok(Command::Run(options)) = read("--listen 0.0.0.0:80 --auth a:b=c") else {
             panic!("a password is not enough");
@@ -210,7 +220,8 @@ mod tests {
             ("--cache 15", "--cache"),
             ("--cache -1", "--cache"),
             ("--cache 99999999999999999", "--cache"),
-            ("--upload-limit 100", "--upload-limit"),
+            ("--upload-limit -1", "--upload-limit"),
+            ("--upload-limit 99999999999999999", "--upload-limit"),
             ("--no-auth=1", "--no-auth takes no value"),
             ("film.torrent", "film.torrent"),
         ] {

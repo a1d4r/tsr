@@ -75,6 +75,7 @@ pub async fn serve(options: &Options, accounts: Accounts) -> Result<(), String> 
         cache: options.cache,
         allow_loopback: options.allow_loopback,
         trackers,
+        upload_limit: options.upload_limit,
     });
     let rules = Rules {
         // Whoever has a password may have a server of torrent files at home.

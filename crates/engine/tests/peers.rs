@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use sha1::{Digest, Sha1};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
@@ -76,6 +76,7 @@ fn engine(cache: usize) -> Engine {
         cache,
         allow_loopback: true,
         trackers: Vec::new(),
+        upload_limit: None,
     })
 }
 
@@ -431,6 +432,13 @@ fn hostile_messages_end_only_their_connection() {
             message.encode(&mut out);
             out
         };
+        let request = |index, begin, length| {
+            Message::Request(Block {
+                index,
+                begin,
+                length,
+            })
+        };
         let hostile = [
             b"\xff\xff\xff\xff\x05".to_vec(),
             message(Message::Bitfield(&[0xff; 6])),
@@ -446,6 +454,9 @@ fn hostile_messages_end_only_their_connection() {
                 payload: b"d1:m",
             }),
             [block(0, 0, 16384), vec![0; 16384]].concat().repeat(300),
+            message(request(41, 0, 16384)),
+            message(request(0, u32::MAX - 5, 16384)),
+            message(request(40, 0, 16384)),
         ];
         let still = Rc::new(RefCell::new(vec![true; hostile.len()]));
         for (at, bytes) in hostile.into_iter().enumerate() {
@@ -860,7 +871,7 @@ fn peers_are_reached_whatever_they_speak() {
             let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
             let (mut peer, mut refused) = (seed(&film, Manner::default()).await.0, None);
             if let Some(method) = method {
-                let (front, count) = fronts::encrypted(peer, hash, method).await;
+                let (front, count) = fronts::encrypted(peer, hash, method);
                 (peer, refused) = (front, Some(count));
             }
             if utp {
@@ -948,6 +959,7 @@ fn private_torrents_have_only_trackers_of_their_own() {
             cache: 8 * PIECE,
             allow_loopback: true,
             trackers: vec![url.clone()],
+            upload_limit: None,
         });
         let closed = engine.add(Source::File(&torrent_of(&film, "", true)));
         let open = engine.add(Source::File(&torrent(&film, ""))).unwrap();
@@ -978,5 +990,256 @@ fn private_torrents_have_only_trackers_of_their_own() {
         assert_eq!(engine.add(Source::File(&file)), Ok(hash));
         sleep(Duration::from_millis(200)).await;
         assert_eq!(told.take(), [(hash, 2)]);
+    });
+}
+
+/// What a peer without the film is told.
+#[derive(Debug, PartialEq, Eq)]
+enum Told {
+    Choke,
+    Unchoke,
+    Pieces(Vec<u8>),
+    Nothing,
+    Have(u32),
+    Lost(u32),
+    Reject(Block),
+    /// A block, all of it right.
+    Block(Block),
+}
+
+/// The connection of a peer without the film.
+struct Leech {
+    stream: TcpStream,
+    input: Vec<u8>,
+}
+
+const LOST: u8 = 77;
+
+impl Leech {
+    /// Waits for the engine to connect, over a front if there is one.
+    async fn meet(engine: &Engine, hash: InfoHash, method: Option<u8>, buffer: u32) -> Leech {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(buffer).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(1).unwrap();
+        let mut address = listener.local_addr().unwrap();
+        if let Some(method) = method {
+            address = fronts::encrypted(address, hash, method).0;
+        }
+        engine.add_peers(&hash, [address]);
+        let (mut stream, _) = listener.accept().await.unwrap();
+        greet(&mut stream).await.unwrap();
+        let input = Vec::new();
+        let mut leech = Leech { stream, input };
+        let ours = extension::Handshake {
+            lt_donthave: Some(LOST),
+            ..Default::default()
+        };
+        let mut payload = Vec::new();
+        ours.encode(&mut payload);
+        let (id, payload) = (0, &payload);
+        leech.say(&[Message::HaveNone, Message::Extended { id, payload }]);
+        leech
+    }
+
+    /// Few enough are said for the socket to take them.
+    fn say(&mut self, messages: &[Message<'_>]) {
+        let mut out = Vec::new();
+        messages.iter().for_each(|message| message.encode(&mut out));
+        assert_eq!(self.stream.try_write(&out).unwrap(), out.len());
+    }
+
+    fn ask(&mut self, index: u32, begin: u32, length: u32) -> Block {
+        let block = Block {
+            index,
+            begin,
+            length,
+        };
+        self.say(&[Message::Request(block)]);
+        block
+    }
+
+    /// The next message that is not about what the engine wants.
+    async fn told(&mut self, film: &[u8]) -> Told {
+        loop {
+            let (told, used) = match parse(&self.input).unwrap() {
+                Frame::Message(message, used) => {
+                    let told = match message {
+                        Message::Choke => Some(Told::Choke),
+                        Message::Unchoke => Some(Told::Unchoke),
+                        Message::Bitfield(bits) => Some(Told::Pieces(bits.to_vec())),
+                        Message::HaveNone => Some(Told::Nothing),
+                        Message::Have(piece) => Some(Told::Have(piece)),
+                        Message::Reject(block) => Some(Told::Reject(block)),
+                        Message::Extended { id: LOST, payload } => {
+                            Some(Told::Lost(extension::parse_donthave(payload).unwrap()))
+                        }
+                        _ => None,
+                    };
+                    (told, used)
+                }
+                Frame::Piece(block) if self.input.len() >= 13 + block.length as usize => {
+                    let data = &self.input[13..][..block.length as usize];
+                    let start = block.index as usize * PIECE + block.begin as usize;
+                    assert!(film[start..].starts_with(data), "wrong bytes in {block:?}");
+                    (Some(Told::Block(block)), 13 + data.len())
+                }
+                Frame::More(_) | Frame::Piece(_) => {
+                    assert!(self.stream.read_buf(&mut self.input).await.unwrap() > 0);
+                    continue;
+                }
+            };
+            self.input.drain(..used);
+            if let Some(told) = told {
+                return told;
+            }
+        }
+    }
+}
+
+#[test]
+fn peers_are_given_what_is_checked() {
+    run(async {
+        let film = film();
+        for method in [None, Some(fronts::RC4)] {
+            let engine = engine(8 * PIECE);
+            let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+            let mut early = Leech::meet(&engine, hash, method, 1 << 20).await;
+            assert_eq!(early.told(&film).await, Told::Nothing);
+            // Before it wants anything it is not let in.
+            let block = early.ask(0, 0, 16384);
+            assert_eq!(early.told(&film).await, Told::Reject(block));
+            engine.add_peers(&hash, [seed(&film, Manner::default()).await.0]);
+            let mut reader = open(&engine, &hash, 0..2 * PIECE).await;
+            read(&mut reader, &film, 0, 2 * PIECE).await.unwrap();
+            early.say(&[Message::Interested]);
+            let mut told = Vec::new();
+            while told.len() < 3 {
+                told.push(early.told(&film).await);
+            }
+            for expected in [Told::Have(0), Told::Have(1), Told::Unchoke] {
+                assert!(told.contains(&expected), "{expected:?}: {told:?}");
+            }
+            // A piece whole, a block across two of ours, one too long, and one of a piece that is
+            // not here.
+            for begin in 0..4 {
+                let block = early.ask(1, begin * 16384, 16384);
+                assert_eq!(early.told(&film).await, Told::Block(block));
+            }
+            let block = early.ask(0, 16000, 1000);
+            assert_eq!(early.told(&film).await, Told::Block(block));
+            let block = early.ask(0, 0, 16385);
+            assert_eq!(early.told(&film).await, Told::Reject(block));
+            let block = early.ask(20, 0, 16384);
+            assert_eq!(early.told(&film).await, Told::Reject(block));
+            let status = engine.status(&hash).unwrap();
+            assert_eq!(status.uploaded, PIECE as u64 + 1000);
+            let mut late = Leech::meet(&engine, hash, method, 1 << 20).await;
+            assert_eq!(
+                late.told(&film).await,
+                Told::Pieces(vec![0xc0, 0, 0, 0, 0, 0])
+            );
+        }
+    });
+}
+
+/// A peer stops to read in the middle of a block, and the piece leaves the cache.
+#[test]
+fn a_block_begun_is_sent_to_the_end() {
+    run(async {
+        let film = film();
+        for method in [None, Some(fronts::RC4)] {
+            let engine = engine(32 * PIECE);
+            let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+            engine.add_peers(&hash, [seed(&film, Manner::default()).await.0]);
+            let mut reader = open(&engine, &hash, 0..32 * PIECE).await;
+            read(&mut reader, &film, 0, 32 * PIECE).await.unwrap();
+            let mut leech = Leech::meet(&engine, hash, method, 4096).await;
+            leech.say(&[Message::Interested]);
+            while leech.told(&film).await != Told::Unchoke {}
+            let blocks: Vec<Block> = (0..128)
+                .map(|at| leech.ask(at / 4, at % 4 * 16384, 16384))
+                .collect();
+            let uploaded = || engine.status(&hash).unwrap().uploaded;
+            loop {
+                let before = uploaded();
+                sleep(Duration::from_millis(200)).await;
+                if uploaded() == before && before > 0 {
+                    break;
+                }
+            }
+            assert!(uploaded() < 40 * 16384, "{method:?}: {} taken", uploaded());
+            let rest = Manner {
+                far: Duration::from_millis(5),
+                ..Manner::default()
+            };
+            let other: Rc<[u8]> = film.iter().map(|byte| !byte).collect();
+            let second = engine.add(Source::File(&torrent(&other, ""))).unwrap();
+            engine.add_peers(&second, [seed(&other, rest).await.0]);
+            drop(reader);
+            let mut reader = open(&engine, &second, 0..32 * PIECE).await;
+            read(&mut reader, &other, 0, 32 * PIECE).await.unwrap();
+            assert!(engine.cache(&hash).unwrap().pieces.is_empty());
+            let (mut given, mut refused, mut lost) = (Vec::new(), Vec::new(), 0);
+            while given.len() + refused.len() < blocks.len() {
+                match leech.told(&film).await {
+                    Told::Block(block) => given.push(block),
+                    Told::Reject(block) => refused.push(block),
+                    Told::Lost(_) => lost += 1,
+                    other => panic!("{other:?}"),
+                }
+            }
+            assert_eq!([given, refused].concat(), blocks);
+            assert_eq!(lost, 32);
+        }
+    });
+}
+
+#[test]
+fn a_limit_holds_for_all_peers_together() {
+    run(async {
+        let film = film();
+        for limit in [0, 160 << 10] {
+            let engine = Engine::new(Config {
+                cache: 8 * PIECE,
+                allow_loopback: true,
+                trackers: Vec::new(),
+                upload_limit: Some(limit),
+            });
+            let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+            engine.add_peers(&hash, [seed(&film, Manner::default()).await.0]);
+            let mut reader = open(&engine, &hash, 0..PIECE).await;
+            read(&mut reader, &film, 0, PIECE).await.unwrap();
+            let mut one = Leech::meet(&engine, hash, None, 1 << 20).await;
+            let mut two = Leech::meet(&engine, hash, None, 1 << 20).await;
+            for leech in [&mut one, &mut two] {
+                leech.say(&[Message::Interested]);
+                for at in 0..64 {
+                    leech.ask(0, at % 4 * 16384, 16384);
+                }
+            }
+            if limit == 0 {
+                assert_eq!(one.told(&film).await, Told::Nothing);
+                assert!(matches!(one.told(&film).await, Told::Reject(_)));
+                assert_eq!(engine.status(&hash).unwrap().uploaded, 0);
+                continue;
+            }
+            let count = async |leech: &mut Leech| {
+                let mut count = 0;
+                let blocks = async {
+                    loop {
+                        count += u64::from(matches!(leech.told(&film).await, Told::Block(_)));
+                    }
+                };
+                assert!(timeout(Duration::from_secs(2), blocks).await.is_err());
+                count
+            };
+            let (one, two) = tokio::join!(count(&mut one), count(&mut two));
+            assert!(one.abs_diff(two) <= 1, "{one} and {two} blocks");
+            // Twenty in two seconds; a slow machine may do less.
+            assert!((10..=21).contains(&(one + two)), "{} blocks", one + two);
+            let rate = engine.status(&hash).unwrap().upload_rate;
+            assert!((40 << 10..200 << 10).contains(&rate), "{rate} bytes/s");
+        }
     });
 }

@@ -73,9 +73,13 @@ impl Transport {
     }
 
     pub fn try_write(&self, sealed: &[u8]) -> io::Result<usize> {
+        self.try_write_vectored(&[IoSlice::new(sealed)])
+    }
+
+    pub fn try_write_vectored(&self, sealed: &[IoSlice<'_>]) -> io::Result<usize> {
         match &self.stream {
-            Stream::Tcp(stream) => stream.try_write(sealed),
-            Stream::Utp(stream) => stream.try_write_vectored(&[IoSlice::new(sealed)]),
+            Stream::Tcp(stream) => stream.try_write_vectored(sealed),
+            Stream::Utp(stream) => stream.try_write_vectored(sealed),
         }
     }
 

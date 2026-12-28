@@ -32,8 +32,8 @@ const TAIL: usize = 4 << 10;
 const MAX_MESSAGE: usize = 32 << 10;
 /// The bitfield of a torrent of the most pieces an info dictionary has room for.
 const MAX_BITFIELD: usize = MAX_SIZE / 20 / 8;
-/// Unsent bytes a peer may leave us with.
-const MAX_UNSENT: usize = 64 << 10;
+/// Unsent bytes a peer may leave us with: a bitfield, a block and many small messages.
+const MAX_UNSENT: usize = 128 << 10;
 /// Blocks a peer may send that it was never asked for.
 const MAX_UNASKED: u32 = 256;
 
@@ -143,10 +143,20 @@ impl Connection {
             return;
         };
         let private = torrent.is_private();
+        let pieces = torrent.info.as_ref().map_or(0, |info| info.pieces.len());
+        let mut bits = vec![0; pieces.div_ceil(8)];
+        if state.quota.is_open() {
+            for piece in state.cache.whole(self.torrent) {
+                bits[piece as usize / 8] |= 0x80 >> (piece % 8);
+            }
+        }
         let Some(link) = torrent.links.get_mut(&self.peer) else {
             return;
         };
-        if theirs.fast() {
+        link.upload.fast = theirs.fast();
+        if bits.iter().any(|&byte| byte != 0) {
+            Message::Bitfield(&bits).encode(&mut link.out);
+        } else if theirs.fast() {
             Message::HaveNone.encode(&mut link.out);
         }
         if theirs.extended() {
@@ -202,10 +212,7 @@ impl Connection {
                 }
                 ready = transport.writable(), if sending => {
                     ready?;
-                    let mut state = shared.state.borrow_mut();
-                    let torrent = state.torrents.get_mut(&self.torrent);
-                    let link = torrent.and_then(|torrent| torrent.links.get_mut(&self.peer));
-                    sending = link.is_some_and(|link| !link.flush());
+                    sending = !shared.state.borrow_mut().give(self.torrent, self.peer);
                 }
                 _ = clock.tick() => {
                     if heard.elapsed() > QUIET {
@@ -404,7 +411,12 @@ impl Connection {
         let mut swarm = torrent.swarm(self.torrent, &mut state.cache, now);
         let liars = match swarm.finish(self.peer, &incoming.block, incoming.ticket.as_ref()) {
             Filled::Stale | Filled::Stored => return,
-            Filled::Verified(_, liars) => liars,
+            Filled::Verified(piece, liars) => {
+                if state.quota.is_open() {
+                    torrent.has(piece);
+                }
+                liars
+            }
             Filled::Corrupt(piece, senders) => {
                 swarm.fill_all();
                 eprintln!(
@@ -437,6 +449,10 @@ impl Connection {
         let Some(torrent) = state.torrents.get_mut(&self.torrent) else {
             return Ok(());
         };
+        let link = torrent.links.get(&self.peer);
+        if link.is_some_and(|link| link.out.len() > MAX_UNSENT) {
+            return Err(invalid("a peer that does not read"));
+        }
         let about_pieces = matches!(
             message,
             Message::Bitfield(_) | Message::HaveAll | Message::HaveNone | Message::Have(_)
@@ -475,13 +491,23 @@ impl Connection {
             Message::Extended { id, payload } => {
                 return self.extended(shared, state, id, payload, now);
             }
-            Message::Request(block) if self.fast => {
-                // Nothing is given yet, so the peer stays choked and is told so.
-                if let Some(link) = torrent.links.get_mut(&self.peer) {
-                    if link.out.len() > MAX_UNSENT {
-                        return Err(invalid("a peer that does not read"));
+            Message::Interested if state.quota.is_open() => {
+                torrent.interested(self.peer);
+                return Ok(());
+            }
+            Message::NotInterested | Message::Request(_) | Message::Cancel(_) => {
+                let info = torrent.info.as_ref();
+                let Some(link) = torrent.links.get_mut(&self.peer) else {
+                    return Ok(());
+                };
+                match (message, info) {
+                    (Message::NotInterested, _) => link.upload.interested = false,
+                    (Message::Cancel(block), _) => link.cancelled(block),
+                    (Message::Request(block), None) => link.refuse(block),
+                    (Message::Request(block), Some(info)) if block.is_in(info) => {
+                        link.asked(block);
                     }
-                    Message::Reject(block).encode(&mut link.out);
+                    _ => return Err(invalid("a request for what is not in the torrent")),
                 }
                 return Ok(());
             }
@@ -528,6 +554,7 @@ impl Connection {
                     peer.limit(limit);
                 }
                 link.metadata = theirs.ut_metadata.unwrap_or(link.metadata);
+                link.upload.donthave = theirs.lt_donthave.unwrap_or(link.upload.donthave);
                 if let Some(size) = theirs.metadata_size
                     && torrent.info.is_none()
                     && link.metadata != 0
@@ -537,9 +564,6 @@ impl Connection {
             }
             UT_METADATA => match MetadataMessage::parse(payload).map_err(invalid)? {
                 MetadataMessage::Request(piece) if link.metadata != 0 => {
-                    if link.out.len() > MAX_UNSENT {
-                        return Err(invalid("a peer that does not read"));
-                    }
                     link.send_metadata(MetadataMessage::Reject(piece));
                 }
                 MetadataMessage::Reject(_) => torrent.metadata.refuse(self.peer, now),

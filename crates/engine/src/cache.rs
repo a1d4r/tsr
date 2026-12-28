@@ -215,6 +215,11 @@ impl Piece {
         !self.open && first.is_some_and(|slot| slot.state == State::Verified)
     }
 
+    /// Whether all of it is here and right.
+    fn is_whole(&self) -> bool {
+        self.missing == 0 && self.is_verified()
+    }
+
     fn free(&mut self, block: usize, pool: &mut Pool) {
         let slot = std::mem::replace(&mut self.blocks[block], EMPTY);
         if slot.place != u32::MAX {
@@ -383,6 +388,8 @@ pub struct Cache {
     last: u64,
     /// What has changed since the last plan was given.
     shift: Shift,
+    /// Pieces that are not whole any more, for whoever told peers of them.
+    pub lost: Vec<(TorrentId, u32)>,
 }
 
 impl Cache {
@@ -398,6 +405,7 @@ impl Cache {
             doubtful: Vec::new(),
             last: 0,
             shift: Shift::default(),
+            lost: Vec::new(),
         }
     }
 
@@ -435,6 +443,7 @@ impl Cache {
         for key in self.keys(torrent) {
             self.evict(key);
         }
+        self.lost.retain(|&(other, _)| other != torrent);
         self.torrents.remove(&torrent);
         self.pool.trim();
     }
@@ -458,6 +467,9 @@ impl Cache {
         let Some(mut piece) = self.pieces.remove(&key) else {
             return;
         };
+        if piece.is_whole() {
+            self.lost.push((key.torrent, key.piece));
+        }
         self.shift.dropped |= piece.open;
         self.reserved -= piece.reserved();
         for block in 0..piece.blocks.len() {
@@ -562,6 +574,29 @@ impl Cache {
                 held: piece.held,
                 done: piece.is_verified(),
             })
+    }
+
+    /// The pieces that peers can be given.
+    pub fn whole(&self, torrent: TorrentId) -> impl Iterator<Item = u32> {
+        self.range(torrent, 0..u32::MAX)
+            .filter(|(_, piece)| piece.is_whole())
+            .map(|(key, _)| key.piece)
+    }
+
+    /// What a peer asks for, if its piece is whole. The block is one of the torrent and not longer
+    /// than ours, but may start anywhere and so lie in two of them.
+    pub fn checked(&self, torrent: TorrentId, block: &Block) -> Option<[&[u8]; 2]> {
+        let piece = block.index;
+        let piece = self.pieces.get(&Key { torrent, piece });
+        let piece = piece.filter(|piece| piece.is_whole())?;
+        let start = (block.begin % BLOCK) as usize;
+        let length = block.length as usize;
+        let mut slots = piece.blocks[(block.begin / BLOCK) as usize..].iter();
+        let first = &self.pool.get(slots.next()?.place)[start..];
+        Some(match length.checked_sub(first.len()) {
+            None | Some(0) => [&first[..length], &[]],
+            Some(rest) => [first, &self.pool.get(slots.next()?.place)[..rest]],
+        })
     }
 
     fn piece_length(&self, torrent: TorrentId) -> u64 {
@@ -931,7 +966,7 @@ impl Cache {
         let Some(piece) = self.pieces.get_mut(&key).filter(|piece| !piece.open) else {
             return;
         };
-        let held = piece.held;
+        let (held, whole) = (piece.held, piece.is_whole());
         for block in 0..piece.blocks.len() {
             let start = span.start + block as u64 * u64::from(BLOCK);
             let covered =
@@ -939,6 +974,9 @@ impl Cache {
             if piece.blocks[block].state != State::Missing && !kept.iter().any(covered) {
                 piece.free(block, &mut self.pool);
             }
+        }
+        if whole && piece.held < held {
+            self.lost.push((key.torrent, key.piece));
         }
         self.reserved -= held - piece.held;
         if piece.held == 0 {
