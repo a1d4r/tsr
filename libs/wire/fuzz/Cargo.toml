@@ -71,6 +71,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tracker"
+path = "fuzz_targets/tracker.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "url"
 path = "fuzz_targets/url.rs"
 test = false
