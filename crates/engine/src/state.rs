@@ -28,6 +28,9 @@ use crate::{Config, InfoHash, announce, peer};
 
 /// Connections to peers for one torrent, those being made included.
 const MAX_PEERS: usize = 50;
+/// With fewer peers than this there may be twice as many connections being made: most addresses are
+/// dead, and a player that has just come waits for the first that is not.
+const FEW: usize = 10;
 /// Addresses remembered for one torrent.
 const MAX_ADDRESSES: usize = 500;
 /// An address that does not answer is left alone for this many seconds, and twice as long after
@@ -435,8 +438,12 @@ impl Shared {
         hurry: bool,
         now: Instant,
     ) {
-        let busy = torrent.busy();
-        if busy >= MAX_PEERS {
+        let limit = match torrent.peers.len() < FEW {
+            true => 2 * MAX_PEERS,
+            false => MAX_PEERS,
+        };
+        let room = limit.saturating_sub(torrent.busy());
+        if room == 0 {
             return;
         }
         let mut idle: Vec<_> = torrent
@@ -445,7 +452,7 @@ impl Shared {
             .filter(|(_, address)| address.is_due(hurry, now))
             .collect();
         idle.sort_by_key(|(_, address)| (address.failures, address.source));
-        for (&peer, address) in idle.into_iter().take(MAX_PEERS - busy) {
+        for (&peer, address) in idle.into_iter().take(room) {
             *attempts += 1;
             address.attempt = *attempts;
             let task = peer::run(Rc::clone(self), id, peer, address.way, *attempts);
@@ -544,7 +551,10 @@ impl State {
         way: Way,
         link: Rc<Transport>,
     ) -> Option<PeerId> {
-        let torrent = self.torrents.get_mut(&id).filter(|torrent| torrent.open)?;
+        let torrent = self.torrents.get_mut(&id)?;
+        if !torrent.open || torrent.peers.len() >= MAX_PEERS {
+            return None;
+        }
         let entry = torrent.addresses.get_mut(&address)?;
         (entry.failures, entry.worked, entry.way) = (0, false, Some(way));
         let peer = entry.id;
