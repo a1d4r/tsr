@@ -37,7 +37,7 @@ const REORDERING: (u64, u64) = (3, 24);
 /// How many packets back an acknowledgment may be late.
 const STALE: usize = 64;
 /// Lone packets wait this long for company before they are acknowledged.
-const ACK_DELAY: Micros = 20_000;
+const ACK_DELAY: Micros = 5_000;
 const EPOCH: Micros = 100_000;
 
 const SYN_TIMEOUTS: u32 = 2;
