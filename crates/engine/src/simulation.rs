@@ -2,7 +2,7 @@
 //! passes as fast as it is computed. Sizes are a sixteenth or less of the real ones, so that
 //! "64" and "16" MiB are 64 and 16 blocks: what matters is how many pieces fit.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::io::IoSlice;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ use tsr_wire::peer::Block;
 use tsr_wire::torrent::{BLOCK, File, Info};
 
 use crate::cache::{Cache, Filled, PeerId, ReaderId, SLICES, Shift, Ticket, TorrentId};
-use crate::schedule::{Order, Peer, Peers, Pieces, Swarm};
+use crate::schedule::{MAX_SPARE, Order, Peer, Peers, Pieces, Swarm};
 
 const B: u64 = BLOCK as u64;
 const MS: Duration = Duration::from_millis(1);
@@ -103,6 +103,10 @@ struct Player {
     reader: ReaderId,
     at: u64,
     got: u64,
+    /// Bytes it wants at once, and then per millisecond. All there is if the rate is zero.
+    buffer: u64,
+    rate: u64,
+    since: Instant,
     /// When it last got something or did not want to.
     fed: Instant,
     paused: bool,
@@ -117,6 +121,7 @@ struct World {
     players: Vec<Player>,
     turn: usize,
     orders: Vec<Order>,
+    spare: u32,
     ticks: u32,
     /// Bytes that peers sent.
     sent: u64,
@@ -141,6 +146,7 @@ impl World {
             players: Vec::new(),
             turn: 0,
             orders: Vec::new(),
+            spare: MAX_SPARE,
             ticks: 0,
             sent: 0,
         };
@@ -162,6 +168,7 @@ impl World {
             cache: &mut self.cache,
             turn: &mut self.turn,
             orders: &mut self.orders,
+            spare: &mut self.spare,
             now: self.now,
         }
     }
@@ -206,6 +213,9 @@ impl World {
             reader,
             at,
             got: 0,
+            buffer: 0,
+            rate: 0,
+            since: self.now,
             fed: self.now,
             paused: false,
         });
@@ -237,6 +247,7 @@ impl World {
                 self.peers.values_mut().for_each(|peer| {
                     peer.measure();
                 });
+                self.cache.measure();
             }
         }
         for at in 0..self.players.len() {
@@ -245,14 +256,10 @@ impl World {
         if !self.ticks.is_multiple_of(7) {
             return;
         }
-        let owed: BTreeSet<_> = self
-            .peers
-            .values()
-            .flat_map(|peer| {
-                peer.owes()
-                    .map(|(piece, life, begin)| (TORRENT, piece, life, begin))
-            })
-            .collect();
+        let mut owed = BTreeMap::new();
+        for (piece, life, begin) in self.peers.values().flat_map(Peer::owes) {
+            *owed.entry((TORRENT, piece, life, begin)).or_insert(0) += 1;
+        }
         self.cache.check(&owed);
     }
 
@@ -272,13 +279,11 @@ impl World {
                         return;
                     };
                     let mut ticket = None;
-                    if let Some(known) = self.peers.get_mut(&peer).filter(|peer| peer.asked(&block))
-                    {
-                        ticket = self.cache.begin(TORRENT, &block, peer);
-                        known.begin(&block, ticket.as_ref().map(Ticket::generation), now);
+                    if self.peers.get(&peer).is_some_and(|peer| peer.asked(&block)) {
+                        ticket = self.swarm().begin(peer, &block);
                     }
-                    let time =
-                        Duration::from_micros(u64::from(block.length) * 1000 / remote.manner.rate);
+                    let rate = self.remotes[id].manner.rate;
+                    let time = Duration::from_micros(u64::from(block.length) * 1000 / rate);
                     self.write(id, &block, ticket.as_ref(), 0..block.length / 2);
                     let remote = &mut self.remotes[id];
                     remote.free = remote.free.max(due) + time + remote.manner.split;
@@ -293,13 +298,7 @@ impl World {
                     self.remotes[id].sending = None;
                     self.remotes[id].sent += 1;
                     self.sent += u64::from(block.length);
-                    let filled = ticket
-                        .as_ref()
-                        .map_or(Filled::Stale, |ticket| self.cache.filled(ticket));
-                    if let Some(peer) = self.peers.get_mut(&peer) {
-                        let generation = ticket.as_ref().map(Ticket::generation);
-                        peer.arrived(&block, generation, now);
-                    }
+                    let filled = self.swarm().finish(peer, &block, ticket.as_ref());
                     if let Filled::Corrupt(_, senders) = filled {
                         assert!(
                             senders
@@ -339,7 +338,12 @@ impl World {
     fn feed(&mut self, at: usize) {
         let honest = !self.remotes.iter().any(|remote| remote.manner.lies);
         let player = &mut self.players[at];
-        if player.paused {
+        let mut wanted = u64::MAX;
+        if player.rate > 0 {
+            let time = (self.now - player.since).as_millis() as u64;
+            wanted = (player.buffer + player.rate * time).saturating_sub(player.got);
+        }
+        if player.paused || wanted == 0 {
             player.fed = self.now;
             self.cache.block_reader(player.reader, self.now);
             return;
@@ -348,6 +352,7 @@ impl World {
         let count = self.cache.ready(player.reader, &mut slices);
         let mut given = 0;
         for slice in &slices[..count] {
+            let slice = &slice[..slice.len().min((wanted - given) as usize)];
             // Every byte would take most of the time of the test: a word at both ends of a slice
             // tells blocks and places apart as well.
             for i in (0..slice.len().min(8)).chain(slice.len().saturating_sub(8)..slice.len()) {
@@ -548,6 +553,41 @@ fn silent_peers_are_worked_around() {
     assert_eq!(world.peers.keys().copied().collect::<Vec<_>>(), [0, 4]);
 }
 
+/// A peer that chokes us and lets us in again all the time, dropping what it was asked for, does
+/// not get the nearest blocks each time.
+#[test]
+fn a_peer_that_flaps_holds_up_nobody() {
+    let far = Manner {
+        rate: 1000,
+        round_trip: 30 * MS,
+        ..FAST
+    };
+    let mute = Manner {
+        dies_after: 0,
+        ..far
+    };
+    for fast in [false, true] {
+        let mut world = World::new(400, 16, 64, &[mute, far, far]);
+        let player = world.play(0);
+        while world.players[player].at < world.info.length {
+            world.step();
+            world.swarm().choke(0, fast);
+            let owed: Vec<_> = world.peers[&0].owes().collect();
+            for (index, _, begin) in owed.into_iter().filter(|_| fast) {
+                let block = Block {
+                    index,
+                    begin,
+                    length: BLOCK,
+                };
+                world.swarm().reject(0, &block);
+            }
+            world.swarm().unchoke(0);
+            let waits = world.now - world.players[player].fed;
+            assert!(waits < 500 * MS, "nothing for {waits:?}, fast {fast}");
+        }
+    }
+}
+
 /// A piece that is wrong is fetched again, and who was given some of it is told.
 #[test]
 fn wrong_pieces_are_fetched_again() {
@@ -575,6 +615,51 @@ fn wrong_pieces_are_fetched_again() {
     world.remotes[0].manner.lies = false;
     let player = world.play(0);
     world.watch(player, 100, PATIENCE);
+}
+
+/// Of 25 peers 5 hang one after another and 5 are ten times slower. A player that has buffered one
+/// second of the film before it starts never waits, and little is sent twice.
+#[test]
+fn bad_peers_do_not_stop_a_player() {
+    let good = Manner {
+        rate: 1000,
+        round_trip: 50 * MS,
+        ..FAST
+    };
+    for (piece, seed) in [(256, 0), (256, 1), (1024, 2), (64, 3)] {
+        println!("pieces of {piece} blocks, seed {seed}");
+        let mut random = Random(seed);
+        let mut manners = [good; 25];
+        for (at, manner) in manners.iter_mut().enumerate() {
+            match at % 5 {
+                0 => manner.dies_after = random.below(200) as u32,
+                1 => manner.rate = good.rate / 10,
+                _ => {}
+            }
+        }
+        let mut world = World::new(6400, piece, 4096, &manners);
+        let player = world.play(0);
+        let (rate, length) = (5000, world.info.length);
+        world.players[player].buffer = rate * 1000;
+        world.players[player].rate = rate;
+        let mut started = None;
+        while world.players[player].got < length {
+            world.step();
+            let got = world.players[player].got;
+            if got >= rate * 1000 {
+                let started = *started.get_or_insert(world.now);
+                let played = rate * (world.now - started).as_millis() as u64;
+                assert!(got >= played.min(length), "the film stops at {got}");
+            }
+        }
+        let start = started.map_or(Duration::MAX, |at| at - world.players[player].since);
+        assert!(start < Duration::from_secs(2), "it starts after {start:?}");
+        assert!(
+            world.sent <= length / 100 * 105,
+            "{} bytes sent",
+            world.sent
+        );
+    }
 }
 
 /// The index at the end of a file stays while the start plays.

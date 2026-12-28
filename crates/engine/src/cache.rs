@@ -33,6 +33,10 @@ const URGENT: u64 = 4 << 20;
 const INDEX: u64 = 4 << 20;
 /// How long a player takes nothing before its connection may be closed for one that waits.
 const IDLE: Duration = Duration::from_secs(1);
+/// Bytes per second a reader is taken to need at least: it is not known what one that waits would.
+const RATE: u64 = 4 << 20;
+/// What a reader comes to within this time is urgent.
+const ZONE: Duration = Duration::from_secs(3);
 /// The most blocks handed to one write.
 pub const SLICES: usize = 64;
 
@@ -60,12 +64,15 @@ struct Slot {
     place: u32,
     sender: PeerId,
     state: State,
+    /// How many peers it is waited for from.
+    copies: u8,
 }
 
 const EMPTY: Slot = Slot {
     place: u32::MAX,
     sender: 0,
     state: State::Missing,
+    copies: 0,
 };
 
 struct Piece {
@@ -146,6 +153,9 @@ struct Reader {
     blocked: Option<Instant>,
     /// Pieces it was given parts of before they were checked, with their generations.
     unchecked: Vec<(u32, u64)>,
+    /// Bytes per second it takes, and where it was when that was last measured.
+    rate: u64,
+    measured: u64,
     waker: Option<Waker>,
     closed: bool,
 }
@@ -154,6 +164,16 @@ impl Reader {
     /// Whether it still wants something.
     fn is_open(&self) -> bool {
         !self.closed && self.pos < self.end
+    }
+
+    /// How soon it comes to a place in the torrent.
+    fn reaches(&self, at: u64) -> Duration {
+        Duration::from_millis(at.saturating_sub(self.pos).saturating_mul(1000) / self.rate)
+    }
+
+    /// How far it comes in a time.
+    fn covers(&self, time: Duration) -> u64 {
+        self.rate.saturating_mul(time.as_millis() as u64) / 1000
     }
 
     fn wake(&mut self) {
@@ -189,6 +209,20 @@ impl Ticket {
 pub struct Want {
     pub block: Block,
     pub generation: u64,
+}
+
+/// A block that a peer may be asked for.
+pub struct Found {
+    key: Key,
+    block: u32,
+    /// How soon a reader comes to it.
+    pub needed_in: Duration,
+}
+
+impl Found {
+    pub fn piece(&self) -> u32 {
+        self.key.piece
+    }
 }
 
 /// What came of a whole block.
@@ -326,6 +360,8 @@ impl Cache {
             waiting: None,
             blocked: None,
             unchecked: Vec::new(),
+            rate: RATE,
+            measured: range.start,
             waker: None,
             closed: false,
         });
@@ -334,6 +370,14 @@ impl Cache {
 
     pub fn close(&mut self, reader: ReaderId) {
         self.readers.retain(|other| other.id != reader);
+    }
+
+    /// Notes how fast the readers go. To be called once in every second.
+    pub fn measure(&mut self) {
+        for reader in &mut self.readers {
+            reader.rate = ((reader.rate + reader.pos - reader.measured) / 2).max(RATE);
+            reader.measured = reader.pos;
+        }
     }
 
     fn reader(&self, id: ReaderId) -> Option<&Reader> {
@@ -745,29 +789,25 @@ impl Cache {
         }
     }
 
-    /// The next block to request from a peer that has the pieces `has` says. Readers take turns
-    /// by `turn`; each wants what is nearest ahead of it.
-    pub fn pick(
-        &mut self,
+    /// The next block to request from a peer that `may` be asked for that piece. Readers take turns
+    /// by `turn`; each wants what is nearest ahead of it, but for what it comes to sooner than
+    /// `after`.
+    pub fn find(
+        &self,
         torrent: TorrentId,
         turn: usize,
-        has: impl Fn(u32) -> bool,
-    ) -> Option<Want> {
+        after: Duration,
+        may: impl Fn(u32) -> bool,
+    ) -> Option<Found> {
         let count = self.of(torrent).count();
-        let mut found = None;
-        for at in 0..count {
-            let reader = self.of(torrent).nth((turn.wrapping_add(at)) % count)?;
-            found = self.next(reader, &has);
-            if found.is_some() {
-                break;
-            }
-        }
-        let (key, block) = found?;
-        self.ask(key, block)
+        (0..count).find_map(|at| {
+            let reader = self.of(torrent).nth(turn.wrapping_add(at) % count)?;
+            self.next(reader, after, &may)
+        })
     }
 
     /// The block needed last, for a peer nothing nearer can be trusted to.
-    pub fn pick_last(&mut self, torrent: TorrentId, has: impl Fn(u32) -> bool) -> Option<Want> {
+    pub fn find_last(&self, torrent: TorrentId, may: impl Fn(u32) -> bool) -> Option<Found> {
         let urgent = |key: Key| {
             let span = self.span(key);
             let near = |reader: &Reader| {
@@ -775,22 +815,72 @@ impl Cache {
             };
             self.of(torrent).any(near)
         };
-        let (key, block) = self
-            .range(torrent, 0..u32::MAX)
+        self.range(torrent, 0..u32::MAX)
             .rev()
             .filter(|&(&key, _)| !urgent(key))
-            .filter(|(key, piece)| piece.open && piece.missing > 0 && has(key.piece))
+            .filter(|(key, piece)| piece.open && piece.missing > 0 && may(key.piece))
             .find_map(|(&key, piece)| {
                 let missing = |slot: &Slot| slot.state == State::Missing;
-                Some((key, piece.blocks.iter().rposition(missing)? as u32))
-            })?;
-        self.ask(key, block)
+                Some(Found {
+                    key,
+                    block: piece.blocks.iter().rposition(missing)? as u32,
+                    needed_in: Duration::MAX,
+                })
+            })
     }
 
-    fn ask(&mut self, key: Key, block: u32) -> Option<Want> {
+    /// The blocks waited for that readers come to within a time, if that is soon, the nearest
+    /// first.
+    pub fn urgent(&self, torrent: TorrentId, within: Duration) -> Vec<(Duration, Want)> {
+        let mut urgent = Vec::new();
+        for reader in self.of(torrent) {
+            let length = self.piece_length(torrent);
+            let end = reader.pos + reader.covers(within.min(ZONE));
+            let end = end.min(reader.window.end).max(reader.pos + 1);
+            let pieces = (reader.pos / length) as u32..end.div_ceil(length) as u32;
+            for (&key, piece) in self.range(torrent, pieces).filter(|(_, piece)| piece.open) {
+                let start = self.span(key).start;
+                for (block, slot) in (0..).zip(&piece.blocks) {
+                    let at = start + u64::from(block * BLOCK);
+                    let near = at < end && reader.pos < at + u64::from(BLOCK);
+                    if near && matches!(slot.state, State::Asked | State::Filling) {
+                        let want = Want {
+                            block: self.block(key, block),
+                            generation: piece.generation,
+                        };
+                        urgent.push((reader.reaches(at), want));
+                    }
+                }
+            }
+        }
+        urgent.sort_by_key(|&(needed_in, _)| needed_in);
+        urgent
+    }
+
+    /// Another peer is asked for a block as well, unless two were already.
+    pub fn repeat(&mut self, torrent: TorrentId, want: &Want) -> bool {
+        let key = Key {
+            torrent,
+            piece: want.block.index,
+        };
+        let piece = self.pieces.get_mut(&key);
+        let slot = piece.map(|piece| &mut piece.blocks[(want.block.begin / BLOCK) as usize]);
+        slot.filter(|slot| slot.copies == 1).is_some_and(|slot| {
+            slot.copies = 2;
+            true
+        })
+    }
+
+    /// A peer is asked for this block.
+    pub fn ask(&mut self, found: &Found) -> Option<Want> {
+        let (key, block) = (found.key, found.block);
         let named = self.block(key, block);
         let piece = self.pieces.get_mut(&key)?;
-        piece.blocks[block as usize].state = State::Asked;
+        piece.blocks[block as usize] = Slot {
+            state: State::Asked,
+            copies: 1,
+            ..EMPTY
+        };
         piece.missing -= 1;
         if piece.first == block {
             piece.first += 1;
@@ -812,32 +902,48 @@ impl Cache {
         }
     }
 
-    fn next(&self, reader: &Reader, has: impl Fn(u32) -> bool) -> Option<(Key, u32)> {
+    fn next(&self, reader: &Reader, after: Duration, may: impl Fn(u32) -> bool) -> Option<Found> {
         let length = self.piece_length(reader.torrent);
-        let current = self.current(reader);
-        let from = (reader.pos % length / u64::from(BLOCK)) as u32;
-        let missing = |key: Key, piece: &Piece, blocks: Range<u32>| {
-            if !piece.open || piece.missing == 0 || !has(key.piece) {
-                return None;
-            }
+        let block_at = |pos: u64| (pos % length / u64::from(BLOCK)) as u32;
+        let missing = |key: Key, blocks: Range<u32>| {
+            let wanted = |piece: &&Piece| piece.open && piece.missing > 0 && may(key.piece);
+            let piece = self.pieces.get(&key).filter(wanted)?;
             let start = blocks.start.max(piece.first).min(blocks.end);
-            piece.blocks[start as usize..blocks.end as usize]
+            let block = piece.blocks[start as usize..blocks.end.min(piece.len()) as usize]
                 .iter()
-                .position(|slot| slot.state == State::Missing)
-                .map(|at| (key, start + at as u32))
+                .position(|slot| slot.state == State::Missing)?;
+            Some((key, start + block as u32))
         };
         let ahead = |from: u64, to: u64| {
-            let pieces = from as u32..to.div_ceil(length) as u32;
-            self.range(reader.torrent, pieces.start..pieces.end.max(pieces.start))
-                .find_map(|(&key, piece)| missing(key, piece, 0..piece.len()))
+            let pieces = from as u32..(to.div_ceil(length) as u32).max(from as u32);
+            self.range(reader.torrent, pieces)
+                .find_map(|(&key, piece)| missing(key, 0..piece.len()))
         };
-        let after = u64::from(current.piece) + 1;
+        let from = reader.pos + reader.covers(after);
+        let near = Key {
+            torrent: reader.torrent,
+            piece: (from / length) as u32,
+        };
+        let found = |(key, block): (Key, u32)| Found {
+            key,
+            block,
+            needed_in: reader.reaches(self.span(key).start + u64::from(block * BLOCK)),
+        };
+        let here = (after.is_zero() || from < reader.window.end)
+            .then(|| missing(near, block_at(from)..u32::MAX))
+            .flatten();
+        let next = from / length + 1;
         let urgent = (reader.pos + URGENT).min(reader.window.end);
-        let here = self.pieces.get(&current);
-        here.and_then(|piece| missing(current, piece, from..piece.len()))
-            .or_else(|| ahead(after, urgent))
-            .or_else(|| here.and_then(|piece| missing(current, piece, 0..from)))
-            .or_else(|| ahead(after, reader.window.end))
+        let first = here.or_else(|| ahead(next, urgent)).map(found);
+        first
+            .or_else(|| {
+                let start = missing(self.current(reader), 0..block_at(reader.pos))?;
+                Some(Found {
+                    needed_in: Duration::MAX,
+                    ..found(start)
+                })
+            })
+            .or_else(|| ahead(next, reader.window.end).map(found))
     }
 
     /// Whether a requested block is still wanted.
@@ -862,43 +968,67 @@ impl Cache {
         let Some(piece) = piece.filter(|piece| piece.generation == want.generation) else {
             return;
         };
-        let slot = piece.blocks[block];
-        if slot.state == State::Asked || slot.state == State::Filling && slot.sender == peer {
+        let slot = &mut piece.blocks[block];
+        if !matches!(slot.state, State::Asked | State::Filling) {
+            return;
+        }
+        slot.copies = slot.copies.saturating_sub(1);
+        if slot.copies == 0 {
             piece.free(block, &mut self.pool);
+        } else if slot.state == State::Filling && slot.sender == peer {
+            slot.state = State::Asked;
+            self.pool.give(std::mem::replace(&mut slot.place, u32::MAX));
+            piece.held -= 1;
         }
     }
 
-    /// `peer` starts to send this block. `None` if it has no use, or another peer is sending it.
-    pub fn begin(&mut self, torrent: TorrentId, block: &Block, peer: PeerId) -> Option<Ticket> {
+    /// `peer` starts to send this block; `live` is the generation it was asked for and whether as
+    /// the second, if it is still waited for. `None` if the block has no use, or another peer is
+    /// sending it that was not found to be late.
+    pub fn begin(
+        &mut self,
+        torrent: TorrentId,
+        block: &Block,
+        peer: PeerId,
+        live: Option<(u64, bool)>,
+    ) -> Option<Ticket> {
         let key = Key {
             torrent,
             piece: block.index,
         };
         let at = block.begin / BLOCK;
-        let generation = {
-            let piece = self.pieces.get(&key).filter(|piece| piece.open)?;
-            let state = piece.blocks.get(at as usize)?.state;
-            if self.block(key, at) != *block || !matches!(state, State::Missing | State::Asked) {
-                return None;
-            }
-            piece.generation
-        };
-        let piece = self.pieces.get_mut(&key)?;
-        let slot = &mut piece.blocks[at as usize];
-        if slot.state == State::Missing {
-            piece.missing -= 1;
+        let piece = self.pieces.get(&key).filter(|piece| piece.open)?;
+        if (at as usize) >= piece.blocks.len() || self.block(key, at) != *block {
+            return None;
         }
-        *slot = Slot {
-            place: self.pool.take(),
-            sender: peer,
-            state: State::Filling,
-        };
-        piece.held += 1;
+        let piece = self.pieces.get_mut(&key)?;
+        let live = live.filter(|&(generation, _)| generation == piece.generation);
+        let slot = &mut piece.blocks[at as usize];
+        match slot.state {
+            State::Missing => piece.missing -= 1,
+            State::Asked => {}
+            State::Filling if live.is_some_and(|(_, second)| second) => {}
+            _ => return None,
+        }
+        if slot.place == u32::MAX {
+            slot.place = self.pool.take();
+            piece.held += 1;
+        }
+        slot.copies += u8::from(live.is_none());
+        slot.sender = peer;
+        slot.state = State::Filling;
         Some(Ticket {
             key,
-            generation,
+            generation: piece.generation,
             block: at,
             peer,
+        })
+    }
+
+    /// Whether another peer was asked for this block too.
+    pub fn repeated(&self, ticket: &Ticket) -> bool {
+        self.pieces.get(&ticket.key).is_some_and(|piece| {
+            piece.generation == ticket.generation && piece.blocks[ticket.block as usize].copies > 1
         })
     }
 
@@ -922,7 +1052,8 @@ impl Cache {
         let Some(entry) = self.pieces.get_mut(&ticket.key) else {
             return Filled::Stale;
         };
-        entry.blocks[ticket.block as usize].state = State::Here;
+        let slot = &mut entry.blocks[ticket.block as usize];
+        (slot.state, slot.copies) = (State::Here, 0);
         // Hashed as it comes, while the data is still in the caches of the CPU.
         while let Some(slot) = entry.blocks.get(entry.hashed as usize) {
             if !matches!(slot.state, State::Here | State::Verified) {
@@ -1116,9 +1247,9 @@ impl Cache {
 
 #[cfg(test)]
 impl Cache {
-    /// Checks the books: the memory taken, and that every block waited for is one that a peer in
-    /// `requests` still owes, by its torrent, piece, generation and offset.
-    pub fn check(&self, requests: &std::collections::BTreeSet<(TorrentId, u32, u64, u32)>) {
+    /// Checks the books: the memory taken, and that every block waited for is one that as many
+    /// peers owe by `requests`: how many do, by its torrent, piece, generation and offset.
+    pub fn check(&self, requests: &BTreeMap<(TorrentId, u32, u64, u32), u8>) {
         let mut reserved = 0;
         for (key, piece) in &self.pieces {
             let count = |wanted: fn(&Slot) -> bool| {
@@ -1134,7 +1265,7 @@ impl Cache {
             for (slot, at) in piece.blocks.iter().zip(0..) {
                 if matches!(slot.state, State::Asked | State::Filling) {
                     let owed = (key.torrent, key.piece, piece.generation, at * BLOCK);
-                    assert!(requests.contains(&owed), "nobody owes {owed:?}");
+                    assert_eq!(requests.get(&owed), Some(&slot.copies), "{owed:?}");
                 }
             }
         }
@@ -1178,12 +1309,16 @@ mod tests {
     }
 
     fn begin(cache: &mut Cache, index: u32, block: u32) -> Option<Ticket> {
+        begin_from(cache, index, block, PEER)
+    }
+
+    fn begin_from(cache: &mut Cache, index: u32, block: u32, peer: PeerId) -> Option<Ticket> {
         let block = Block {
             index,
             begin: block * BLOCK,
             length: BLOCK,
         };
-        cache.begin(TORRENT, &block, PEER)
+        cache.begin(TORRENT, &block, peer, None)
     }
 
     fn fill(cache: &mut Cache, index: u32, block: u32) -> Filled {

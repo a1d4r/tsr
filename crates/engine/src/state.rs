@@ -15,7 +15,7 @@ use tsr_wire::torrent::Info;
 
 use crate::address::Rules;
 use crate::cache::{Cache, PeerId, Shift, TorrentId};
-use crate::schedule::{Order, Peers, Swarm};
+use crate::schedule::{MAX_SPARE, Order, Peers, Swarm};
 use crate::transport::Transport;
 use crate::{InfoHash, announce, peer};
 
@@ -68,6 +68,7 @@ pub struct Torrent {
     used: Instant,
     turn: usize,
     orders: Vec<Order>,
+    spare: u32,
 }
 
 pub struct Link {
@@ -161,6 +162,9 @@ impl Shared {
             }
             torrent.send();
             self.connect(torrent, id, &mut state.last_attempt, now);
+        }
+        if state.ticks.is_multiple_of(SECOND) {
+            state.cache.measure();
         }
         for id in unused {
             self.close(state, id);
@@ -292,6 +296,7 @@ impl State {
             used: Instant::now(),
             turn: 0,
             orders: Vec::new(),
+            spare: MAX_SPARE,
         };
         self.torrents.insert(self.last_torrent, torrent);
         self.last_torrent
@@ -384,6 +389,7 @@ impl Torrent {
             cache,
             turn: &mut self.turn,
             orders: &mut self.orders,
+            spare: &mut self.spare,
             now,
         }
     }

@@ -71,6 +71,18 @@ struct Manner {
     hangs_up_at: usize,
     /// It changes a byte in every block.
     lies: bool,
+    /// Bytes per second it sends, without limit if none.
+    slow: usize,
+    /// The time before it answers a request.
+    far: Duration,
+    /// It says over and over that it does not choke, and sends nothing.
+    repeats_unchoke: bool,
+    /// Before that it chokes every time.
+    flaps: bool,
+    /// The only piece it has not.
+    lacks: Option<u32>,
+    /// It sends nothing for this long after so many blocks, once.
+    hiccup: Option<(usize, Duration)>,
 }
 
 /// Starts a peer that has all of the film. It counts its connections.
@@ -105,9 +117,31 @@ async fn serve(mut stream: TcpStream, film: &[u8], manner: Manner) -> io::Result
     stream.set_nodelay(true)?;
     greet(&mut stream).await?;
     let mut out = Vec::new();
-    Message::HaveAll.encode(&mut out);
+    match manner.lacks {
+        None => Message::HaveAll.encode(&mut out),
+        Some(lacking) => {
+            let pieces = (film.len().div_ceil(PIECE) as u32).next_multiple_of(8);
+            let has = |piece| piece != lacking && (piece as usize) < film.len().div_ceil(PIECE);
+            let bits: Vec<u8> = (0..pieces / 8)
+                .map(|at| (0..8).fold(0, |byte, bit| byte << 1 | u8::from(has(at * 8 + bit))))
+                .collect();
+            Message::Bitfield(&bits).encode(&mut out);
+        }
+    }
     Message::Unchoke.encode(&mut out);
     stream.write_all(&out).await?;
+    if manner.repeats_unchoke {
+        out.clear();
+        if manner.flaps {
+            Message::Choke.encode(&mut out);
+        }
+        Message::Unchoke.encode(&mut out);
+        loop {
+            sleep(Duration::from_millis(20)).await;
+            stream.write_all(&out).await?;
+            let _ = stream.try_read(&mut [0; 4096]);
+        }
+    }
     let (mut input, mut queue) = (Vec::new(), VecDeque::<Block>::new());
     let mut sent = 0;
     loop {
@@ -140,7 +174,15 @@ async fn serve(mut stream: TcpStream, film: &[u8], manner: Manner) -> io::Result
         let Some(block) = queue.pop_front() else {
             continue;
         };
+        sleep(manner.far).await;
         sent += 1;
+        if let Some((_, pause)) = manner.hiccup.filter(|&(at, _)| at == sent) {
+            sleep(pause).await;
+            queue.push_front(block);
+            // What was cancelled meanwhile is read before anything is sent.
+            input.reserve(1 << 16);
+            continue;
+        }
         let nth = |every: usize| every > 0 && sent % every == 0;
         out.clear();
         if nth(manner.rejects_every) {
@@ -170,6 +212,13 @@ async fn serve(mut stream: TcpStream, film: &[u8], manner: Manner) -> io::Result
             stream.write_all(&out[..half]).await?;
             sleep(pause).await;
             out.drain(..half);
+        }
+        if manner.slow > 0 {
+            for part in out.chunks(manner.slow.div_ceil(20)) {
+                stream.write_all(part).await?;
+                sleep(Duration::from_millis(50)).await;
+            }
+            continue;
         }
         stream.write_all(&out).await?;
     }
@@ -442,5 +491,139 @@ fn what_cannot_be_read_is_refused() {
         assert!(first.ready().await.is_err());
         assert!(engine.remove(&hash) && !engine.remove(&hash));
         assert!(engine.list().is_empty());
+    });
+}
+
+async fn swarm(film: &Rc<[u8]>, engine: &Engine, hash: &InfoHash, peers: &[Manner]) {
+    for &manner in peers {
+        engine.add_peers(hash, [seed(film, manner).await.0]);
+    }
+    sleep(Duration::from_millis(300)).await;
+}
+
+#[test]
+fn many_slow_peers_are_worth_something() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(&torrent(&film, "")).unwrap();
+        let slow = Manner {
+            slow: 6000,
+            ..Manner::default()
+        };
+        swarm(&film, &engine, &hash, &[slow; 30]).await;
+        // Together they give 180 KB/s: this is two seconds of it.
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        read(&mut reader, &film, 0, 5 * PIECE).await.unwrap();
+    });
+}
+
+#[test]
+fn a_peer_that_repeats_unchoke_does_not_get_every_request() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(&torrent(&film, "")).unwrap();
+        let far = Duration::from_millis(10);
+        let good = Manner {
+            far,
+            ..Manner::default()
+        };
+        let idle = Manner {
+            repeats_unchoke: true,
+            ..Manner::default()
+        };
+        let flaps = Manner {
+            flaps: true,
+            ..idle
+        };
+        swarm(&film, &engine, &hash, &[good, good, good, idle, flaps]).await;
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        let all = read(&mut reader, &film, 0, LENGTH);
+        timeout(Duration::from_secs(8), all).await.unwrap().unwrap();
+    });
+}
+
+#[test]
+fn a_near_peer_that_refuses_does_not_keep_others_from_the_last_blocks() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(&torrent(&film, "")).unwrap();
+        let good = Manner {
+            far: Duration::from_millis(120),
+            ..Manner::default()
+        };
+        let refuses = Manner {
+            rejects_every: 1,
+            far: Duration::from_millis(30),
+            ..Manner::default()
+        };
+        swarm(&film, &engine, &hash, &[refuses, good, good]).await;
+        let start = 40 * PIECE;
+        let mut reader = open(&engine, &hash, start..LENGTH).await;
+        let end = read(&mut reader, &film, start, LENGTH - start);
+        timeout(Duration::from_secs(5), end).await.unwrap().unwrap();
+    });
+}
+
+#[test]
+fn a_peer_that_paused_is_asked_again_for_what_only_it_has() {
+    run(async {
+        let film = film();
+        let engine = engine(64 * PIECE);
+        let hash = engine.add(&torrent(&film, "")).unwrap();
+        let without = Manner {
+            lacks: Some(20),
+            ..Manner::default()
+        };
+        let pauses = Manner {
+            hiccup: Some((2, Duration::from_secs(3))),
+            ..Manner::default()
+        };
+        swarm(&film, &engine, &hash, &[without, pauses]).await;
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        let all = read(&mut reader, &film, 0, LENGTH);
+        timeout(Duration::from_secs(8), all).await.unwrap().unwrap();
+    });
+}
+
+#[test]
+fn a_torrent_is_removed_while_it_is_read() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let (peer, _) = seed(&film, Manner::default()).await;
+        for round in 0..40 {
+            let hash = engine.add(&torrent(&film, "")).unwrap();
+            engine.add_peers(&hash, [peer]);
+            let readers: Vec<_> = (0..4)
+                .map(|at| {
+                    let (film, engine) = (Rc::clone(&film), engine.clone());
+                    spawn_local(async move {
+                        let start = at * 9 * PIECE + round;
+                        let range = start as u64..LENGTH as u64;
+                        match engine.open(&hash, 0, range).await {
+                            Ok(mut reader) => {
+                                while reader.left() > 0 {
+                                    let at = LENGTH - reader.left() as usize;
+                                    if read(&mut reader, &film, at, 70_000).await.is_err() {
+                                        break;
+                                    }
+                                    tokio::task::yield_now().await;
+                                }
+                            }
+                            Err(error) => assert_eq!(error, OpenError::NotFound),
+                        }
+                    })
+                })
+                .collect();
+            sleep(Duration::from_millis(round as u64 / 2)).await;
+            assert!(engine.remove(&hash));
+            for reader in readers {
+                reader.await.unwrap();
+            }
+            assert!(engine.status(&hash).is_none());
+        }
     });
 }

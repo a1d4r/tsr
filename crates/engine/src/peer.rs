@@ -273,6 +273,11 @@ impl Connection {
             let missing = incoming.block.length as usize - incoming.got;
             if count < missing {
                 incoming.got += count;
+                let torrent = state.torrents.get_mut(&self.torrent);
+                let peer = torrent.and_then(|torrent| torrent.peers.get_mut(&self.peer));
+                if let Some(peer) = peer.filter(|_| incoming.ticket.is_some()) {
+                    peer.heard(now);
+                }
                 return Ok(true);
             }
             input = &scratch[SLOT..][..count - missing];
@@ -338,12 +343,12 @@ impl Connection {
             return Err(invalid("a block that is not in the torrent"));
         }
         let mut ticket = None;
-        match torrent.peers.get_mut(&self.peer) {
-            Some(peer) if peer.asked(&block) => {
-                ticket = state.cache.begin(self.torrent, &block, self.peer);
-                peer.begin(&block, ticket.as_ref().map(Ticket::generation), now);
-            }
-            _ => self.unasked += 1,
+        let peer = torrent.peers.get(&self.peer);
+        if peer.is_some_and(|peer| peer.asked(&block)) {
+            let mut swarm = torrent.swarm(self.torrent, &mut state.cache, now);
+            ticket = swarm.begin(self.peer, &block);
+        } else {
+            self.unasked += 1;
         }
         if self.unasked > MAX_UNASKED {
             return Err(invalid("blocks nobody asked for"));
@@ -367,20 +372,14 @@ impl Connection {
         let Some(incoming) = self.block.take() else {
             return;
         };
-        let filled = match &incoming.ticket {
-            Some(ticket) => state.cache.filled(ticket),
-            None => Filled::Stale,
-        };
         let Some(torrent) = state.torrents.get_mut(&self.torrent) else {
             return;
         };
         torrent.downloaded += u64::from(incoming.block.length);
         torrent.worked(self.peer);
         self.fed = true;
-        if let Some(peer) = torrent.peers.get_mut(&self.peer) {
-            let generation = incoming.ticket.as_ref().map(Ticket::generation);
-            peer.arrived(&incoming.block, generation, now);
-        }
+        let mut swarm = torrent.swarm(self.torrent, &mut state.cache, now);
+        let filled = swarm.finish(self.peer, &incoming.block, incoming.ticket.as_ref());
         if let Filled::Corrupt(piece, senders) = filled {
             eprintln!(
                 "piece {piece} of {:?} is wrong, sent by {} peers",

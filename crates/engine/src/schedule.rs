@@ -2,12 +2,12 @@
 //! I/O: what they decide comes out as [`Order`]s.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::time::{Duration, Instant};
 
 use tsr_wire::peer::Block;
 
-use crate::cache::{Cache, PeerId, TorrentId, Want};
+use crate::cache::{Cache, Filled, PeerId, Ticket, TorrentId, Want};
 
 /// The fewest and the most blocks asked of a peer at a time.
 const DEPTH: (u32, u32) = (2, 128);
@@ -16,13 +16,21 @@ const FIRST_DEPTH: u32 = 8;
 const UNKNOWN: (Duration, Duration) = (Duration::from_millis(50), Duration::from_millis(20));
 /// A block should wait about this long in the queue of a peer: longer, and an urgent one asked of
 /// it comes late; shorter, and the peer runs dry.
-const QUEUE: Duration = Duration::from_millis(500);
+const QUEUE: Duration = Duration::from_millis(250);
 /// A peer that sends nothing for this long, or four round trips, loses what it was asked for.
 const SILENCE: Duration = Duration::from_secs(2);
 /// After this long its place goes to another peer.
 const GONE: Duration = Duration::from_secs(30);
-/// A request this old was lost, whatever else the peer sends.
+/// A request this old was lost, whatever else the peer sends. Once its block has begun to come it
+/// is given until [`GONE`].
 const LOST: Duration = Duration::from_secs(10);
+/// A block that comes sooner than this is not asked of another peer too: about the time between
+/// two ticks.
+const SOON: Duration = Duration::from_millis(100);
+/// One block may be repeated for so many received.
+const REPEAT: u32 = 20;
+/// The repeats put by at most: enough for the queues of a few peers that hang at once.
+pub const MAX_SPARE: u32 = 64 * REPEAT;
 /// How many cancelled requests are remembered, as their blocks may still come.
 const REMEMBERED: usize = 256;
 
@@ -76,6 +84,10 @@ struct Request {
     at: Instant,
     /// Not waited for any more, though the block may still come.
     cancelled: bool,
+    /// When the block began to come.
+    begun: Option<Instant>,
+    /// Another peer was asked for it first and is late.
+    repeat: bool,
 }
 
 /// What the scheduler knows of a connected peer.
@@ -91,8 +103,11 @@ pub struct Peer {
     limit: u32,
     /// There was nothing to ask it for.
     starved: bool,
-    /// It went silent and is given only what is needed last, unless all others did too.
+    /// It went silent or dropped requests, and until it sends a block is given only what no other
+    /// has or what is needed last.
     snubbed: bool,
+    /// Pieces it says it has and does not give.
+    refused: BTreeSet<u32>,
     /// The shortest wait for a block.
     round_trip: Option<Duration>,
     /// The time between two blocks while it had more to send, and when the last one came.
@@ -116,6 +131,7 @@ impl Default for Peer {
             limit: DEPTH.1,
             starved: false,
             snubbed: false,
+            refused: BTreeSet::new(),
             round_trip: None,
             pace: None,
             last: None,
@@ -142,6 +158,9 @@ pub struct Swarm<'a> {
     pub cache: &'a mut Cache,
     pub turn: &'a mut usize,
     pub orders: &'a mut Vec<Order>,
+    /// What may still be spent on repeats: a block received adds 1 to it, a repeat takes
+    /// [`REPEAT`].
+    pub spare: &'a mut u32,
     pub now: Instant,
 }
 
@@ -171,9 +190,46 @@ impl Peer {
         (!self.choked && self.waiting <= depth / 2).then_some(depth)
     }
 
-    /// How long one more block would take to come.
-    fn due(&self) -> Duration {
-        self.round_trip.unwrap_or(UNKNOWN.0) + self.pace.unwrap_or(UNKNOWN.1) * self.waiting
+    /// How long one more block would take to come. A peer behind its own pace is expected to
+    /// lose as much time again: it may have stopped.
+    fn due(&self, now: Instant) -> Duration {
+        let first = self.requests.iter().find(|request| !request.cancelled);
+        let taken = first.map_or(Duration::ZERO, |first| self.taken(first.at, now));
+        let late = if taken > self.after(1) {
+            taken
+        } else {
+            Duration::ZERO
+        };
+        self.after(self.waiting) + late
+    }
+
+    /// How long the peer has had for the next block, one asked for `at` this time.
+    fn taken(&self, at: Instant, now: Instant) -> Duration {
+        let start = self.last.map_or(at, |last| last.max(at));
+        now.saturating_duration_since(start)
+    }
+
+    fn after(&self, blocks: u32) -> Duration {
+        self.round_trip.unwrap_or(UNKNOWN.0) + self.pace.unwrap_or(UNKNOWN.1) * blocks
+    }
+
+    /// How long a block it was asked for may still take. One that is late is expected to take as
+    /// long again, and one that is very late not to come.
+    fn left(&self, want: &Want, now: Instant) -> Option<Duration> {
+        let mut live = self.requests.iter().filter(|request| !request.cancelled);
+        let ahead = live.clone().position(|request| request.want == *want)?;
+        let taken = self.taken(live.nth(ahead)?.at, now);
+        let whole = self.after(ahead as u32 + 1);
+        Some(match taken {
+            _ if taken < whole => whole - taken,
+            _ if taken < whole * 2 => taken,
+            _ => Duration::MAX,
+        })
+    }
+
+    /// Whether a block asked of this peer may be counted on.
+    fn sends(&self) -> bool {
+        !self.choked && !self.snubbed
     }
 
     /// Whether the peer was asked for this block, cancelled since or not.
@@ -181,17 +237,16 @@ impl Peer {
         self.requests.iter().any(|r| r.want.block == *block)
     }
 
-    /// The peer starts to send a block it was asked for. If it is of use, it goes into a piece of
-    /// this generation, and from here on it is waited for even if it was cancelled: no other peer
-    /// can send it now.
-    pub fn begin(&mut self, block: &Block, generation: Option<u64>, now: Instant) {
-        let Some(generation) = generation else {
-            // Rather the answer to a request cancelled than to one made since.
-            if self.take(block, |request| request.cancelled).is_none() {
-                self.take(block, |_| true);
-            }
-            return;
-        };
+    /// Some of a block it was asked for has come.
+    pub fn heard(&mut self, now: Instant) {
+        if self.silent.is_some() {
+            self.silent = Some(now);
+        }
+    }
+
+    /// The peer starts to send a block it was asked for, into a piece of this generation. From
+    /// here on it is waited for even if it was cancelled: no other peer is likely to be sooner.
+    fn begin(&mut self, block: &Block, generation: u64, now: Instant) {
         let Some(mut request) = self.take(block, |_| true) else {
             return;
         };
@@ -199,14 +254,16 @@ impl Peer {
         while self.take(block, |_| true).is_some() {}
         request.want.generation = generation;
         request.cancelled = false;
+        request.begun = Some(now);
         self.requests.push_front(request);
         self.waiting += 1;
         self.silent.get_or_insert(now);
     }
 
-    /// All of a block has come; `generation` is what it was begun with, if it was of use. The
-    /// queue grows while blocks come soon after they are asked for.
-    pub fn arrived(&mut self, block: &Block, generation: Option<u64>, now: Instant) {
+    /// All of a block has come; `generation` is what it was begun with, if it was of use. Returns
+    /// the request, if it was still waited for. The queue grows while blocks come soon after they
+    /// are asked for.
+    fn arrived(&mut self, block: &Block, generation: Option<u64>, now: Instant) -> Option<Request> {
         self.received = self.received.saturating_add(block.length);
         self.snubbed = false;
         let last = self.last.replace(now);
@@ -214,14 +271,17 @@ impl Peer {
             self.take(block, |request| request.want.generation == generation)
         });
         self.silent = (self.waiting > 0).then_some(now);
-        let Some(request) = request.filter(|request| !request.cancelled) else {
-            return;
-        };
+        let request = request.filter(|request| !request.cancelled)?;
         let wait = now.saturating_duration_since(request.at);
         let round_trip = self.round_trip.map_or(wait, |known| known.min(wait));
         self.round_trip = Some(round_trip);
-        if let Some(last) = last.filter(|&last| last > request.at) {
-            let step = now.saturating_duration_since(last);
+        // The first block tells the pace by how long it was on its way.
+        let since = match last.filter(|&last| last > request.at) {
+            None if self.pace.is_none() => request.begun,
+            last => last,
+        };
+        if let Some(since) = since {
+            let step = now.saturating_duration_since(since);
             self.pace = Some(self.pace.map_or(step, |pace| (pace * 3 + step) / 4));
         }
         let queued = wait - round_trip;
@@ -231,6 +291,14 @@ impl Peer {
             self.depth += 1;
         }
         self.depth = self.depth.clamp(DEPTH.0, DEPTH.1);
+        Some(request)
+    }
+
+    /// One that owes nothing is not silent, unless that is because all was taken from it.
+    fn settle(&mut self) {
+        if self.waiting == 0 && (self.choked || !self.snubbed) {
+            self.silent = None;
+        }
     }
 
     /// Gives what this peer was asked for to the others, as far as `which` holds.
@@ -267,13 +335,13 @@ impl Swarm<'_> {
     pub fn fill_all(&mut self) {
         let lacking = |(&id, peer): (&PeerId, &Peer)| {
             let depth = peer.lacks()?;
-            Some((peer.snubbed, peer.due(), id, depth))
+            Some((peer.snubbed, peer.due(self.now), id, depth))
         };
         let lacking = self.peers.iter().filter_map(lacking).map(Reverse);
         let mut order: BinaryHeap<_> = lacking.collect();
         while let Some(Reverse((snubbed, _, id, depth))) = order.pop() {
             if self.ask(id) && self.peers[&id].waiting < depth {
-                let due = self.peers[&id].due();
+                let due = self.peers[&id].due(self.now);
                 order.push(Reverse((snubbed, due, id, depth)));
             }
         }
@@ -281,30 +349,168 @@ impl Swarm<'_> {
 
     /// Asks a peer for one more block. Says whether there was one for it.
     fn ask(&mut self, id: PeerId) -> bool {
-        let snubbed = |peer: &Peer| peer.choked || peer.snubbed;
-        let alone = self.peers.values().all(snubbed);
-        let Some(peer) = self.peers.get_mut(&id) else {
+        let Some(peer) = self.peers.get(&id) else {
             return false;
         };
-        let has = |piece| peer.pieces.has(piece);
-        let want = match peer.snubbed && !alone {
-            true => self.cache.pick_last(self.torrent, has),
-            false => self.cache.pick(self.torrent, *self.turn, has),
+        let (torrent, cache, due) = (self.torrent, &*self.cache, peer.due(self.now));
+        // Whether another peer will do, one that is `faster` or any.
+        let elsewhere = |piece, faster: bool| {
+            self.peers.iter().any(|(&other, peer)| {
+                other != id
+                    && peer.sends()
+                    && (!faster || peer.due(self.now) * 2 < due)
+                    && peer.pieces.has(piece)
+                    && !peer.refused.contains(&piece)
+            })
         };
-        peer.starved = want.is_none();
+        let may = |piece| {
+            let refused = peer.refused.contains(&piece);
+            peer.pieces.has(piece) && !(refused && elsewhere(piece, false))
+        };
+        let mut found = cache.find(torrent, *self.turn, Duration::ZERO, may);
+        if let Some(near) = &found {
+            let piece = near.piece();
+            if peer.snubbed && elsewhere(piece, false) {
+                found = cache.find_last(torrent, may);
+            } else if near.needed_in < due && elsewhere(piece, true) {
+                found = cache.find(torrent, *self.turn, due, may);
+            }
+        }
+        let want = found.and_then(|found| self.cache.ask(&found));
+        if let Some(peer) = self.peers.get_mut(&id) {
+            peer.starved = want.is_none();
+        }
         let Some(want) = want else {
             return false;
         };
         *self.turn = self.turn.wrapping_add(1);
-        peer.requests.push_back(Request {
-            want,
-            at: self.now,
-            cancelled: false,
-        });
-        peer.waiting += 1;
-        peer.silent.get_or_insert(self.now);
-        self.orders.push(Order::Request(id, want.block));
+        self.request(id, want, false);
         true
+    }
+
+    fn request(&mut self, id: PeerId, want: Want, repeat: bool) {
+        if let Some(peer) = self.peers.get_mut(&id) {
+            peer.requests.push_back(Request {
+                want,
+                at: self.now,
+                cancelled: false,
+                begun: None,
+                repeat,
+            });
+            peer.waiting += 1;
+            peer.silent.get_or_insert(self.now);
+            self.orders.push(Order::Request(id, want.block));
+        }
+    }
+
+    /// Asks a second peer for what a reader needs before the first is likely to have sent it, if
+    /// the second would take less than half the time. Not before that is needed: the first may
+    /// still send it.
+    fn repeat(&mut self) {
+        let now = self.now;
+        let quick = |(&id, peer): (&PeerId, &Peer)| {
+            let known = peer.sends() && peer.round_trip.is_some();
+            known.then(|| (peer.due(now), id))
+        };
+        let Some((quickest, _)) = self.peers.iter().filter_map(quick).min() else {
+            return;
+        };
+        for (needed_in, want) in self.cache.urgent(self.torrent, quickest * 2 + SOON) {
+            let left = |(&id, peer): (&PeerId, &Peer)| Some((peer.left(&want, self.now)?, id));
+            let owners: Vec<_> = self.peers.iter().filter_map(left).collect();
+            let Some(&(left, owner)) = owners.iter().min() else {
+                continue;
+            };
+            // Two are enough, unless neither is likely to send it.
+            let enough = owners.len() > 1 && left < Duration::MAX;
+            if enough || left <= needed_in.max(SOON) {
+                continue;
+            }
+            let piece = want.block.index;
+            let best = self
+                .peers
+                .iter()
+                .filter(|(_, peer)| {
+                    peer.waiting < peer.limit
+                        && peer.pieces.has(piece)
+                        && !peer.refused.contains(&piece)
+                        && !peer.asked(&want.block)
+                })
+                .filter_map(quick)
+                .min();
+            let Some((_, id)) =
+                best.filter(|&(due, _)| due * 2 < left && needed_in <= due * 2 + SOON)
+            else {
+                continue;
+            };
+            if *self.spare < REPEAT {
+                return;
+            }
+            *self.spare -= REPEAT;
+            if owners.len() > 1
+                && let Some(peer) = self.peers.get_mut(&owner)
+            {
+                peer.release(owner, self.torrent, self.cache, |request| {
+                    request.want == want
+                });
+                self.orders.push(Order::Cancel(owner, want.block));
+            }
+            if self.cache.repeat(self.torrent, &want) {
+                self.request(id, want, true);
+            }
+        }
+    }
+
+    /// A peer starts to send a block it was asked for. Says where it goes, if it is of use.
+    pub fn begin(&mut self, id: PeerId, block: &Block) -> Option<Ticket> {
+        let peer = self.peers.get_mut(&id)?;
+        let live = |request: &&Request| !request.cancelled && request.want.block == *block;
+        let live = peer.requests.iter().find(live);
+        let live = live.map(|request| (request.want.generation, request.repeat));
+        let ticket = self.cache.begin(self.torrent, block, id, live);
+        if let Some(ticket) = &ticket {
+            peer.begin(block, ticket.generation(), self.now);
+        } else if peer.take(block, |request| request.cancelled).is_none()
+            // Rather the answer to a request cancelled than to one made since.
+            && let Some(request) = peer.take(block, |_| true)
+        {
+            self.cache.release(self.torrent, &request.want, id);
+        }
+        ticket
+    }
+
+    /// All of a block has come, begun with this ticket.
+    pub fn finish(&mut self, id: PeerId, block: &Block, ticket: Option<&Ticket>) -> Filled {
+        let repeated = ticket.is_some_and(|ticket| self.cache.repeated(ticket));
+        let filled = ticket.map_or(Filled::Stale, |ticket| self.cache.filled(ticket));
+        let generation = ticket.map(Ticket::generation);
+        let peer = self.peers.get_mut(&id);
+        let request = peer.and_then(|peer| peer.arrived(block, generation, self.now));
+        if filled == Filled::Stale {
+            if let Some(request) = request {
+                self.cache.release(self.torrent, &request.want, id);
+            }
+        } else if repeated {
+            self.cancel_copies(block, generation);
+        }
+        *self.spare = (*self.spare + 1).min(MAX_SPARE);
+        filled
+    }
+
+    /// Cancels what others were asked for as well.
+    fn cancel_copies(&mut self, block: &Block, generation: Option<u64>) {
+        for (&id, peer) in self.peers.iter_mut() {
+            for request in &mut peer.requests {
+                let same =
+                    request.want.block == *block && Some(request.want.generation) == generation;
+                if same && !request.cancelled {
+                    request.cancelled = true;
+                    peer.waiting -= 1;
+                    self.orders.push(Order::Cancel(id, *block));
+                }
+            }
+            peer.settle();
+        }
     }
 
     /// Cancels what is not wanted any more: a reader has moved.
@@ -323,9 +529,7 @@ impl Swarm<'_> {
                 };
                 peer.requests.remove(at);
             }
-            if peer.waiting == 0 && !peer.snubbed {
-                peer.silent = None;
-            }
+            peer.settle();
         }
     }
 
@@ -333,22 +537,24 @@ impl Swarm<'_> {
     pub fn choke(&mut self, id: PeerId, fast: bool) {
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.choked = true;
-            peer.silent = None;
             if !fast {
-                peer.release(id, self.torrent, self.cache, |_| true);
+                let released = peer.release(id, self.torrent, self.cache, |_| true);
+                // Or one that chokes again and again would get the nearest blocks every time.
+                peer.snubbed |= !released.is_empty();
                 peer.requests.clear();
             }
+            peer.settle();
         }
     }
 
     pub fn unchoke(&mut self, id: PeerId) {
-        if let Some(peer) = self.peers.get_mut(&id) {
-            peer.choked = false;
-            peer.silent = (peer.waiting > 0).then_some(self.now);
-        }
+        let Some(peer) = self.peers.get_mut(&id).filter(|peer| peer.choked) else {
+            return;
+        };
+        peer.choked = false;
         // Peers come one after another, and the first is not to take all that is needed first.
         // The next tick shares out the rest.
-        for _ in 0..DEPTH.0 {
+        for _ in peer.waiting..DEPTH.0.min(peer.limit) {
             self.ask(id);
         }
     }
@@ -364,6 +570,13 @@ impl Swarm<'_> {
         }
         if let Some(request) = peer.take(block, |_| true) {
             self.cache.release(self.torrent, &request.want, id);
+            match peer.choked {
+                true => peer.snubbed = true,
+                false => {
+                    peer.refused.insert(block.index);
+                }
+            }
+            peer.settle();
         }
     }
 
@@ -371,6 +584,7 @@ impl Swarm<'_> {
     pub fn have(&mut self, id: PeerId, piece: u32, pieces: u32) {
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.pieces.add(piece, pieces);
+            peer.refused.remove(&piece);
             if peer.starved {
                 self.fill(id);
             }
@@ -398,7 +612,7 @@ impl Swarm<'_> {
             if silence > GONE {
                 gone.push(id);
             }
-            let mut old = LOST;
+            let (mut old, mut begun) = (LOST, GONE);
             if silence > patience && peer.waiting > 0 {
                 // One that fell silent long ago still has the time for a new request.
                 old = if peer.snubbed {
@@ -406,16 +620,20 @@ impl Swarm<'_> {
                 } else {
                     Duration::ZERO
                 };
+                begun = old;
                 peer.snubbed = true;
-                peer.depth = DEPTH.0;
             }
             let released = peer.release(id, self.torrent, self.cache, |request| {
-                age(request.at) >= old
+                age(request.at) >= if request.begun.is_some() { begun } else { old }
             });
+            if !released.is_empty() {
+                peer.depth = DEPTH.0;
+            }
             let cancels = released.into_iter().map(|block| Order::Cancel(id, block));
             self.orders.extend(cancels);
         }
         self.fill_all();
+        self.repeat();
         gone
     }
 }
