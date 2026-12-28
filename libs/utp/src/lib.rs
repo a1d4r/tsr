@@ -6,8 +6,11 @@
 mod congestion;
 #[doc(hidden)]
 pub mod connection;
+mod endpoint;
 #[doc(hidden)]
 pub mod packet;
+
+pub use endpoint::{Endpoint, Stream};
 
 /// Time since an epoch of the caller's own.
 #[doc(hidden)]
