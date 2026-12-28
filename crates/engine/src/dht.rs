@@ -1,26 +1,29 @@
-//! A client of the DHT (BEP 5, 32) that only reads (BEP 43): it finds the peers of a torrent,
-//! does not announce, and answers no queries.
+//! A client of the DHT (BEP 5, 32) that is no part of it (BEP 43): it finds the peers of a
+//! torrent, tells the nodes of us if somebody takes connections at our port, and answers no
+//! queries.
 //!
-//! The socket and the task that serves it live as long as there is a search. Between searches
-//! only the nodes that answered are kept.
+//! The task that serves it lives as long as there is a search. Between searches only the nodes
+//! that answered are kept.
 
 mod lookup;
 #[cfg(test)]
 mod model;
+mod udp;
 
 use std::cell::{Cell, RefCell};
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::rc::Rc;
 use std::time::Instant;
 
-use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tokio::task::spawn_local;
+use tsr_utp::Endpoint;
 use tsr_wire::krpc::{Id, MAX_PACKET};
 
 use lookup::Core;
+pub use udp::Udp;
 
 /// Well-known nodes, asked when no other is known.
 const ROUTERS: [&str; 4] = [
@@ -29,6 +32,8 @@ const ROUTERS: [&str; 4] = [
     "router.utorrent.com:6881",
     "dht.libtorrent.org:25401",
 ];
+/// Datagrams that wait to be read.
+const WAITING: usize = 256;
 
 /// The client; clones share the socket and the nodes.
 #[derive(Clone)]
@@ -36,6 +41,7 @@ pub struct Dht(Rc<Shared>);
 
 struct Shared {
     core: RefCell<Core>,
+    udp: Rc<Udp>,
     routers: Vec<String>,
     running: Cell<bool>,
     wake: Notify,
@@ -55,13 +61,20 @@ impl Default for Dht {
 }
 
 impl Dht {
+    /// With sockets of its own.
     pub fn new() -> Dht {
-        Dht::with(ROUTERS.map(str::to_owned).into(), is_public)
+        Dht::over(Rc::default())
     }
 
-    fn with(routers: Vec<String>, public: fn(IpAddr) -> bool) -> Dht {
+    /// With the sockets that uTP uses.
+    pub fn over(udp: Rc<Udp>) -> Dht {
+        Dht::with(udp, ROUTERS.map(str::to_owned).into(), is_public)
+    }
+
+    fn with(udp: Rc<Udp>, routers: Vec<String>, public: fn(IpAddr) -> bool) -> Dht {
         Dht(Rc::new(Shared {
             core: RefCell::new(Core::new(public)),
+            udp,
             routers,
             running: Cell::new(false),
             wake: Notify::new(),
@@ -78,10 +91,11 @@ impl Dht {
     pub fn search(&self, info_hash: Id) -> io::Result<Search> {
         let shared = &self.0;
         if !shared.running.get() {
-            let (socket, v6) = open()?;
-            shared.core.borrow_mut().v6 = v6;
+            let v4 = shared.udp.open(false)?;
+            let v6 = has_v6().then(|| shared.udp.open(true)).transpose()?;
+            shared.core.borrow_mut().v6 = v6.is_some();
             shared.running.set(true);
-            spawn_local(run(Stop(Rc::clone(shared)), socket));
+            spawn_local(run(Stop(Rc::clone(shared)), [Some(v4), v6]));
         }
         let (out, peers) = mpsc::unbounded_channel();
         let key = shared.core.borrow_mut().start(info_hash, out);
@@ -122,25 +136,30 @@ impl Drop for Stop {
     }
 }
 
-async fn run(stop: Stop, socket: UdpSocket) {
+async fn run(stop: Stop, sockets: [Option<Rc<Endpoint>>; 2]) {
     let shared = &stop.0;
-    let mapped = socket.local_addr().is_ok_and(|address| address.is_ipv6());
-    let mut packet = [0; MAX_PACKET];
+    let (sender, mut packets) = mpsc::channel(WAITING);
+    for socket in sockets.iter().flatten() {
+        socket.pass_others(sender.clone());
+    }
     loop {
-        // Before the first event of the socket tokio takes it for one that would block.
-        if socket.writable().await.is_err() {
-            return;
+        for socket in sockets.iter().flatten() {
+            // Before the first event of the socket tokio takes it for one that would block.
+            if socket.socket().writable().await.is_err() {
+                return;
+            }
         }
         let deadline = {
             let mut core = shared.core.borrow_mut();
+            // It is of no use to call peers to a port where nobody takes connections.
+            core.ports = std::array::from_fn(|v6| {
+                let socket = sockets[v6].as_ref();
+                let open = socket.is_some_and(|socket| socket.is_listening());
+                open.then(|| shared.udp.port(v6 == 1)).flatten()
+            });
             core.poll(Instant::now(), |to, packet| {
-                let to = match to {
-                    SocketAddr::V4(v4) if mapped => {
-                        SocketAddr::from((v4.ip().to_ipv6_mapped(), v4.port()))
-                    }
-                    to => to,
-                };
-                socket.try_send_to(packet, to).is_ok()
+                let socket = sockets[usize::from(to.is_ipv6())].as_ref();
+                socket.is_some_and(|socket| socket.socket().try_send_to(packet, to).is_ok())
             });
             for key in core.stuck(shared.routers.len()) {
                 for name in &shared.routers {
@@ -159,13 +178,13 @@ async fn run(stop: Stop, socket: UdpSocket) {
             }
         };
         tokio::select! {
-            received = socket.recv_from(&mut packet) => match received {
-                Ok((length, from)) => {
-                    let from = SocketAddr::new(from.ip().to_canonical(), from.port());
-                    shared.core.borrow_mut().receive(from, &packet[..length]);
+            Some((packet, from)) = packets.recv() => {
+                if packet.len() <= MAX_PACKET
+                    && let Some(seen) = shared.core.borrow_mut().receive(from, &packet)
+                {
+                    shared.udp.seen(from.is_ipv6(), seen.port());
                 }
-                Err(_) => return,
-            },
+            }
             () = shared.wake.notified() => {}
             () = timeout => {}
         }
@@ -181,21 +200,12 @@ async fn resolve(shared: Rc<Shared>, key: u64, name: String) {
     shared.wake.notify_one();
 }
 
-/// One socket for both families, and whether there is a way to IPv6. Where a socket of IPv6 does
-/// not reach IPv4 (`net.ipv6.bindv6only`), IPv4 is chosen: its DHT is the larger.
-fn open() -> io::Result<(UdpSocket, bool)> {
-    let bind = |ip: IpAddr| std::net::UdpSocket::bind((ip, 0));
-    // Connecting a datagram socket sends nothing: it only looks the route up.
-    let routed =
-        |from: IpAddr, to: IpAddr| bind(from).is_ok_and(|socket| socket.connect((to, 53)).is_ok());
-    let v4 = Ipv4Addr::new(8, 8, 8, 8);
-    let v6 = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
-    let (any4, any6) = (Ipv4Addr::UNSPECIFIED.into(), Ipv6Addr::UNSPECIFIED.into());
-    let both = routed(any6, v4.to_ipv6_mapped().into()) || !routed(any4, v4.into());
-    let v6 = both && routed(any6, v6.into());
-    let socket = bind(if v6 { any6 } else { any4 })?;
-    socket.set_nonblocking(true)?;
-    Ok((UdpSocket::from_std(socket)?, v6))
+/// Whether there is a way to the Internet over IPv6. Connecting a datagram socket sends nothing: it
+/// only looks the route up.
+fn has_v6() -> bool {
+    let to = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
+    std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))
+        .is_ok_and(|socket| socket.connect((to, 53)).is_ok())
 }
 
 /// Whether an address is one of the Internet: only such addresses are taken from strangers, who
@@ -230,10 +240,11 @@ mod tests {
     use std::collections::HashSet;
     use std::time::Duration;
 
+    use tokio::net::UdpSocket;
     use tokio::task::LocalSet;
     use tokio::time::timeout;
 
-    use super::model::Net;
+    use super::model::{Net, SEEN};
     use super::*;
 
     const SOON: Duration = Duration::from_secs(20);
@@ -264,7 +275,7 @@ mod tests {
             .routers()
             .map(|node| node.to_string())
             .collect();
-        (Dht::with(routers, |_| true), net)
+        (Dht::with(Rc::default(), routers, |_| true), net)
     }
 
     async fn all(search: &mut Search) -> HashSet<SocketAddr> {
@@ -323,6 +334,37 @@ mod tests {
                 dht.add_node(net.borrow().nodes[0].address);
                 let mut search = dht.search(hash).unwrap();
                 assert!(!all(&mut search).await.is_empty());
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn who_takes_connections_is_announced_at_the_port_others_see() {
+        LocalSet::new()
+            .run_until(async {
+                let (dht, net) = network(83).await;
+                let hash = net.borrow().target;
+                all(&mut dht.search(hash).unwrap()).await;
+                stopped(&dht).await;
+                let told = || net.borrow().told.clone();
+                assert_eq!(told(), []);
+
+                let socket = dht.0.udp.open(false).unwrap();
+                let own = socket.socket().local_addr().unwrap().port();
+                let _incoming = socket.listen();
+                let mut search = dht.search(hash).unwrap();
+                let moved = dht.0.udp.moved(false, own);
+                tokio::join!(all(&mut search), moved);
+                stopped(&dht).await;
+                assert_eq!(dht.0.udp.port(false), Some(SEEN.port()));
+                timeout(SOON, async {
+                    while told().len() < 8 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                assert!(told().iter().all(|(_, port)| *port == SEEN.port()));
             })
             .await;
     }
