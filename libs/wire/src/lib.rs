@@ -4,7 +4,9 @@
 pub mod authority;
 pub mod bencode;
 pub mod chunked;
+pub mod extension;
 pub mod head;
 pub mod json;
+pub mod peer;
 pub mod torrent;
 pub mod url;
