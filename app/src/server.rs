@@ -384,6 +384,7 @@ mod tests {
     use std::net::SocketAddr;
     use tokio::runtime::{Builder, LocalOptions};
     use tokio::task::spawn_local;
+    use tsr_engine::Source;
     use tsr_wire::peer::{Frame, Handshake, Message, parse, piece_header};
     use tsr_wire::torrent::{Torrent, info_hash};
 
@@ -469,7 +470,7 @@ mod tests {
             allow_loopback: true,
         });
         let file = torrent();
-        let hash = engine.add(&file).unwrap();
+        let hash = engine.add(Source::File(&file)).unwrap();
         assert_eq!(hash, Torrent::parse(&file).unwrap().info_hash);
         let peers = TcpListener::bind("127.0.0.1:0").await.unwrap();
         engine.add_peers(&hash, [peers.local_addr().unwrap()]);

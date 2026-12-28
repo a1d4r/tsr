@@ -17,6 +17,8 @@ mod simulation;
 mod state;
 mod transport;
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::poll_fn;
 use std::io::{self, ErrorKind, IoSlice};
@@ -27,7 +29,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use tokio::time::timeout;
-use tsr_wire::torrent::{Info, Torrent};
+use tsr_wire::torrent::{Info, Torrent, info_hash};
 
 pub use address::Rules;
 pub use cache::PieceView;
@@ -47,9 +49,25 @@ pub struct Config {
     pub allow_loopback: bool,
 }
 
+/// What a torrent is added by.
+#[derive(Clone, Copy, Debug)]
+pub enum Source<'a> {
+    /// A torrent file.
+    File(&'a [u8]),
+    /// A `magnet:` link.
+    Magnet(&'a str),
+}
+
 #[derive(Clone)]
 pub struct Engine {
     shared: Rc<Shared>,
+    origins: Rc<RefCell<BTreeMap<InfoHash, Origin>>>,
+}
+
+/// What it takes to add a torrent again.
+struct Origin {
+    info_bytes: Rc<[u8]>,
+    trackers: Vec<Vec<String>>,
 }
 
 /// Why a file cannot be read.
@@ -76,8 +94,10 @@ impl std::error::Error for OpenError {}
 #[derive(Clone, Debug)]
 pub struct Status {
     pub hash: InfoHash,
-    /// The name, the files and the length.
-    pub info: Rc<Info>,
+    /// The name of the torrent; that in the link, or the hash, while `info` is not known.
+    pub name: String,
+    /// The files and the length. `None` until peers have given them for a magnet link.
+    pub info: Option<Rc<Info>>,
     /// It has peers and holds memory. It gets closed when nobody reads it or asks about it.
     pub open: bool,
     /// Bytes from peers since it was added, and per second now.
@@ -112,33 +132,86 @@ impl Engine {
     pub fn new(config: Config) -> Engine {
         let shared = Shared::new(config.cache, config.allow_loopback);
         tokio::task::spawn_local(Rc::clone(&shared).run());
-        Engine { shared }
+        let origins = Rc::default();
+        Engine { shared, origins }
     }
 
-    /// Adds a torrent file and connects to its peers. One known already is kept as it is.
-    pub fn add(&self, file: &[u8]) -> Result<InfoHash, String> {
-        let torrent = Torrent::parse(file)?;
+    /// Adds a torrent and connects to its peers. One known already is kept as it is, and opened.
+    pub fn add(&self, source: Source<'_>) -> Result<InfoHash, String> {
+        match source {
+            Source::File(file) => {
+                let torrent = Torrent::parse(file)?;
+                self.insert(torrent.info, torrent.info_bytes, torrent.trackers)
+            }
+            Source::Magnet(_) => Err("magnet is not supported yet".to_string()),
+        }
+    }
+
+    /// Adds a torrent by what [`Engine::info_bytes`] and [`Engine::trackers`] gave for it once.
+    pub fn add_saved(
+        &self,
+        info_bytes: &[u8],
+        trackers: Vec<Vec<String>>,
+    ) -> Result<InfoHash, String> {
+        self.insert(Info::parse(info_bytes)?, info_bytes, trackers)
+    }
+
+    fn insert(
+        &self,
+        info: Info,
+        info_bytes: &[u8],
+        trackers: Vec<Vec<String>>,
+    ) -> Result<InfoHash, String> {
+        let hash = info_hash(info_bytes);
         let mut state = self.shared.state.borrow_mut();
-        let id = match state.find(&torrent.info_hash) {
+        let id = match state.find(&hash) {
             Some(id) => id,
             None => {
-                if !state.cache.fits(&torrent.info) {
+                if !state.cache.fits(&info) {
                     let mib = |bytes: u64| bytes.div_ceil(1 << 20);
                     return Err(format!(
                         "a piece of this torrent takes {} MiB and the cache has {} MiB: \
                          start with a larger --cache",
-                        mib(torrent.info.piece_length.into()),
+                        mib(info.piece_length.into()),
                         mib(state.cache.limit()),
                     ));
                 }
-                let mut trackers: Vec<String> = torrent.trackers.into_iter().flatten().collect();
-                trackers.sort_unstable();
-                trackers.dedup();
-                state.add(torrent.info_hash, torrent.info, trackers)
+                let mut urls: Vec<String> = trackers.iter().flatten().cloned().collect();
+                urls.sort_unstable();
+                urls.dedup();
+                let info_bytes = info_bytes.into();
+                let origin = Origin {
+                    info_bytes,
+                    trackers,
+                };
+                self.origins.borrow_mut().insert(hash, origin);
+                state.add(hash, info, urls)
             }
         };
         self.shared.open(&mut state, id, Instant::now());
-        Ok(torrent.info_hash)
+        Ok(hash)
+    }
+
+    /// The info dictionary of a torrent, exactly as its hash was taken of.
+    pub fn info_bytes(&self, hash: &InfoHash) -> Option<Rc<[u8]>> {
+        let origins = self.origins.borrow();
+        origins
+            .get(hash)
+            .map(|origin| Rc::clone(&origin.info_bytes))
+    }
+
+    /// The trackers of a torrent in their tiers, as they were given.
+    pub fn trackers(&self, hash: &InfoHash) -> Vec<Vec<String>> {
+        let origins = self.origins.borrow();
+        let trackers = origins.get(hash).map(|origin| origin.trackers.clone());
+        trackers.unwrap_or_default()
+    }
+
+    /// Waits until the files of a torrent are known, and keeps it open for that. `None` if there
+    /// is no such torrent, or it was removed.
+    #[expect(clippy::unused_async, reason = "magnet links will have to wait")]
+    pub async fn metadata(&self, hash: &InfoHash) -> Option<Rc<Info>> {
+        self.status(hash)?.info
     }
 
     /// The torrents, in the order they were added.
@@ -203,6 +276,7 @@ impl Engine {
         self.close(hash);
         let mut state = self.shared.state.borrow_mut();
         let id = state.find(hash);
+        self.origins.borrow_mut().remove(hash);
         id.and_then(|id| state.torrents.remove(&id)).is_some()
     }
 
@@ -261,7 +335,8 @@ fn status(state: &State, id: TorrentId) -> Option<Status> {
     let connected = torrent.peers.len();
     Some(Status {
         hash: torrent.hash,
-        info: Rc::clone(&torrent.info),
+        name: torrent.info.name.clone(),
+        info: Some(Rc::clone(&torrent.info)),
         open: torrent.open,
         downloaded: torrent.downloaded,
         download_rate: torrent.rate,

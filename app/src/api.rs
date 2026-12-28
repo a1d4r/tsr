@@ -3,7 +3,7 @@
 use std::io;
 
 use tokio::sync::Semaphore;
-use tsr_engine::{Engine, InfoHash, OpenError, Status};
+use tsr_engine::{Engine, InfoHash, OpenError, Source, Status};
 use tsr_wire::head::Request;
 use tsr_wire::json::Value;
 use tsr_wire::range::{self, Answer};
@@ -80,8 +80,8 @@ async fn upload(app: &App, to: &mut Connection, request: &Request) -> io::Result
     let mut added = Vec::new();
     let mut failed = "a form without a file".to_string();
     for part in parts.iter().filter(|part| part.file) {
-        match app.engine.add(part.data) {
-            Ok(hash) => added.extend(app.engine.status(&hash).map(|status| describe(&status))),
+        match app.engine.add(Source::File(part.data)) {
+            Ok(hash) => added.extend(app.engine.status(&hash).as_ref().and_then(describe)),
             Err(text) => failed = text,
         }
     }
@@ -93,8 +93,8 @@ async fn upload(app: &App, to: &mut Connection, request: &Request) -> io::Result
 }
 
 /// A torrent as clients of TorrServer know it.
-fn describe(status: &Status) -> Value {
-    let info = &status.info;
+fn describe(status: &Status) -> Option<Value> {
+    let info = status.info.as_ref()?;
     let files = files::order(info)
         .into_iter()
         .zip(1u64..)
@@ -110,13 +110,13 @@ fn describe(status: &Status) -> Value {
                 ("length".to_string(), file.length.into()),
             ])
         });
-    Value::Object(vec![
+    Some(Value::Object(vec![
         ("title".to_string(), info.name.as_str().into()),
         ("name".to_string(), info.name.as_str().into()),
         ("hash".to_string(), Value::String(hex(&status.hash))),
         ("torrent_size".to_string(), info.length.into()),
         ("file_stats".to_string(), Value::Array(files.collect())),
-    ])
+    ]))
 }
 
 fn hex(hash: &InfoHash) -> String {
@@ -154,7 +154,9 @@ async fn stream(app: &App, to: &mut Connection, request: &Request, query: &str) 
     let Some(status) = app.engine.status(&hash) else {
         return error(to, 404, "torrent not found").await;
     };
-    let info = &status.info;
+    let Some(info) = &status.info else {
+        return error(to, 404, "torrent not found").await;
+    };
     let order = files::order(info);
     // TorrServer needs no number for the only file.
     let number = match order.len() {

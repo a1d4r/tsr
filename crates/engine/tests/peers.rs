@@ -14,7 +14,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
-use tsr_engine::{Config, Engine, InfoHash, OpenError, Reader};
+use tsr_engine::{Config, Engine, InfoHash, OpenError, Reader, Source};
 use tsr_wire::peer::{Block, Frame, Handshake, Message, parse, piece_header};
 
 const PIECE: usize = 64 << 10;
@@ -214,7 +214,7 @@ fn a_file_comes_whole_from_odd_peers() {
             },
         ] {
             let engine = engine(4 * PIECE);
-            let hash = engine.add(&torrent(&film, "")).unwrap();
+            let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
             let (peer, _) = seed(&film, manner).await;
             engine.add_peers(&hash, [peer]);
             let mut reader = open(&engine, &hash, 0..LENGTH).await;
@@ -234,7 +234,7 @@ fn half_a_block_does_not_get_into_a_piece_started_over() {
     run(async {
         let film = film();
         let engine = engine(2 * PIECE);
-        let hash = engine.add(&torrent(&film, "")).unwrap();
+        let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
         let halves = Some(Duration::from_millis(30));
         for _ in 0..4 {
             let manner = Manner {
@@ -261,7 +261,7 @@ fn a_liar_is_left_and_its_reader_told() {
     run(async {
         let film = film();
         let engine = engine(8 * PIECE);
-        let hash = engine.add(&torrent(&film, "")).unwrap();
+        let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
         let liar = Manner {
             lies: true,
             ..Manner::default()
@@ -296,7 +296,7 @@ fn hostile_messages_end_only_their_connection() {
     run(async {
         let film = film();
         let engine = engine(8 * PIECE);
-        let hash = engine.add(&torrent(&film, "")).unwrap();
+        let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
         let block = |index, begin, length| {
             piece_header(&Block {
                 index,
@@ -385,7 +385,7 @@ fn trackers_are_asked_through_redirects() {
             }
         });
         let engine = engine(8 * PIECE);
-        let hash = engine.add(&torrent(&film, &tracker)).unwrap();
+        let hash = engine.add(Source::File(&torrent(&film, &tracker))).unwrap();
         let mut reader = open(&engine, &hash, 1000..LENGTH).await;
         read(&mut reader, &film, 1000, LENGTH).await.unwrap();
         assert!(asked.borrow()[0].starts_with("GET /a?key=1&info_hash="));
@@ -409,11 +409,11 @@ fn what_cannot_be_read_is_refused() {
     run(async {
         let film = film();
         let small = engine(PIECE - 1);
-        let error = small.add(&torrent(&film, "")).unwrap_err();
+        let error = small.add(Source::File(&torrent(&film, ""))).unwrap_err();
         assert!(error.contains("--cache"), "{error}");
         let engine = engine(PIECE);
-        assert!(engine.add(b"d4:infodee").is_err());
-        let hash = engine.add(&torrent(&film, "")).unwrap();
+        assert!(engine.add(Source::File(b"d4:infodee")).is_err());
+        let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
         let end = LENGTH as u64;
         for (hash, file, range) in [
             (&[0; 20], 0, 0..1),
