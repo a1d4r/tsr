@@ -146,28 +146,29 @@ impl Stream {
         written
     }
 
-    /// Waits until there is something to read, the end of the stream and an error included.
-    pub async fn readable(&self) {
+    /// Waits until there is something to read, the end of the stream and an error included. It is
+    /// reading that returns the error.
+    pub async fn readable(&self) -> io::Result<()> {
         poll_fn(|cx| {
             if self.slot.connection.borrow().is_readable() {
-                return Poll::Ready(());
+                return Poll::Ready(Ok(()));
             }
             self.slot.reader.set(Some(cx.waker().clone()));
             Poll::Pending
         })
-        .await;
+        .await
     }
 
     /// Waits until there is a good deal of room to write, or an error.
-    pub async fn writable(&self) {
+    pub async fn writable(&self) -> io::Result<()> {
         poll_fn(|cx| {
             if self.slot.connection.borrow().is_writable() {
-                return Poll::Ready(());
+                return Poll::Ready(Ok(()));
             }
             self.slot.writer.set(Some(cx.waker().clone()));
             Poll::Pending
         })
-        .await;
+        .await
     }
 
     /// Ends our side of the stream after what has been written; reading goes on.
@@ -464,7 +465,7 @@ mod tests {
 
     async fn write_all(stream: &Stream, mut data: &[u8]) -> io::Result<()> {
         while !data.is_empty() {
-            stream.writable().await;
+            stream.writable().await?;
             let (one, two) = data.split_at(data.len() / 2);
             match stream.try_write_vectored(&[IoSlice::new(one), IoSlice::new(two)]) {
                 Ok(n) => data = &data[n..],
@@ -478,7 +479,7 @@ mod tests {
     async fn read_to_end(stream: &Stream) -> io::Result<Vec<u8>> {
         let (mut all, mut one, mut two) = (Vec::new(), [0; 1000], [0; 16384]);
         loop {
-            stream.readable().await;
+            stream.readable().await.unwrap();
             let mut bufs = [IoSliceMut::new(&mut one), IoSliceMut::new(&mut two)];
             match stream.try_read_vectored(&mut bufs) {
                 Ok(0) => return Ok(all),
@@ -577,7 +578,7 @@ mod tests {
     async fn an_idle_connection_sets_no_alarm() {
         pair("127.0.0.1:0", async |_server, far, client, near| {
             write_all(&near, b"hello").await.unwrap();
-            far.readable().await;
+            far.readable().await.unwrap();
             eventually("the alarm stays set", || client.0.alarm.get().is_none()).await;
         })
         .await;

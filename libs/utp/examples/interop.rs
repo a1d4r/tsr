@@ -56,7 +56,7 @@ impl Link {
                     stream.try_read_vectored(&mut bufs)
                 }
                 Link::Utp(stream) => {
-                    stream.readable().await;
+                    stream.readable().await?;
                     stream.try_read_vectored(&mut bufs)
                 }
             };
@@ -76,7 +76,7 @@ impl Link {
                     stream.try_write_vectored(&bufs)
                 }
                 Link::Utp(stream) => {
-                    stream.writable().await;
+                    stream.writable().await?;
                     stream.try_write_vectored(&bufs)
                 }
             };
