@@ -35,6 +35,7 @@ unused_async = "warn"
 unused_result_ok = "warn"
 
 [workspace.dependencies]
+tsr-engine = { path = "crates/engine" }
 tsr-wire = { path = "libs/wire" }
 sha1 = { version = "0.11", default-features = false }
 tokio = { version = "1.54", default-features = false, features = ["rt", "net", "io-util", "time", "sync", "macros"] }
