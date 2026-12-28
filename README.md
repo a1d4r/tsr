@@ -10,7 +10,7 @@ VLC, PotPlayer. Платформы: Linux x86_64 и ARM64.
 
 ## Сборка
 
-Нужен `rustup`; нужную версию Rust он поставит сам.
+Нужны `clang` и `rustup`; нужную версию Rust он поставит сам.
 
 ```sh
 cargo build --release --locked --target x86_64-unknown-linux-musl

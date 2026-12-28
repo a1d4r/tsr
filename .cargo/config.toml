@@ -1,3 +1,8 @@
 # The toolchain's own linker and musl need no cross compiler installed.
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
+
+# ring has C in it, and clang makes that for either target.
+[env]
+CC_aarch64_unknown_linux_musl = "clang"
+CC_x86_64_unknown_linux_musl = "clang"

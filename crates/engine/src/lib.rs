@@ -7,6 +7,7 @@ mod address;
 mod announce;
 mod cache;
 pub mod dht;
+pub mod fetch;
 pub mod http1;
 mod peer;
 mod pool;
@@ -28,6 +29,7 @@ use std::time::{Duration, Instant};
 use tokio::time::timeout;
 use tsr_wire::torrent::{Info, Torrent};
 
+pub use address::Rules;
 pub use cache::PieceView;
 use cache::{ReaderId, SLICES, TorrentId};
 use state::{Shared, State};
