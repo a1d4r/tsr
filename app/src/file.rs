@@ -7,10 +7,6 @@ use std::path::Path;
 
 /// Writes `bytes` to a file next to `path`, then puts it in place, so a crash leaves the old file
 /// or the new one whole. A file already at `path` passes its permissions on; a new one is private.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "saves the torrent list, which is not there yet")
-)]
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");

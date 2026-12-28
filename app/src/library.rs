@@ -1,0 +1,501 @@
+//! The torrents known: those the engine works on, and those saved, each in a file of its own.
+//! A saved torrent takes no memory but for its description until somebody wants its files.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fs::{self, DirBuilder};
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::Mutex;
+use tokio::task::{spawn_blocking, spawn_local};
+use tokio::time::timeout;
+use tsr_engine::fetch::{self, Fetched};
+use tsr_engine::{Engine, InfoHash, Rules, Source, Status};
+use tsr_wire::bencode::{self, put_bytes, put_int};
+use tsr_wire::json::Value;
+use tsr_wire::torrent::{Info, MAX_SIZE, Torrent};
+
+use crate::file;
+use crate::files::Files;
+use crate::link::{Link, hex};
+use crate::preload::Preload;
+
+/// How long peers may take to give the files of a magnet link, as in TorrServer.
+const METADATA: Duration = Duration::from_secs(90);
+/// How long a site may take to give a torrent file.
+const FETCH: Duration = Duration::from_secs(60);
+const EXTENSION: &str = "torrent";
+
+/// What clients say of a torrent. `data` is theirs alone and comes back as it was.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Details {
+    pub title: String,
+    pub category: String,
+    pub poster: String,
+    pub data: String,
+}
+
+#[derive(Default)]
+pub struct Entry {
+    pub details: Details,
+    /// Seconds since 1970.
+    pub added: u64,
+    /// From the info dictionary, once it is known.
+    pub name: String,
+    pub length: u64,
+    pub saved: bool,
+    /// The address of the torrent file it came from.
+    address: Option<String>,
+    files: Option<Rc<Files>>,
+    pub preload: Option<Rc<Preload>>,
+}
+
+impl Entry {
+    pub fn title(&self) -> &str {
+        match self.details.title.as_str() {
+            "" => &self.name,
+            title => title,
+        }
+    }
+
+    /// Forgets what is only of use while the engine has the torrent.
+    fn rest(&mut self) {
+        self.files = None;
+        self.preload = None;
+    }
+}
+
+pub struct Library {
+    pub engine: Engine,
+    directory: PathBuf,
+    /// Links given by users may lead to these addresses.
+    rules: Rules,
+    entries: RefCell<BTreeMap<InfoHash, Entry>>,
+    /// Files are changed one at a time, each to what its torrent is by then.
+    writing: Mutex<()>,
+}
+
+impl Library {
+    /// Reads the descriptions of the torrents saved in a directory, which is made if need be.
+    pub fn open(engine: Engine, directory: &Path, rules: Rules) -> io::Result<Library> {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)?;
+        let mut entries = BTreeMap::new();
+        for file in fs::read_dir(directory)? {
+            let path = file?.path();
+            if path
+                .extension()
+                .is_none_or(|extension| extension != EXTENSION)
+            {
+                continue;
+            }
+            match load(&path) {
+                Ok((hash, entry)) => {
+                    entries.insert(hash, entry);
+                }
+                Err(error) => eprintln!("{} is left out: {error}", path.display()),
+            }
+        }
+        Ok(Library {
+            engine,
+            directory: directory.to_path_buf(),
+            rules,
+            entries: RefCell::new(entries),
+            writing: Mutex::new(()),
+        })
+    }
+
+    pub fn knows(&self, hash: &InfoHash) -> bool {
+        self.entries.borrow().contains_key(hash)
+    }
+
+    pub fn with<T>(&self, hash: &InfoHash, look: impl FnOnce(&mut Entry) -> T) -> Option<T> {
+        self.entries.borrow_mut().get_mut(hash).map(look)
+    }
+
+    /// The torrents to show, the last added first, with what the engine says of the open ones.
+    pub fn list(&self) -> Vec<(InfoHash, Option<Status>)> {
+        let open = self.engine.list().into_iter().filter(|status| status.open);
+        let mut open: BTreeMap<_, _> = open.map(|status| (status.hash, status)).collect();
+        let entries = self.entries.borrow();
+        let mut shown: Vec<_> = entries
+            .iter()
+            .filter(|(hash, entry)| entry.saved || open.contains_key(*hash))
+            .collect();
+        shown.sort_by(|(_, a), (_, b)| (b.added, b.title()).cmp(&(a.added, a.title())));
+        let shown = shown.into_iter();
+        shown.map(|(hash, _)| (*hash, open.remove(hash))).collect()
+    }
+
+    /// Opens a known torrent, or keeps it open. `false` if it is not known.
+    pub async fn wake(&self, hash: &InfoHash) -> Result<bool, String> {
+        if !self.knows(hash) {
+            return Ok(false);
+        }
+        if self.engine.status(hash).is_some_and(|status| status.open) {
+            return Ok(true);
+        }
+        let (info, trackers) = self.origin(hash).await?;
+        // It may have been removed since.
+        if !self.knows(hash) {
+            return Ok(false);
+        }
+        self.tidy(Some(hash));
+        self.engine.add_saved(&info, trackers)?;
+        Ok(true)
+    }
+
+    /// What the torrent can be added by again, from the engine or from its file.
+    async fn origin(&self, hash: &InfoHash) -> Result<(Rc<[u8]>, Vec<Vec<String>>), String> {
+        if let Some(info) = self.engine.info_bytes(hash) {
+            return Ok((info, self.engine.trackers(hash)));
+        }
+        let path = self.path(hash);
+        let read = move || {
+            let bytes = read(&path)?;
+            let torrent = Torrent::parse(&bytes)?;
+            Ok::<_, String>((torrent.info_bytes.to_vec(), torrent.trackers))
+        };
+        let (info, trackers) = spawn_blocking(read)
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| format!("cannot read the saved torrent: {error}"))?;
+        Ok((info.into(), trackers))
+    }
+
+    /// Makes room for one more torrent: the engine forgets those nobody uses, and those of them
+    /// that are not saved are gone.
+    fn tidy(&self, but: Option<&InfoHash>) {
+        let closed = self.engine.list().into_iter();
+        for status in closed.filter(|status| !status.open && Some(&status.hash) != but) {
+            self.close(&status.hash);
+        }
+    }
+
+    /// Stops all work on a torrent. It stays known if it is saved.
+    pub fn close(&self, hash: &InfoHash) {
+        self.engine.remove(hash);
+        let mut entries = self.entries.borrow_mut();
+        if let Some(entry) = entries.get_mut(hash) {
+            // One whose files were not known yet cannot be opened again.
+            match entry.saved && entry.length > 0 {
+                true => entry.rest(),
+                false => {
+                    entries.remove(hash);
+                }
+            }
+        }
+    }
+
+    /// Adds what a link names. `details` that are not empty replace those known.
+    pub async fn add_link(
+        self: &Rc<Self>,
+        link: Link,
+        details: Details,
+        save: bool,
+    ) -> Result<InfoHash, String> {
+        let (mut magnet, mut address) = (None, None);
+        let mut file = Vec::new();
+        match link {
+            Link::Magnet(hash, link) => magnet = Some((hash, link)),
+            Link::Url(url) => {
+                let found = fetch::get(&url, |_| self.rules, MAX_SIZE as u64, FETCH).await;
+                match found.map_err(|error| format!("error parse link: {error}"))? {
+                    Fetched::Body(body) => file = body,
+                    Fetched::Magnet(link) => match Link::parse(&link)? {
+                        Link::Magnet(hash, link) => magnet = Some((hash, link)),
+                        Link::Url(_) => return Err("error parse link: not a magnet".to_string()),
+                    },
+                }
+                address = Some(url);
+            }
+        }
+        let hash = match magnet {
+            Some((hash, _)) if self.wake(&hash).await? => hash,
+            Some((_, link)) => self.insert(Source::Magnet(&link))?,
+            None => self.insert(Source::File(&file))?,
+        };
+        if address.is_some() {
+            self.with(&hash, |entry| entry.address = address);
+        }
+        self.describe(hash, details, save).await?;
+        Ok(hash)
+    }
+
+    /// Adds a torrent file.
+    pub async fn add_file(
+        self: &Rc<Self>,
+        file: &[u8],
+        details: Details,
+        save: bool,
+    ) -> Result<InfoHash, String> {
+        let hash = self.insert(Source::File(file))?;
+        self.describe(hash, details, save).await?;
+        Ok(hash)
+    }
+
+    fn insert(&self, source: Source<'_>) -> Result<InfoHash, String> {
+        self.tidy(None);
+        let hash = self.engine.add(source)?;
+        self.entries.borrow_mut().entry(hash).or_default();
+        Ok(hash)
+    }
+
+    async fn describe(
+        self: &Rc<Self>,
+        hash: InfoHash,
+        details: Details,
+        save: bool,
+    ) -> Result<(), String> {
+        let status = self.engine.status(&hash);
+        self.with(&hash, |entry| {
+            let mine = &mut entry.details;
+            for (old, new) in [
+                (&mut mine.title, details.title),
+                (&mut mine.category, details.category),
+                (&mut mine.poster, details.poster),
+                (&mut mine.data, details.data),
+            ] {
+                if !new.is_empty() {
+                    *old = new;
+                }
+            }
+            let since = SystemTime::now().duration_since(UNIX_EPOCH);
+            entry.added = since.map_or(0, |since| since.as_secs());
+            entry.saved |= save;
+        });
+        let Some(status) = status else {
+            return Ok(());
+        };
+        if let Some(info) = &status.info {
+            self.files(&hash, info);
+            return match save {
+                true => self.store(&hash).await,
+                false => Ok(()),
+            };
+        }
+        self.with(&hash, |entry| {
+            if entry.details.title.is_empty() && status.name != hex(&hash) {
+                entry.details.title = heading(&status.name);
+            }
+        });
+        let library = Rc::clone(self);
+        spawn_local(async move {
+            if library.ready(&hash).await.is_none() {
+                library.give_up(&hash);
+            } else if let Err(error) = library.store(&hash).await {
+                eprintln!("{}: {error}", hex(&hash));
+            }
+        });
+        Ok(())
+    }
+
+    /// A magnet link nobody has the files of is of no use, saved or not.
+    fn give_up(&self, hash: &InfoHash) {
+        if let Some(status) = self.engine.status(hash)
+            && status.info.is_none()
+        {
+            self.engine.remove(hash);
+            self.entries.borrow_mut().remove(hash);
+        }
+    }
+
+    /// The torrent that was added by this address.
+    pub fn at(&self, address: &str) -> Option<InfoHash> {
+        let entries = self.entries.borrow();
+        let mut entries = entries.iter();
+        let found = entries.find(|(_, entry)| entry.address.as_deref() == Some(address));
+        found.map(|(&hash, _)| hash)
+    }
+
+    /// Waits for the files of a torrent. `None` if it was removed or nobody has given them.
+    pub async fn ready(&self, hash: &InfoHash) -> Option<Rc<Files>> {
+        let info = timeout(METADATA, self.engine.metadata(hash)).await.ok()??;
+        self.files(hash, &info)
+    }
+
+    /// The files in the order clients know. Sorting them takes long when there are thousands.
+    pub fn files(&self, hash: &InfoHash, info: &Rc<Info>) -> Option<Rc<Files>> {
+        self.with(hash, |entry| {
+            entry.name.clone_from(&info.name);
+            entry.length = info.length;
+            let files = entry
+                .files
+                .take()
+                .filter(|files| Rc::ptr_eq(&files.info, info));
+            let files = files.unwrap_or_else(|| Rc::new(Files::new(Rc::clone(info))));
+            Rc::clone(entry.files.insert(files))
+        })
+    }
+
+    /// Replaces the details, but for `data` that is empty.
+    pub async fn set(&self, hash: &InfoHash, details: Details) -> Result<(), String> {
+        let saved = self.with(hash, |entry| {
+            let data = std::mem::take(&mut entry.details.data);
+            entry.details = details;
+            if entry.details.data.is_empty() {
+                entry.details.data = data;
+            }
+            entry.saved
+        });
+        match saved {
+            Some(true) => self.store(hash).await,
+            _ => Ok(()),
+        }
+    }
+
+    pub async fn save(&self, hash: &InfoHash) -> Result<(), String> {
+        self.with(hash, |entry| entry.saved = true);
+        self.store(hash).await
+    }
+
+    /// Forgets a torrent for good.
+    pub async fn remove(&self, hash: &InfoHash) -> Result<(), String> {
+        self.engine.remove(hash);
+        self.entries.borrow_mut().remove(hash);
+        self.store(hash).await
+    }
+
+    /// Makes the file of a torrent what it should be, or not be.
+    async fn store(&self, hash: &InfoHash) -> Result<(), String> {
+        let _turn = self.writing.lock().await;
+        let path = self.path(hash);
+        let saved = self.with(hash, |entry| entry.saved);
+        let written = match saved {
+            Some(true) => self.write(hash, path).await,
+            _ => {
+                let removed = spawn_blocking(move || fs::remove_file(path)).await;
+                match removed.map_err(io::Error::from).flatten() {
+                    Err(error) if error.kind() != ErrorKind::NotFound => Err(error.to_string()),
+                    _ => Ok(()),
+                }
+            }
+        };
+        if written.is_err() {
+            self.with(hash, |entry| entry.saved = self.path(hash).exists());
+        }
+        written.map_err(|error| format!("cannot save the torrent: {error}"))
+    }
+
+    async fn write(&self, hash: &InfoHash, path: PathBuf) -> Result<(), String> {
+        let (info, trackers) = self.origin(hash).await?;
+        let bytes = self.with(hash, |entry| {
+            if entry.details.data.is_empty()
+                && let Some(files) = &entry.files
+            {
+                entry.details.data = file_list(files);
+            }
+            encode(&info, &trackers, entry)
+        });
+        // Removed while its file was read: whoever did that comes next.
+        let Some(bytes) = bytes else {
+            return Ok(());
+        };
+        if bytes.len() > MAX_SIZE {
+            return Err("it is too large".to_string());
+        }
+        let written = spawn_blocking(move || file::replace(&path, &bytes)).await;
+        let written = written.map_err(io::Error::from).flatten();
+        written.map_err(|error| error.to_string())
+    }
+
+    fn path(&self, hash: &InfoHash) -> PathBuf {
+        self.directory.join(hex(hash)).with_extension(EXTENSION)
+    }
+}
+
+/// The name in a magnet link as a title, cleaned as TorrServer does.
+fn heading(name: &str) -> String {
+    let name = name.replace("rutor.info", "").replace('_', " ");
+    name.trim_matches(' ').to_string()
+}
+
+/// What TorrServer puts in `data` for lack of anything else. Lampa reads it.
+fn file_list(files: &Files) -> String {
+    let object = |name: &str, value| Value::Object(vec![(name.to_string(), value)]);
+    let mut out = String::new();
+    object("TorrServer", object("Files", files.list())).write(&mut out);
+    out
+}
+
+/// A torrent file with the description in it, under a name of its own.
+fn encode(info: &[u8], trackers: &[Vec<String>], entry: &Entry) -> Vec<u8> {
+    let mut out = b"d".to_vec();
+    if !trackers.is_empty() {
+        put_bytes(&mut out, b"announce-list");
+        out.push(b'l');
+        for tier in trackers {
+            out.push(b'l');
+            for url in tier {
+                put_bytes(&mut out, url.as_bytes());
+            }
+            out.push(b'e');
+        }
+        out.push(b'e');
+    }
+    put_bytes(&mut out, b"info");
+    out.extend_from_slice(info);
+    put_bytes(&mut out, b"tsr");
+    out.push(b'd');
+    put_bytes(&mut out, b"added");
+    put_int(&mut out, entry.added.try_into().unwrap_or(i64::MAX));
+    let details = &entry.details;
+    for (name, value) in [
+        ("category", &details.category),
+        ("data", &details.data),
+        ("poster", &details.poster),
+        ("title", &details.title),
+    ] {
+        put_bytes(&mut out, name.as_bytes());
+        put_bytes(&mut out, value.as_bytes());
+    }
+    out.extend_from_slice(b"ee");
+    out
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    let file = fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    let read = file.take(MAX_SIZE as u64 + 1).read_to_end(&mut bytes);
+    read.map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
+fn load(path: &Path) -> Result<(InfoHash, Entry), String> {
+    let bytes = read(path)?;
+    let torrent = Torrent::parse(&bytes)?;
+    let hash = torrent.info_hash;
+    if path
+        .file_stem()
+        .is_none_or(|stem| stem != hex(&hash).as_str())
+    {
+        return Err("its name is not its hash".to_string());
+    }
+    let (file, _) = bencode::parse_prefix(&bytes)?;
+    let description = file.dict().and_then(|file| file.get("tsr")?.dict());
+    let text = |name| {
+        let text = description.and_then(|description| description.get(name)?.bytes());
+        String::from_utf8_lossy(text.unwrap_or_default()).into_owned()
+    };
+    let added = description.and_then(|description| description.get("added")?.int());
+    let entry = Entry {
+        details: Details {
+            title: text("title"),
+            category: text("category"),
+            poster: text("poster"),
+            data: text("data"),
+        },
+        added: added.and_then(|added| added.try_into().ok()).unwrap_or(0),
+        name: torrent.info.name,
+        length: torrent.info.length,
+        saved: true,
+        ..Entry::default()
+    };
+    Ok((hash, entry))
+}

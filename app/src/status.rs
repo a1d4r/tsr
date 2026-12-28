@@ -1,0 +1,193 @@
+//! Torrents and the cache in the JSON of TorrServer. Like there, counters that are zero are left
+//! out.
+
+use tsr_engine::{InfoHash, Status};
+use tsr_wire::json::Value;
+
+use crate::library::Library;
+use crate::link::hex;
+
+type Members = Vec<(String, Value)>;
+
+fn member(name: &str, value: impl Into<Value>) -> (String, Value) {
+    (name.to_string(), value.into())
+}
+
+fn count(members: &mut Members, name: &str, value: u64) {
+    if value > 0 {
+        members.push(member(name, value));
+    }
+}
+
+/// What can be told of a torrent without counting its pieces. `None` if it is not known.
+pub fn torrent(library: &Library, hash: &InfoHash, status: Option<&Status>) -> Option<Value> {
+    describe(library, hash, status, 0).map(Value::Object)
+}
+
+/// Everything about a torrent. Keeps an open torrent open.
+pub fn full(library: &Library, hash: &InfoHash) -> Option<Value> {
+    let status = library.engine.status(hash);
+    let filled = library.engine.cache(hash).map_or(0, |cache| cache.filled);
+    describe(library, hash, status.as_ref(), filled).map(Value::Object)
+}
+
+fn describe(
+    library: &Library,
+    hash: &InfoHash,
+    status: Option<&Status>,
+    filled: u64,
+) -> Option<Members> {
+    let open = status.filter(|status| status.open);
+    let files = open
+        .and_then(|status| status.info.as_ref())
+        .and_then(|info| library.files(hash, info));
+    library.with(hash, |entry| {
+        let details = &entry.details;
+        let mut members = vec![
+            member("title", entry.title()),
+            member("category", details.category.as_str()),
+            member("poster", details.poster.as_str()),
+        ];
+        if !details.data.is_empty() {
+            members.push(member("data", details.data.as_str()));
+        }
+        members.push(member("timestamp", entry.added));
+        if let Some(status) = open {
+            members.push(member("name", status.name.as_str()));
+        }
+        members.push(member("hash", hex(hash).as_str()));
+        let preload = entry.preload.as_ref();
+        let (stat, name) = match open {
+            None => (5, "Torrent in db"),
+            Some(status) if status.info.is_none() => (1, "Torrent getting info"),
+            Some(_) if preload.is_some_and(|preload| preload.running.get()) => {
+                (2, "Torrent preload")
+            }
+            Some(_) => (3, "Torrent working"),
+        };
+        members.push(member("stat", stat));
+        members.push(member("stat_string", name));
+        count(&mut members, "loaded_size", filled);
+        count(&mut members, "torrent_size", entry.length);
+        if let Some(status) = open {
+            // Clients wait for the one number to come near the other. What else is in the cache
+            // must not pass for the file they wait for.
+            let ready = preload.map_or(filled, |preload| match preload.running.get() {
+                true => preload.given.get(),
+                false => filled.max(preload.given.get()),
+            });
+            count(&mut members, "preloaded_bytes", ready);
+            let planned = preload.map_or(0, |preload| preload.planned);
+            count(&mut members, "preload_size", planned);
+            count(&mut members, "download_speed", status.download_rate);
+            let peers = status.peers;
+            let idle = peers
+                .known
+                .saturating_sub(peers.connected + peers.connecting);
+            for (name, value) in [
+                ("total_peers", peers.known),
+                ("pending_peers", idle),
+                ("active_peers", peers.connected),
+                ("connected_seeders", peers.seeds),
+                ("half_open_peers", peers.connecting),
+            ] {
+                count(&mut members, name, value as u64);
+            }
+            for name in ["bytes_read", "bytes_read_data", "bytes_read_useful_data"] {
+                count(&mut members, name, status.downloaded);
+            }
+        }
+        if let Some(files) = files {
+            members.push(("file_stats".to_string(), files.list()));
+        }
+        members
+    })
+}
+
+/// What of a torrent is in the cache. Nothing while it is closed or its files are not known.
+pub fn cache(library: &Library, hash: &InfoHash) -> Value {
+    let info = library.engine.status(hash).filter(|status| status.open);
+    let Some(info) = info.and_then(|status| status.info) else {
+        return Value::Object(Vec::new());
+    };
+    let Some(cache) = library.engine.cache(hash) else {
+        return Value::Object(Vec::new());
+    };
+    let length = u64::from(info.piece_length);
+    let pieces = cache.pieces.iter().filter(|piece| piece.held > 0);
+    let pieces = pieces.map(|piece| {
+        let held = u64::from(piece.held) * u64::from(tsr_wire::torrent::BLOCK);
+        let whole = u64::from(info.piece_size(piece.index).unwrap_or(0));
+        let value = Value::Object(vec![
+            member("Id", u64::from(piece.index)),
+            member("Length", length),
+            member("Size", held.min(whole)),
+            ("Completed".to_string(), Value::Bool(piece.done)),
+            member("Priority", 0),
+        ]);
+        (piece.index.to_string(), value)
+    });
+    let readers = cache.readers.iter().map(|(at, window)| {
+        Value::Object(vec![
+            member("Start", window.start / length),
+            member("End", window.end.div_ceil(length)),
+            member("Reader", at / length),
+        ])
+    });
+    Value::Object(vec![
+        member("Hash", hex(hash).as_str()),
+        member("Capacity", cache.capacity),
+        member("Filled", cache.filled),
+        member("PiecesLength", length),
+        member("PiecesCount", info.pieces.len() as u64),
+        (
+            "Torrent".to_string(),
+            full(library, hash).unwrap_or(Value::Null),
+        ),
+        ("Pieces".to_string(), Value::Object(pieces.collect())),
+        ("Readers".to_string(), Value::Array(readers.collect())),
+    ])
+}
+
+/// What TorrServer's settings would be. Lampa takes a server without `CacheSize` for another
+/// program; TorrServe reads them all.
+pub fn settings(cache: u64) -> Value {
+    let mut members: Members = vec![
+        member("CacheSize", cache),
+        member("ReaderReadAHead", 95),
+        member("PreloadCache", 50),
+        member("RetrackersMode", 0),
+        member("TorrentDisconnectTimeout", 30),
+        member("ConnectionsLimit", 50),
+        member("DownloadRateLimit", 0),
+        member("UploadRateLimit", 0),
+        member("PeersListenPort", 0),
+        member("TorrentsSavePath", ""),
+        member("FriendlyName", ""),
+    ];
+    for (name, value) in [
+        ("ResponsiveMode", true),
+        ("DisableUPNP", true),
+        ("DisableUpload", true),
+        ("UseDisk", false),
+        ("RemoveCacheOnDrop", false),
+        ("ForceEncrypt", false),
+        ("EnableDebug", false),
+        ("EnableDLNA", false),
+        ("EnableBonjour", false),
+        ("EnableRutorSearch", false),
+        ("EnableTorznabSearch", false),
+        ("EnableIPv6", true),
+        ("DisableTCP", false),
+        ("DisableUTP", false),
+        ("DisableDHT", false),
+        ("DisablePEX", false),
+        ("EnableLPD", false),
+        ("LPDIPv6", false),
+        ("ShowFSActiveTorr", false),
+        ("TrackTimecode", false),
+    ] {
+        members.push((name.to_string(), Value::Bool(value)));
+    }
+    Value::Object(members)
+}

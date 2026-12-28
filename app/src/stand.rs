@@ -1,0 +1,264 @@
+//! What the tests share: a small torrent, a peer that has it, a server and a client.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+use std::{fs, io};
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::{Builder, LocalOptions};
+use tokio::task::spawn_local;
+use tokio::time::timeout;
+use tsr_engine::{Config, Engine, Rules};
+use tsr_wire::peer::{Frame, Handshake, Message, parse, piece_header};
+use tsr_wire::torrent::info_hash;
+
+use crate::access::Accounts;
+use crate::api::App;
+use crate::library::Library;
+use crate::link::hex;
+use crate::server::{accept, listen};
+
+pub const LENGTH: usize = 300_000;
+/// Pieces of one length, all alike: only this app checks where bytes go.
+const PIECE: usize = 16384 * 8;
+pub const CACHE: usize = 16 << 20;
+
+pub fn run(test: impl Future<Output = ()>) {
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build_local(LocalOptions::default())
+        .unwrap();
+    let test = async { timeout(Duration::from_secs(20), test).await };
+    runtime.block_on(test).expect("the test hangs");
+}
+
+pub fn film() -> Vec<u8> {
+    (0..LENGTH as u32 / 4).flat_map(u32::to_be_bytes).collect()
+}
+
+/// The files, in this order, make up the film.
+pub fn torrent(name: &str, files: &[(&str, usize)]) -> Vec<u8> {
+    // The hash of a torrent is the SHA-1 at hand here.
+    let pieces: Vec<u8> = film().chunks(PIECE).flat_map(info_hash).collect();
+    let mut out = b"d8:announce31:http://127.0.0.1:1/announce?key4:infod5:filesl".to_vec();
+    for (path, length) in files {
+        out.extend(format!("d6:lengthi{length}e4:pathl").into_bytes());
+        for part in path.split('/') {
+            out.extend(format!("{}:{part}", part.len()).into_bytes());
+        }
+        out.extend(b"ee");
+    }
+    let info = format!(
+        "e4:name{}:{name}12:piece lengthi{PIECE}e6:pieces60:",
+        name.len()
+    );
+    out.extend(info.into_bytes());
+    out.extend(pieces);
+    out.extend(b"ee");
+    out
+}
+
+/// Two episodes that make up the film, the second of them first.
+pub fn show() -> Vec<u8> {
+    torrent(
+        "Show",
+        &[("e10.mkv", 100_000), ("e9.mp4", LENGTH - 100_000)],
+    )
+}
+
+pub fn form(fields: &[(&str, &str)], file: &[u8]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        let part = format!("--x\r\nContent-Disposition: form-data; name={name}\r\n\r\n{value}\r\n");
+        body.extend(part.into_bytes());
+    }
+    body.extend(b"--x\r\nContent-Disposition: form-data; name=f; filename=t\r\n\r\n");
+    body.extend(file);
+    body.extend(b"\r\n--x--\r\n");
+    let mut out = format!(
+        "POST /torrent/upload HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=x\r\n\
+         Content-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    out.extend(body);
+    out
+}
+
+pub fn post(path: &str, body: &str) -> String {
+    let length = body.len();
+    format!("POST {path} HTTP/1.1\r\nContent-Length: {length}\r\n\r\n{body}")
+}
+
+/// Gives every block it is asked for.
+async fn seed(listener: TcpListener) -> io::Result<()> {
+    let film = film();
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        let mut hello = [0; Handshake::LEN];
+        stream.read_exact(&mut hello).await?;
+        let theirs = Handshake::parse(&hello).unwrap();
+        let mut out = Handshake::new(theirs.info_hash, [7; 20]).encode().to_vec();
+        Message::HaveAll.encode(&mut out);
+        Message::Unchoke.encode(&mut out);
+        let mut input = Vec::new();
+        while stream.write_all(&out).await.is_ok() {
+            out.clear();
+            if !stream.read_buf(&mut input).await.is_ok_and(|n| n > 0) {
+                break;
+            }
+            while let Frame::Message(message, used) = parse(&input).unwrap() {
+                if let Message::Request(block) = message {
+                    let start = block.index as usize * PIECE + block.begin as usize;
+                    out.extend(piece_header(&block));
+                    out.extend(&film[start..start + block.length as usize]);
+                }
+                input.drain(..used);
+            }
+        }
+    }
+}
+
+/// A directory of its own for each test, gone after it.
+pub struct Directory(pub PathBuf);
+
+impl Directory {
+    pub fn new() -> Directory {
+        static LAST: AtomicU32 = AtomicU32::new(0);
+        let number = LAST.fetch_add(1, Ordering::Relaxed);
+        let name = format!("tsr-test-{}-{number}", std::process::id());
+        Directory(std::env::temp_dir().join(name))
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub struct Server {
+    pub app: Rc<App>,
+    pub engine: Engine,
+    pub directory: Directory,
+    pub address: SocketAddr,
+}
+
+impl Server {
+    /// A server without torrents that asks for this account, if any.
+    pub fn new(directory: Directory, account: Option<&str>) -> Server {
+        let engine = Engine::new(Config {
+            cache: CACHE,
+            allow_loopback: true,
+        });
+        let rules = Rules {
+            private: false,
+            loopback: true,
+        };
+        let library = Library::open(engine.clone(), &directory.0, rules).unwrap();
+        let accounts = account.map_or(Accounts::default(), |text| Accounts::parse(text).unwrap());
+        let app = Rc::new(App::new(library, accounts, CACHE as u64));
+        let listener = listen("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = listener.local_addr().unwrap();
+        let served = Rc::clone(&app);
+        spawn_local(async move { accept(listener, None, served).await });
+        Server {
+            app,
+            engine,
+            directory,
+            address,
+        }
+    }
+
+    /// Adds a torrent and a peer that has it. Gives the hash.
+    pub async fn add(&self, torrent: &[u8]) -> String {
+        let (head, _) = self.ask(form(&[], torrent)).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let hash = info_hash(
+            tsr_wire::torrent::Torrent::parse(torrent)
+                .unwrap()
+                .info_bytes,
+        );
+        self.meet_peer(&hash).await;
+        hex(&hash)
+    }
+
+    pub async fn meet_peer(&self, hash: &[u8; 20]) {
+        let peers = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        self.engine.add_peers(hash, [peers.local_addr().unwrap()]);
+        spawn_local(seed(peers));
+    }
+
+    /// One request over a connection of its own.
+    pub async fn ask(&self, request: impl AsRef<[u8]>) -> (String, Vec<u8>) {
+        let mut client = Client::new(self.address).await;
+        client.send(&request).await;
+        let head = client.head().await;
+        let bodiless = request.as_ref().starts_with(b"HEAD");
+        let body = client.body(if bodiless { 0 } else { length(&head) }).await;
+        (head, body)
+    }
+}
+
+/// A server with the show, and the query that names it.
+pub async fn start() -> (Server, String) {
+    let server = Server::new(Directory::new(), None);
+    let hash = server.add(&show()).await;
+    (server, format!("link={hash}"))
+}
+
+pub struct Client<S = TcpStream> {
+    pub stream: S,
+    input: Vec<u8>,
+}
+
+impl Client {
+    pub async fn new(address: SocketAddr) -> Client {
+        Client::over(TcpStream::connect(address).await.unwrap())
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
+    pub fn over(stream: S) -> Client<S> {
+        let input = Vec::new();
+        Client { stream, input }
+    }
+
+    pub async fn send(&mut self, request: impl AsRef<[u8]>) {
+        self.stream.write_all(request.as_ref()).await.unwrap();
+        self.stream.flush().await.unwrap();
+    }
+
+    /// The head of the next response.
+    pub async fn head(&mut self) -> String {
+        loop {
+            if let Some(end) = self.input.windows(4).position(|end| end == b"\r\n\r\n") {
+                let head: Vec<u8> = self.input.drain(..end + 4).collect();
+                return String::from_utf8(head).unwrap();
+            }
+            assert!(self.stream.read_buf(&mut self.input).await.unwrap() > 0);
+        }
+    }
+
+    pub async fn body(&mut self, length: usize) -> Vec<u8> {
+        while self.input.len() < length {
+            assert!(self.stream.read_buf(&mut self.input).await.unwrap() > 0);
+        }
+        self.input.drain(..length).collect()
+    }
+
+    pub async fn is_closed(&mut self) -> bool {
+        let more = self.stream.read_buf(&mut self.input);
+        !more.await.is_ok_and(|n| n > 0)
+    }
+}
+
+pub fn length(head: &str) -> usize {
+    let mut lines = head.lines();
+    let line = lines.find_map(|line| line.strip_prefix("Content-Length: "));
+    line.map_or(0, |length| length.parse().unwrap())
+}

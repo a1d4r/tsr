@@ -1,57 +1,154 @@
 //! What the server can be asked, by the paths of TorrServer.
 
+use std::cell::Cell;
 use std::io;
+use std::rc::Rc;
 
 use tokio::sync::Semaphore;
-use tsr_engine::{Engine, InfoHash, OpenError, Status};
+use tokio::task::spawn_local;
+use tsr_engine::{InfoHash, OpenError};
 use tsr_wire::head::Request;
-use tsr_wire::json::Value;
+use tsr_wire::json::{self, Value};
 use tsr_wire::range::{self, Answer};
 use tsr_wire::{multipart, torrent};
 
-use crate::files;
+use crate::access::{self, Accounts};
+use crate::files::{self, Files};
+use crate::library::{Details, Library};
+use crate::link::{self, Link, decode, hex};
 use crate::server::{Connection, Head};
+use crate::{playlist, preload, status};
 
 /// A form with a torrent file of the largest size, and the rest of the form.
 const MAX_FORM: u64 = torrent::MAX_SIZE as u64 + (1 << 20);
+/// Lampa describes a whole film in `data`.
+const MAX_JSON: u64 = 1 << 20;
+/// Clients look for `MatriX` and the number of the version whose API they may use.
+const VERSION: &str = concat!("MatriX.153 TSR/", env!("CARGO_PKG_VERSION"));
 
 pub struct App {
-    engine: Engine,
+    library: Rc<Library>,
+    accounts: Accounts,
+    /// The limit of the cache in bytes.
+    cache: u64,
     /// Forms are read into memory, so not many at a time.
     uploads: Semaphore,
+    /// How many connections there are.
+    pub connections: Rc<Cell<usize>>,
+}
+
+/// Why a request is not done: a status, and what is told with it.
+struct Refusal(u16, String);
+
+type Outcome<T> = Result<T, Refusal>;
+
+fn refuse<T>(status: u16, text: impl Into<String>) -> Outcome<T> {
+    Err(Refusal(status, text.into()))
 }
 
 impl App {
-    pub fn new(engine: Engine) -> App {
+    pub fn new(library: Library, accounts: Accounts, cache: u64) -> App {
         App {
-            engine,
+            library: Rc::new(library),
+            accounts,
+            cache,
             uploads: Semaphore::new(2),
+            connections: Rc::default(),
         }
     }
 }
 
 /// Answers one request.
 pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Result<()> {
+    if !app.accounts.required() && !access::is_ours(request) {
+        let text = "this name may be a stranger's: \
+                    use the IP address of the server, or start it with --auth";
+        return to.text(403, text).await;
+    }
+    // Browsers ask for leave without the password, so before it is looked at.
+    if request.method == "OPTIONS" {
+        let head = Head::new(204)
+            .header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
+            .header(
+                "Access-Control-Allow-Headers",
+                "Accept, Authorization, Content-Type, Origin, Range, X-Requested-With",
+            )
+            .header("Access-Control-Allow-Private-Network", "true")
+            .header("Access-Control-Max-Age", "43200");
+        return to.respond_head(&head).await;
+    }
     let (path, query) = request
         .target
         .split_once('?')
         .unwrap_or((&request.target, ""));
-    let (allowed, wanted) = match path {
-        "/torrent/upload" => ("POST", request.method == "POST"),
-        _ if path == "/stream" || path.starts_with("/stream/") => (
+    let under = |place: &str| {
+        let rest = path.strip_prefix(place)?;
+        (rest.is_empty() || rest.starts_with('/')).then_some(rest)
+    };
+    let command = match path {
+        "/torrents" | "/torrent/upload" | "/settings" | "/cache" | "/viewed" => true,
+        _ if path == "/echo"
+            || under("/stream").is_some()
+            || under("/play").is_some()
+            || under("/playlist").is_some() =>
+        {
+            false
+        }
+        _ => return to.text(404, "not found").await,
+    };
+    let (allowed, wanted) = match command {
+        true => ("POST", request.method == "POST"),
+        false => (
             "GET, HEAD",
             matches!(request.method.as_str(), "GET" | "HEAD"),
         ),
-        _ => return to.text(404, "not found").await,
     };
     if !wanted {
         let head = Head::new(405).header("Allow", allowed);
         return to.respond(head, b"").await;
     }
-    match path {
-        "/torrent/upload" => upload(app, to, request).await,
-        _ => stream(app, to, request, query).await,
+    let admitted = app.accounts.admit(request);
+    if command && !admitted {
+        return unauthorized(to).await;
     }
+    if path == "/torrent/upload" {
+        return upload(app, to, request).await;
+    }
+    if command {
+        let Some(body) = to.body(request, MAX_JSON).await? else {
+            return Ok(());
+        };
+        // Lampa sends JSON without saying so: the type is not looked at.
+        let outcome = match json::parse(&body) {
+            Ok(body) => match path {
+                "/torrents" => torrents(app, &body).await,
+                "/settings" => settings(app, &body),
+                "/cache" => cache(app, &body),
+                _ => viewed(&body),
+            },
+            Err(text) => refuse(400, text),
+        };
+        return match outcome {
+            Ok(Some(value)) => json(to, 200, &value).await,
+            Ok(None) => to.respond(Head::new(200), b"").await,
+            Err(refusal) => tell(to, refusal).await,
+        };
+    }
+    if path == "/echo" {
+        return to.text(200, VERSION).await;
+    }
+    if let Some(rest) = under("/playlist") {
+        return playlist(app, to, request, rest, query).await;
+    }
+    if let Some(rest) = under("/play") {
+        let (hash, number) = rest
+            .trim_start_matches('/')
+            .split_once('/')
+            .unwrap_or_default();
+        return play(app, to, request, hash, number, admitted).await;
+    }
+    let name = under("/stream").unwrap_or_default();
+    stream(app, to, request, name, query, admitted).await
 }
 
 async fn json(to: &mut Connection, status: u16, value: &Value) -> io::Result<()> {
@@ -66,6 +163,130 @@ async fn error(to: &mut Connection, status: u16, text: &str) -> io::Result<()> {
     json(to, status, &Value::Object(members)).await
 }
 
+async fn tell(to: &mut Connection, Refusal(status, text): Refusal) -> io::Result<()> {
+    match status {
+        401 => unauthorized(to).await,
+        _ if text.is_empty() => to.respond(Head::new(status), b"").await,
+        _ => error(to, status, &text).await,
+    }
+}
+
+async fn unauthorized(to: &mut Connection) -> io::Result<()> {
+    let head = Head::new(401).header(
+        "WWW-Authenticate",
+        "Basic realm=\"Authorization Required\", charset=\"UTF-8\"",
+    );
+    to.respond(head, b"").await
+}
+
+/// A text of a request, empty when there is none.
+fn text(body: &Value, name: &str) -> String {
+    match body.get(name) {
+        Some(Value::String(text)) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+fn details(body: &Value) -> Details {
+    Details {
+        title: text(body, "title"),
+        category: text(body, "category"),
+        poster: text(body, "poster"),
+        data: text(body, "data"),
+    }
+}
+
+/// The torrent a command is about.
+fn named(body: &Value) -> Outcome<Option<InfoHash>> {
+    match text(body, "hash").as_str() {
+        "" => refuse(400, "hash is empty"),
+        hash => Ok(link::hash(hash)),
+    }
+}
+
+async fn torrents(app: &App, body: &Value) -> Outcome<Option<Value>> {
+    let library = &app.library;
+    let failed = |text| Refusal(500, text);
+    match text(body, "action").as_str() {
+        "add" => {
+            let link = text(body, "link").replace("&amp;", "&");
+            if link.is_empty() {
+                return refuse(400, "link is empty");
+            }
+            let bad = |text| Refusal(400, text);
+            let link = Link::parse(&link).map_err(bad)?;
+            // Clients that have the word from a form send it as a text.
+            let save = match body.get("save_to_db") {
+                Some(Value::String(text)) => text == "true",
+                save => save == Some(&Value::Bool(true)),
+            };
+            let added = library.add_link(link, details(body), save).await;
+            Ok(status::full(library, &added.map_err(bad)?))
+        }
+        "get" => {
+            let Some(hash) = named(body)? else {
+                return refuse(404, "");
+            };
+            match library.wake(&hash).await.map_err(failed)? {
+                true => Ok(status::full(library, &hash)),
+                false => refuse(404, ""),
+            }
+        }
+        "list" => {
+            let shown = library.list().into_iter();
+            let shown =
+                shown.filter_map(|(hash, open)| status::torrent(library, &hash, open.as_ref()));
+            Ok(Some(Value::Array(shown.collect())))
+        }
+        "set" => {
+            if let Some(hash) = named(body)? {
+                library.set(&hash, details(body)).await.map_err(failed)?;
+            }
+            Ok(None)
+        }
+        "rem" => {
+            if let Some(hash) = named(body)? {
+                library.remove(&hash).await.map_err(failed)?;
+            }
+            Ok(None)
+        }
+        "drop" => {
+            if let Some(hash) = named(body)? {
+                library.close(&hash);
+            }
+            Ok(None)
+        }
+        other => refuse(400, format!("unknown action: {other:?}")),
+    }
+}
+
+fn settings(app: &App, body: &Value) -> Outcome<Option<Value>> {
+    match text(body, "action").as_str() {
+        "get" => Ok(Some(status::settings(app.cache))),
+        "set" | "def" => refuse(400, "settings are the flags tsr is started with"),
+        _ => refuse(400, "action is empty"),
+    }
+}
+
+fn cache(app: &App, body: &Value) -> Outcome<Option<Value>> {
+    if text(body, "action") != "get" {
+        return refuse(400, "");
+    }
+    match named(body)?.filter(|hash| app.library.knows(hash)) {
+        Some(hash) => Ok(Some(status::cache(&app.library, &hash))),
+        None => refuse(404, ""),
+    }
+}
+
+/// What was watched is not remembered yet.
+fn viewed(body: &Value) -> Outcome<Option<Value>> {
+    match text(body, "action").as_str() {
+        "list" => Ok(Some(Value::Array(Vec::new()))),
+        "set" | "rem" => named(body).map(|_| None),
+        _ => Ok(None),
+    }
+}
+
 /// Adds the torrent files of a form.
 async fn upload(app: &App, to: &mut Connection, request: &Request) -> io::Result<()> {
     let _turn = app.uploads.acquire().await;
@@ -77,11 +298,24 @@ async fn upload(app: &App, to: &mut Connection, request: &Request) -> io::Result
         Ok(parts) => parts,
         Err(text) => return error(to, 400, text).await,
     };
+    let field = |name: &str| {
+        let mut fields = parts.iter().filter(|part| !part.file);
+        let field = fields.find(|part| part.name == name)?;
+        Some(String::from_utf8_lossy(field.data).into_owned())
+    };
+    let details = Details {
+        title: field("title").unwrap_or_default(),
+        category: field("category").unwrap_or_default(),
+        poster: field("poster").unwrap_or_default(),
+        data: field("data").unwrap_or_default(),
+    };
+    let save = field("save").is_some();
     let mut added = Vec::new();
     let mut failed = "a form without a file".to_string();
     for part in parts.iter().filter(|part| part.file) {
-        match app.engine.add(part.data) {
-            Ok(hash) => added.extend(app.engine.status(&hash).map(|status| describe(&status))),
+        let hash = app.library.add_file(part.data, details.clone(), save);
+        match hash.await {
+            Ok(hash) => added.extend(status::full(&app.library, &hash)),
             Err(text) => failed = text,
         }
     }
@@ -92,52 +326,6 @@ async fn upload(app: &App, to: &mut Connection, request: &Request) -> io::Result
     }
 }
 
-/// A torrent as clients of TorrServer know it.
-fn describe(status: &Status) -> Value {
-    let info = &status.info;
-    let files = files::order(info)
-        .into_iter()
-        .zip(1u64..)
-        .map(|(file, id)| {
-            let file = &info.files[file];
-            let path = match info.files.len() {
-                1 => file.path.clone(),
-                _ => format!("{}/{}", info.name, file.path),
-            };
-            Value::Object(vec![
-                ("id".to_string(), id.into()),
-                ("path".to_string(), Value::String(path)),
-                ("length".to_string(), file.length.into()),
-            ])
-        });
-    Value::Object(vec![
-        ("title".to_string(), info.name.as_str().into()),
-        ("name".to_string(), info.name.as_str().into()),
-        ("hash".to_string(), Value::String(hex(&status.hash))),
-        ("torrent_size".to_string(), info.length.into()),
-        ("file_stats".to_string(), Value::Array(files.collect())),
-    ])
-}
-
-fn hex(hash: &InfoHash) -> String {
-    hash.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn unhex(text: &str) -> Option<InfoHash> {
-    let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
-        return None;
-    };
-    let digit = |byte: u8| char::from(byte).to_digit(16);
-    let mut hash = [0; 20];
-    if pairs.len() != hash.len() {
-        return None;
-    }
-    for (byte, &[high, low]) in hash.iter_mut().zip(pairs) {
-        *byte = (digit(high)? << 4 | digit(low)?) as u8;
-    }
-    Some(hash)
-}
-
 /// The value of a parameter of a query; it may be there without one.
 fn parameter<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     query.split('&').find_map(|pair| {
@@ -146,32 +334,217 @@ fn parameter<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-/// Gives a file, or a part of it, as it comes from the peers.
-async fn stream(app: &App, to: &mut Connection, request: &Request, query: &str) -> io::Result<()> {
-    let Some(hash) = parameter(query, "link").and_then(unhex) else {
-        return error(to, 400, "link is empty or wrong").await;
+/// Waits for the files of a torrent.
+async fn ready(library: &Library, hash: InfoHash) -> Outcome<(InfoHash, Rc<Files>)> {
+    match library.wake(&hash).await {
+        Ok(true) => match library.ready(&hash).await {
+            Some(files) => Ok((hash, files)),
+            None => refuse(500, "torrent connection timeout"),
+        },
+        Ok(false) => refuse(404, "torrent not found"),
+        Err(error) => refuse(500, error),
+    }
+}
+
+/// Finds the torrent a link names, adding it if it is new, and waits for its files.
+async fn find(
+    library: Rc<Library>,
+    link: Link,
+    details: Details,
+) -> Outcome<(InfoHash, Rc<Files>)> {
+    let known = match &link {
+        Link::Magnet(hash, _) => Some(*hash).filter(|hash| library.knows(hash)),
+        // Players ask again for every jump: the file is not fetched each time.
+        Link::Url(address) => library.at(address),
     };
-    let Some(status) = app.engine.status(&hash) else {
-        return error(to, 404, "torrent not found").await;
+    let hash = match known {
+        Some(hash) => hash,
+        None => {
+            let added = library.add_link(link, details, false).await;
+            added.map_err(|error| Refusal(400, error))?
+        }
     };
-    let info = &status.info;
-    let order = files::order(info);
-    // TorrServer needs no number for the only file.
-    let number = match order.len() {
-        1 => Some(1),
-        _ => parameter(query, "index").and_then(|number| number.parse::<usize>().ok()),
+    ready(&library, hash).await
+}
+
+/// `/stream`: plays a file, preloads it, lists the files or tells how the torrent is doing.
+async fn stream(
+    app: &App,
+    to: &mut Connection,
+    request: &Request,
+    name: &str,
+    query: &str,
+    admitted: bool,
+) -> io::Result<()> {
+    let has = |name| parameter(query, name).is_some();
+    let value = |name| decode(parameter(query, name).unwrap_or_default()).into_owned();
+    let link = value("link");
+    if link.is_empty() {
+        return error(to, 400, "link should not be empty").await;
+    }
+    let link = match Link::parse(&link) {
+        Ok(link) => link,
+        // Some clients encode the link twice.
+        Err(text) => match Link::parse(&decode(&link)) {
+            Ok(link) => link,
+            Err(_) => return error(to, 400, &text).await,
+        },
     };
-    let Some(number) = number else {
-        return error(to, 400, "\"index\" is empty or wrong").await;
+    if !admitted {
+        // Players have no password, so what is known already can be read without it.
+        let known = matches!(&link, Link::Magnet(hash, _) if app.library.knows(hash));
+        if !known || has("stat") || !(has("play") || has("m3u")) {
+            return unauthorized(to).await;
+        }
+    }
+    let details = Details {
+        title: value("title"),
+        category: value("category"),
+        poster: value("poster"),
+        data: String::new(),
     };
-    let Some(&at) = number.checked_sub(1).and_then(|at| order.get(at)) else {
-        return error(to, 404, "file not found").await;
+    let index = parameter(query, "index").and_then(|number| number.parse::<usize>().ok());
+    let found = find(Rc::clone(&app.library), link, details);
+    let found = match has("preload") && admitted {
+        // It goes on when the client hangs up, and clients do so on purpose.
+        true => {
+            let (library, cache) = (Rc::clone(&app.library), app.cache);
+            let task = spawn_local(async move {
+                let (hash, files) = found.await?;
+                let number = if files.len() == 1 { Some(1) } else { index };
+                let file = files.position(number.unwrap_or(1));
+                if let Some(file) = file
+                    && let Some(task) = preload::start(&library, hash, &files, file, cache)
+                {
+                    let _ = task.await;
+                }
+                Ok((hash, files))
+            });
+            to.wait(task).await?.map_err(io::Error::from)?
+        }
+        false => to.wait(found).await?,
     };
-    if parameter(query, "play").is_none() {
+    let (hash, files) = match found {
+        Ok(found) => found,
+        Err(refusal) => return tell(to, refusal).await,
+    };
+    if has("save")
+        && admitted
+        && let Err(text) = app.library.save(&hash).await
+    {
+        return error(to, 500, &text).await;
+    }
+    if has("stat") {
+        return match status::full(&app.library, &hash) {
+            Some(value) => json(to, 200, &value).await,
+            None => error(to, 404, "torrent not found").await,
+        };
+    }
+    if has("m3u") {
+        return list(to, request, name, &hash, &files, index).await;
+    }
+    if !has("play") {
         return to.respond(Head::new(200), b"").await;
     }
-    let file = &info.files[at];
-    let tag = format!("\"{}-{number}\"", hex(&hash));
+    // TorrServer needs no number for the only file.
+    let number = if files.len() == 1 { Some(1) } else { index };
+    match number {
+        Some(number) => give(app, to, request, &hash, &files, number).await,
+        None => error(to, 400, "\"index\" is empty or wrong").await,
+    }
+}
+
+/// `/play/hash/number`: a file of a known torrent.
+async fn play(
+    app: &App,
+    to: &mut Connection,
+    request: &Request,
+    hash: &str,
+    number: &str,
+    admitted: bool,
+) -> io::Result<()> {
+    let hash = match link::hash(hash).filter(|hash| app.library.knows(hash)) {
+        Some(hash) => hash,
+        None if !admitted => return unauthorized(to).await,
+        None => return error(to, 404, "torrent not found").await,
+    };
+    let files = match to.wait(ready(&app.library, hash)).await? {
+        Ok((_, files)) => files,
+        Err(refusal) => return tell(to, refusal).await,
+    };
+    let number = if files.len() == 1 {
+        Ok(1)
+    } else {
+        number.parse()
+    };
+    match number {
+        Ok(number) => give(app, to, request, &hash, &files, number).await,
+        Err(_) => error(to, 400, "file \"index\" is wrong").await,
+    }
+}
+
+/// `/playlist?hash=`: the files of a known torrent, to anyone, as in TorrServer.
+async fn playlist(
+    app: &App,
+    to: &mut Connection,
+    request: &Request,
+    name: &str,
+    query: &str,
+) -> io::Result<()> {
+    let hash = parameter(query, "hash").unwrap_or_default();
+    if hash.is_empty() {
+        return error(to, 400, "hash is empty").await;
+    }
+    let Some(hash) = link::hash(hash).filter(|hash| app.library.knows(hash)) else {
+        return error(to, 404, "torrent not found").await;
+    };
+    let from = parameter(query, "index").and_then(|number| number.parse().ok());
+    match to.wait(ready(&app.library, hash)).await? {
+        Ok((_, files)) => list(to, request, name, &hash, &files, from).await,
+        Err(refusal) => tell(to, refusal).await,
+    }
+}
+
+async fn list(
+    to: &mut Connection,
+    request: &Request,
+    name: &str,
+    hash: &InfoHash,
+    files: &Files,
+    from: Option<usize>,
+) -> io::Result<()> {
+    let origin = playlist::origin(request, to.is_secret());
+    let body = playlist::write(files, &hex(hash), &origin, from);
+    let name = decode(name).replace(|c: char| c == '/' || c == '"' || c.is_control(), "");
+    let name = match name.to_ascii_lowercase() {
+        lower if lower.is_empty() => format!("{}.m3u", files.info.name.replace('"', "")),
+        lower if lower.ends_with(".m3u") || lower.ends_with(".m3u8") => name,
+        _ => format!("{name}.m3u"),
+    };
+    let head = Head::new(200)
+        .header("Content-Type", "audio/x-mpegurl")
+        .header(
+            "Content-Disposition",
+            format!("attachment; filename=\"{name}\""),
+        );
+    to.respond(head, body.as_bytes()).await
+}
+
+/// Gives a file, or a part of it, as it comes from the peers.
+async fn give(
+    app: &App,
+    to: &mut Connection,
+    request: &Request,
+    hash: &InfoHash,
+    files: &Files,
+    number: usize,
+) -> io::Result<()> {
+    let Some(at) = files.position(number) else {
+        let text = format!("file with id {number} not found");
+        return to.text(404, &text).await;
+    };
+    let file = &files.info.files[at];
+    let tag = format!("\"{}-{number}\"", hex(hash));
     let common = |status| {
         Head::new(status)
             .header("Accept-Ranges", "bytes")
@@ -205,7 +578,7 @@ async fn stream(app: &App, to: &mut Connection, request: &Request, query: &str) 
         head.length = part.end - part.start;
         return to.respond_head(&head).await;
     }
-    match app.engine.open(&hash, at, part).await {
+    match app.library.engine.open(hash, at, part).await {
         Ok(reader) => to.stream(head, reader).await,
         Err(OpenError::NotFound) => error(to, 404, "torrent not found").await,
         Err(OpenError::Busy) => {
@@ -213,5 +586,451 @@ async fn stream(app: &App, to: &mut Connection, request: &Request, query: &str) 
             to.respond(head, OpenError::Busy.to_string().as_bytes())
                 .await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stand::{Directory, LENGTH, Server, form, length, post, run, show, start, torrent};
+    use std::cell::RefCell;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::time::sleep;
+    use tsr_wire::torrent::{Torrent, info_hash};
+
+    /// The torrent TorrServer was asked about.
+    fn season() -> Vec<u8> {
+        torrent(
+            "Show 100% Pure",
+            &[
+                ("s1/Show S01E10.mkv", 100_000),
+                ("s1/Show S01E1.mkv", 120_000),
+                ("s1/Show S01E1.rus.mka", 20_000),
+                ("s1/Show S01E2.mp4", 50_000),
+                ("readme.txt", 10_000),
+            ],
+        )
+    }
+
+    /// A site with one torrent file. Gives its address.
+    async fn site(file: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        spawn_local(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    stream.read_buf(&mut head).await.unwrap();
+                }
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", file.len());
+                stream.write_all(head.as_bytes()).await.unwrap();
+                stream.write_all(&file).await.unwrap();
+            }
+        });
+        format!("http://{address}")
+    }
+
+    fn field<'a>(value: &'a Value, name: &str) -> &'a str {
+        match value.get(name) {
+            Some(Value::String(text)) => text,
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    /// Numbers that say how the stand does, not what the server is.
+    const VARIES: [&str; 24] = [
+        "timestamp",
+        "stat",
+        "stat_string",
+        "loaded_size",
+        "preloaded_bytes",
+        "preload_size",
+        "download_speed",
+        "upload_speed",
+        "total_peers",
+        "pending_peers",
+        "active_peers",
+        "connected_seeders",
+        "half_open_peers",
+        "bytes_read",
+        "bytes_read_data",
+        "bytes_read_useful_data",
+        "bytes_written",
+        "chunks_read",
+        "chunks_read_useful",
+        "pieces_dirtied_good",
+        "Capacity",
+        "Filled",
+        "Size",
+        "Priority",
+    ];
+
+    /// Whether ours says all that theirs says, in values of the same kinds, and adds no name that
+    /// is not one of theirs.
+    fn same(theirs: &Value, ours: &Value, at: &str) {
+        match (theirs, ours) {
+            (Value::Object(want), Value::Object(have)) => {
+                for (name, value) in want {
+                    let at = format!("{at}.{name}");
+                    match ours.get(name) {
+                        Some(ours) if VARIES.contains(&name.as_str()) => {
+                            let kind = std::mem::discriminant::<Value>;
+                            assert_eq!(kind(ours), kind(value), "{at}");
+                        }
+                        Some(ours) => same(value, ours, &at),
+                        // Which pieces are there depends on what was read.
+                        None => assert!(
+                            VARIES.contains(&name.as_str()) || at.contains(".Pieces."),
+                            "{at} is missing"
+                        ),
+                    }
+                }
+                for (name, _) in have {
+                    let named = theirs.get(name).is_some() || VARIES.contains(&name.as_str());
+                    assert!(named, "{at}.{name} is ours alone");
+                }
+            }
+            (Value::Array(theirs), Value::Array(ours)) => {
+                assert_eq!(theirs.len(), ours.len(), "{at}");
+                for (theirs, ours) in theirs.iter().zip(ours) {
+                    same(theirs, ours, at);
+                }
+            }
+            _ => assert_eq!(theirs, ours, "{at}"),
+        }
+    }
+
+    /// Asks what TorrServer was once asked and compares the answers with those it gave.
+    async fn replay(recorded: &str, account: Option<&str>) {
+        let Ok(Value::Array(exchanges)) = json::parse(recorded.as_bytes()) else {
+            panic!("the record cannot be read");
+        };
+        let server = Server::new(Directory::new(), account);
+        let file = season();
+        let info = info_hash(Torrent::parse(&file).unwrap().info_bytes);
+        let hash = hex(&info);
+        let site = site(file.clone()).await;
+        let tag = RefCell::new(String::new());
+        for exchange in &exchanges {
+            let Some(Value::Array(request)) = exchange.get("request") else {
+                panic!("an exchange without a request");
+            };
+            let [
+                Value::String(method),
+                Value::String(target),
+                Value::Array(headers),
+                body,
+            ] = &request[..]
+            else {
+                panic!("malformed request");
+            };
+            let fill = |text: &str| {
+                text.replace("HASH", &hash)
+                    .replace("SITE", &site)
+                    .replace("ETAG", &tag.borrow())
+                    .replace("HOST", &server.address.to_string())
+            };
+            let shown = format!("{method} {target} {headers:?} {body:?}");
+            let wire = match body {
+                Value::String(body) if body == "torrent" => {
+                    let fields = [
+                        ("save", "true"),
+                        ("title", "My show"),
+                        ("category", "tv"),
+                        ("data", "{\"a\":\"<b>\"}"),
+                    ];
+                    form(&fields, &file)
+                }
+                _ => {
+                    let mut wire = format!("{method} {} HTTP/1.1\r\n", fill(target));
+                    wire += &format!("Host: {}\r\n", server.address);
+                    let mut chunked = false;
+                    for header in headers {
+                        let Value::String(header) = header else {
+                            panic!("malformed header");
+                        };
+                        chunked |= header.starts_with("Transfer");
+                        wire += &format!("{}\r\n", fill(header));
+                    }
+                    let body = match body {
+                        Value::String(body) => fill(body),
+                        _ => String::new(),
+                    };
+                    if !chunked {
+                        wire += &format!("Content-Length: {}\r\n", body.len());
+                    }
+                    format!("{wire}\r\n{body}").into_bytes()
+                }
+            };
+            let (head, body) = server.ask(&wire).await;
+            server.meet_peer(&info).await;
+            let ours = exchange.get("ours");
+            let status = ours.unwrap_or(exchange).get("status").unwrap();
+            let Value::Number(status) = status else {
+                panic!("malformed status");
+            };
+            assert!(
+                head.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{shown}\n{head}"
+            );
+            let header = |name: &str| {
+                head.lines().find_map(|line| {
+                    let (key, value) = line.split_once(": ")?;
+                    key.eq_ignore_ascii_case(name).then_some(value)
+                })
+            };
+            if let Some(found) = header("etag") {
+                tag.replace(found.to_string());
+            }
+            if ours.is_some() {
+                continue;
+            }
+            let good = matches!(&**status, "200" | "206" | "204");
+            let Some(Value::Object(headers)) = exchange.get("headers") else {
+                panic!("an answer without headers");
+            };
+            for (name, value) in headers {
+                let Value::String(value) = value else {
+                    panic!("malformed header");
+                };
+                match name.as_str() {
+                    "www-authenticate" => assert!(header(name).is_some(), "{shown}\n{head}"),
+                    // What an error says is for people.
+                    "content-type" | "content-length" if !good => {}
+                    "content-type" if target == "/echo" => {}
+                    "content-length" if target == "/echo" => {}
+                    _ => assert_eq!(header(name), Some(value.as_str()), "{shown}\n{head}"),
+                }
+            }
+            let text = || String::from_utf8(body.clone()).unwrap();
+            match exchange.get("body").unwrap() {
+                Value::String(theirs) => {
+                    if let Some(sum) = theirs.strip_prefix("sha1 ") {
+                        let ours = format!("{} {}", hex(&info_hash(&body)), body.len());
+                        assert_eq!(sum, ours, "{shown}");
+                    } else if target == "/echo" {
+                        assert!(text().starts_with(theirs.as_str()), "{}", text());
+                    } else if good {
+                        assert_eq!(text(), fill(theirs), "{shown}");
+                    }
+                }
+                theirs => {
+                    let ours = json::parse(&body);
+                    let ours = ours.unwrap_or_else(|_| panic!("{shown}\n{}", text()));
+                    let mut wanted = String::new();
+                    theirs.write(&mut wanted);
+                    let theirs = json::parse(fill(&wanted).as_bytes()).unwrap();
+                    if theirs.get("error").is_some() {
+                        assert!(ours.get("error").is_some(), "{shown}\n{}", text());
+                    } else if target == "/settings" {
+                        let Value::Object(ours) = &ours else {
+                            panic!("{}", text());
+                        };
+                        for (name, value) in ours {
+                            let theirs = theirs.get(name).map(std::mem::discriminant);
+                            let ours = std::mem::discriminant(value);
+                            assert_eq!(theirs, Some(ours), "{name}");
+                        }
+                    } else {
+                        same(&theirs, &ours, &shown);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn answers_are_those_of_torrserver() {
+        run(replay(include_str!("../tests/torrserver.json"), None));
+        let recorded = include_str!("../tests/torrserver-auth.json");
+        run(replay(recorded, Some("me:se:cret")));
+    }
+
+    async fn command(server: &Server, path: &str, body: &str) -> Value {
+        let (head, body) = server.ask(post(path, body)).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        match body.is_empty() {
+            true => Value::Null,
+            false => json::parse(&body).unwrap(),
+        }
+    }
+
+    fn number(value: &Value, name: &str) -> u64 {
+        match value.get(name) {
+            None => 0,
+            Some(Value::Number(number)) => number.parse().unwrap(),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_preload_goes_on_without_its_client() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let file = show();
+            let (head, _) = server.ask(form(&[], &file)).await;
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+            let info = info_hash(Torrent::parse(&file).unwrap().info_bytes);
+            let link = format!("/stream/a?link={}&index=1", hex(&info));
+            // No peer has come yet, so the client leaves before anything is there.
+            let mut client = crate::stand::Client::new(server.address).await;
+            let request = format!("GET {link}&preload HTTP/1.1\r\n\r\n");
+            client.send(&request).await;
+            sleep(Duration::from_millis(50)).await;
+            drop(client);
+            let stat = format!("GET {link}&stat HTTP/1.1\r\n\r\n");
+            let (_, body) = server.ask(&stat).await;
+            let status = json::parse(&body).unwrap();
+            assert_eq!(number(&status, "stat"), 2);
+            assert_eq!(number(&status, "preload_size"), LENGTH as u64 - 100_000);
+            assert_eq!(number(&status, "preloaded_bytes"), 0);
+            // A second preload has nothing to wait for.
+            let (head, body) = server.ask(&request).await;
+            assert!(
+                head.starts_with("HTTP/1.1 200") && body.is_empty(),
+                "{head}"
+            );
+            server.meet_peer(&info).await;
+            loop {
+                let (_, body) = server.ask(&stat).await;
+                let status = json::parse(&body).unwrap();
+                if number(&status, "stat") == 3 {
+                    let ready = number(&status, "preloaded_bytes");
+                    assert!(ready >= number(&status, "preload_size"), "{ready}");
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        });
+    }
+
+    #[test]
+    fn saved_torrents_outlive_the_server() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let hash = {
+                let fields = [
+                    ("save", ""),
+                    ("title", "Мой <show>"),
+                    ("poster", "http://p/1"),
+                ];
+                let (_, body) = server.ask(form(&fields, &show())).await;
+                field(&json::parse(&body).unwrap(), "hash").to_string()
+            };
+            let (_, other) = server.ask(form(&[], &season())).await;
+            let other = json::parse(&other).unwrap();
+            let directory = &server.directory.0;
+            let file = directory.join(&hash).with_extension("torrent");
+            let bytes = std::fs::read(&file).unwrap();
+            let saved = Torrent::parse(&bytes).unwrap();
+            assert_eq!(saved.trackers, [["http://127.0.0.1:1/announce?key"]]);
+            // What does not belong there does no harm.
+            for (name, bytes) in [
+                ("a.torrent", &b"junk"[..]),
+                ("b.torrent", &bytes[..]),
+                ("c.torrent.tmp", &bytes[..100]),
+                (&format!("{}.torrent", "0".repeat(40)), &bytes[..200]),
+            ] {
+                std::fs::write(directory.join(name), bytes).unwrap();
+            }
+
+            let again = Server::new(Directory(directory.clone()), None);
+            let list = r#"{"action":"list"}"#;
+            let shown = command(&again, "/torrents", list).await;
+            let Value::Array(shown) = &shown else {
+                panic!("{shown:?}");
+            };
+            assert_eq!(shown.len(), 1, "{shown:?}");
+            assert_eq!(field(&shown[0], "hash"), hash);
+            assert_eq!(field(&shown[0], "title"), "Мой <show>");
+            assert_eq!(field(&shown[0], "poster"), "http://p/1");
+            assert!(field(&shown[0], "data").starts_with(r#"{"TorrServer":{"Files":[{"id":1,"#));
+            assert_eq!(number(&shown[0], "stat"), 5);
+            assert_eq!(number(&shown[0], "torrent_size"), LENGTH as u64);
+            assert!(
+                again.engine.list().is_empty(),
+                "nobody has asked for it yet"
+            );
+
+            let set = format!(r#"{{"action":"set","hash":"{hash}","category":"tv"}}"#);
+            command(&again, "/torrents", &set).await;
+            assert!(again.engine.list().is_empty());
+            let get = format!(r#"{{"action":"get","hash":"{hash}"}}"#);
+            let status = command(&again, "/torrents", &get).await;
+            assert_eq!(field(&status, "title"), "Show");
+            assert_eq!(field(&status, "category"), "tv");
+            assert!(
+                matches!(status.get("file_stats"), Some(Value::Array(files)) if files.len() == 2)
+            );
+            let get = format!(r#"{{"action":"get","hash":"{}"}}"#, field(&other, "hash"));
+            let (head, _) = again.ask(post("/torrents", &get)).await;
+            assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+
+            let info = link::hash(&hash).unwrap();
+            again.meet_peer(&info).await;
+            let play = format!("GET /play/{hash}/2 HTTP/1.1\r\nRange: bytes=0-7\r\n\r\n");
+            let (_, body) = again.ask(play).await;
+            assert_eq!(body, [0, 0, 0, 0, 0, 0, 0, 1]);
+
+            let remove = format!(r#"{{"action":"rem","hash":"{hash}"}}"#);
+            command(&again, "/torrents", &remove).await;
+            assert!(!file.exists());
+            assert_eq!(
+                command(&again, "/torrents", list).await,
+                Value::Array(Vec::new())
+            );
+        });
+    }
+
+    #[test]
+    fn torrents_nobody_uses_or_saved_are_forgotten() {
+        run(async {
+            let (server, link) = start().await;
+            let hash = link::hash(&link["link=".len()..]).unwrap();
+            // The engine does so once nobody has asked for a while.
+            server.engine.close(&hash);
+            let list = r#"{"action":"list"}"#;
+            let shown = command(&server, "/torrents", list).await;
+            assert_eq!(shown, Value::Array(Vec::new()));
+            // A player that was paused comes back to it all the same.
+            let play =
+                format!("GET /stream?{link}&index=2&play HTTP/1.1\r\nRange: bytes=4-7\r\n\r\n");
+            assert_eq!(server.ask(&play).await.1, [0, 0, 0, 1]);
+            server.engine.close(&hash);
+            server.ask(form(&[], &season())).await;
+            assert_eq!(server.engine.list().len(), 1);
+            let play = format!("GET /play/{}/1 HTTP/1.1\r\n\r\n", hex(&hash));
+            assert!(server.ask(&play).await.0.starts_with("HTTP/1.1 404"));
+        });
+    }
+
+    #[test]
+    fn a_link_to_a_file_is_fetched_once() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let site = site(season()).await;
+            let query = format!("link={}&index=1&play", site.replace(':', "%3A"));
+            let head = format!("HEAD /stream?{query} HTTP/1.1\r\n\r\n");
+            let (answer, _) = server.ask(&head).await;
+            assert_eq!(length(&answer), 10_000, "{answer}");
+            let hash = server.engine.list()[0].hash;
+            let library = |link: &str| {
+                let request = format!("GET /stream?link={link}&stat HTTP/1.1\r\n\r\n");
+                server.ask(request)
+            };
+            let twice = site.replace(':', "%253A").replace('/', "%252F");
+            for link in [&site, &twice, &hex(&hash)] {
+                let (_, body) = library(link).await;
+                let status = json::parse(&body).unwrap();
+                assert_eq!(field(&status, "hash"), hex(&hash));
+            }
+            for link in ["http://127.0.0.1:1/", "http://192.168.1.1/a.torrent"] {
+                let (head, _) = library(link).await;
+                assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+            }
+        });
     }
 }
