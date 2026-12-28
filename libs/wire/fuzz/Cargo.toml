@@ -86,6 +86,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "mse_accept"
+path = "fuzz_targets/mse_accept.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "multipart"
 path = "fuzz_targets/multipart.rs"
 test = false

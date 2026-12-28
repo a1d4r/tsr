@@ -1,10 +1,11 @@
-//! Message stream encryption: the obfuscated handshake and RC4, on the side that connects.
+//! Message stream encryption: the obfuscated handshake and RC4.
 //!
 //! It hides the protocol from simple filters and keeps no secrets, so nothing here takes care to
 //! run in constant time.
 //!
-//! [`begin`] gives the first bytes to send, [`Begun::answer`] takes the peer's key and gives the
-//! next, and [`Offered::finish`] reads what the peer chose.
+//! On the side that connects [`begin`] gives the first bytes to send, [`Begun::answer`] takes the
+//! peer's key and gives the next, and [`Offered::finish`] reads what the peer chose. On the other
+//! side [`accept`] takes the peer's key and gives ours, and [`Accepting::finish`] chooses.
 
 use sha1::{Digest, Sha1};
 
@@ -16,9 +17,14 @@ pub const KEY: usize = 96;
 pub const MAX_PAD: usize = 512;
 /// The most bytes that come between the peer's key and its stream.
 pub const MAX_CHOICE: usize = MAX_PAD + VC.len() + CHOICE + MAX_PAD;
+/// The most bytes taken of what a peer sends along with its offer: its first messages.
+const MAX_FIRST: usize = 8 << 10;
+/// The most bytes that come between the peer's key and its stream when it is the peer that
+/// connects.
+pub const MAX_OFFER: usize = MAX_PAD + 40 + VC.len() + CHOICE + MAX_PAD + 2 + MAX_FIRST;
 
 const VC: [u8; 8] = [0; 8];
-/// The method chosen and the length of the padding.
+/// The methods and the length of the padding.
 const CHOICE: usize = 6;
 const PLAIN: u32 = 1;
 const RC4: u32 = 2;
@@ -54,8 +60,8 @@ impl Begun {
         let shared = power(key, &self.secret);
         let torrent = &handshake.info_hash;
         let mut cipher = Cipher {
-            send: Rc4::new(&hash(&[b"keyA", &shared, torrent])),
-            receive: Rc4::new(&hash(&[b"keyB", &shared, torrent])),
+            send: Rc4::of(b"keyA", &shared, torrent),
+            receive: Rc4::of(b"keyB", &shared, torrent),
         };
         let mut out = hash(&[b"req1", &shared]).to_vec();
         let (which, mask) = (hash(&[b"req2", torrent]), hash(&[b"req3", &shared]));
@@ -103,15 +109,10 @@ impl Offered {
         let mut cipher = self.cipher.clone();
         let mut mark = VC;
         cipher.receive.apply(&mut mark);
-        let window = &input[..input.len().min(MAX_PAD + mark.len())];
-        let Some(pad) = window.windows(mark.len()).position(|bytes| bytes == mark) else {
-            return if window.len() == MAX_PAD + mark.len() {
-                Err("no answer to the encrypted handshake")
-            } else {
-                Ok(None)
-            };
+        let Some(rest) = after(input, &mark)? else {
+            return Ok(None);
         };
-        let rest = &input[pad + mark.len()..];
+        let start = input.len() - rest.len();
         let Some(&(mut choice)) = rest.first_chunk::<CHOICE>() else {
             return Ok(None);
         };
@@ -131,8 +132,123 @@ impl Offered {
         }
         cipher.receive.apply(&mut [0; MAX_PAD][..last]);
         Ok(Some(Agreed {
-            used: pad + mark.len() + CHOICE + last,
+            used: start + CHOICE + last,
             cipher: encrypted.then_some(cipher),
+        }))
+    }
+}
+
+/// What follows `mark`, which comes after padding of unknown length. `None` if it has not come
+/// yet.
+fn after<'a>(input: &'a [u8], mark: &[u8]) -> Result<Option<&'a [u8]>, &'static str> {
+    let most = MAX_PAD + mark.len();
+    let window = &input[..input.len().min(most)];
+    match window.windows(mark.len()).position(|bytes| bytes == mark) {
+        Some(pad) => Ok(Some(&input[pad + mark.len()..])),
+        None if window.len() == most => Err("no encrypted handshake"),
+        None => Ok(None),
+    }
+}
+
+/// Goes on with a handshake the peer began with `key`, the first [`KEY`] bytes from it. `secret`
+/// and `pad` are as in [`begin`]. Gives what to send.
+pub fn accept(secret: [u8; 20], key: &[u8; KEY], pad: &[u8]) -> (Accepting, Vec<u8>) {
+    let shared = power(key, &secret);
+    let (_, out) = begin(secret, pad);
+    (Accepting { shared }, out)
+}
+
+/// A handshake that waits for the peer's offer.
+#[derive(Clone, Debug)]
+pub struct Accepting {
+    shared: [u8; KEY],
+}
+
+/// A handshake the peer began, at its end.
+#[derive(Clone)]
+pub struct Accepted {
+    pub info_hash: [u8; 20],
+    pub agreed: Agreed,
+    /// The start of the peer's stream, in the open.
+    pub first: Vec<u8>,
+    /// What to send before our own stream, as it is.
+    pub reply: Vec<u8>,
+}
+
+impl Accepting {
+    /// Reads the peer's offer from all that came after its key, and takes the plain stream if it
+    /// has the choice. `torrents` are the hashes of those we have. `None` means that more is
+    /// needed, never once there are [`MAX_OFFER`] bytes. `pad` is as in [`begin`].
+    pub fn finish(
+        &self,
+        input: &[u8],
+        torrents: impl IntoIterator<Item = [u8; 20]>,
+        pad: &[u8],
+    ) -> Result<Option<Accepted>, &'static str> {
+        let shared = &self.shared;
+        let Some(rest) = after(input, &hash(&[b"req1", shared]))? else {
+            return Ok(None);
+        };
+        let Some((which, rest)) = rest.split_first_chunk::<20>() else {
+            return Ok(None);
+        };
+        let mask = hash(&[b"req3", shared]);
+        let which: [u8; 20] = std::array::from_fn(|at| which[at] ^ mask[at]);
+        let info_hash = torrents
+            .into_iter()
+            .find(|torrent| hash(&[b"req2", torrent]) == which)
+            .ok_or("another torrent")?;
+        let mut cipher = Cipher {
+            send: Rc4::of(b"keyB", shared, &info_hash),
+            receive: Rc4::of(b"keyA", shared, &info_hash),
+        };
+        let mut start = input.len() - rest.len();
+        // The parts come one after another in the encrypted stream.
+        let mut next = |length| {
+            let mut part = input.get(start..start + length)?.to_vec();
+            cipher.receive.apply(&mut part);
+            start += length;
+            Some(part)
+        };
+        let Some(offer) = next(VC.len() + CHOICE) else {
+            return Ok(None);
+        };
+        if offer[..VC.len()] != VC {
+            return Err("malformed encrypted handshake");
+        }
+        let encrypted = match offer[VC.len() + 3] {
+            methods if u32::from(methods) & PLAIN != 0 => false,
+            methods if u32::from(methods) & RC4 != 0 => true,
+            _ => return Err("no encryption method known"),
+        };
+        let mut length = usize::from(u16::from_be_bytes([offer[12], offer[13]]));
+        if length > MAX_PAD {
+            return Err("padding of the encrypted handshake too long");
+        }
+        let Some(tail) = next(length + 2) else {
+            return Ok(None);
+        };
+        length = usize::from(u16::from_be_bytes([tail[length], tail[length + 1]]));
+        if length > MAX_FIRST {
+            return Err("too much sent along with the encrypted handshake");
+        }
+        let Some(first) = next(length) else {
+            return Ok(None);
+        };
+        let pad = padding(pad);
+        let mut reply = VC.to_vec();
+        reply.extend_from_slice(&(if encrypted { RC4 } else { PLAIN }).to_be_bytes());
+        reply.extend_from_slice(&(pad.len() as u16).to_be_bytes());
+        reply.extend_from_slice(pad);
+        cipher.send.apply(&mut reply);
+        Ok(Some(Accepted {
+            info_hash,
+            agreed: Agreed {
+                used: start,
+                cipher: encrypted.then_some(cipher),
+            },
+            first,
+            reply,
         }))
     }
 }
@@ -248,6 +364,11 @@ pub struct Rc4 {
 }
 
 impl Rc4 {
+    /// The cipher of one direction.
+    fn of(name: &[u8], shared: &[u8; KEY], torrent: &[u8; 20]) -> Rc4 {
+        Rc4::new(&hash(&[name, shared, torrent]))
+    }
+
     pub fn new(key: &[u8; 20]) -> Rc4 {
         let mut state = std::array::from_fn(|at| at as u32);
         let mut j = 0u8;
@@ -413,6 +534,87 @@ mod tests {
         let (offered, ..) = shake(&peer(0, choice(RC4, 0)), [0, 0]);
         assert!(offered.finish(&[1; MAX_PAD + 7]).unwrap().is_none());
         assert!(offered.finish(&[1; MAX_PAD + 8]).is_err());
+    }
+
+    /// The start of a connection to us: the hello, and with the key we answered with, the offer.
+    fn offer(pads: [usize; 2]) -> (Accepting, Vec<u8>, Offered) {
+        let (begun, hello) = begin([0x5a; 20], &vec![1; pads[0]]);
+        let key = hello.first_chunk().unwrap();
+        let (accepting, answer) = accept([0x33; 20], key, &[3; 9]);
+        assert_eq!(answer.len(), KEY + 9);
+        let key = answer.first_chunk().unwrap();
+        let (offered, offer) = begun.answer(key, &ours(), &vec![2; pads[1]]);
+        (accepting, [&hello[KEY..], &offer].concat(), offered)
+    }
+
+    const TORRENTS: [[u8; 20]; 2] = [[6; 20], [7; 20]];
+
+    #[test]
+    fn both_sides_come_to_the_same_end() {
+        for pads in [[0, 0], [MAX_PAD, MAX_PAD], [3, 50]] {
+            let (accepting, input, offered) = offer(pads);
+            for end in 0..input.len() {
+                let early = accepting.finish(&input[..end], TORRENTS, &[]);
+                assert!(early.unwrap().is_none(), "{end}");
+            }
+            let more = [&input[..], b"more"].concat();
+            let accepted = accepting.finish(&more, TORRENTS, &[5; 7]);
+            let accepted = accepted.unwrap().unwrap();
+            assert_eq!(accepted.info_hash, ours().info_hash);
+            assert_eq!(accepted.first, ours().encode());
+            assert_eq!(accepted.agreed.used, input.len());
+            // We offer both ways, and the plain one costs less.
+            assert!(accepted.agreed.cipher.is_none());
+            let reply = [&[3; 9], &accepted.reply[..]].concat();
+            let agreed = offered.finish(&reply).unwrap().unwrap();
+            assert_eq!((agreed.used, agreed.cipher.is_some()), (reply.len(), false));
+        }
+    }
+
+    /// Changes the methods in an offer without padding.
+    fn with_methods(input: &mut [u8], methods: u32) {
+        for (at, byte) in methods.to_be_bytes().into_iter().enumerate() {
+            input[40 + VC.len() + at] ^= byte ^ [0, 0, 0, 3][at];
+        }
+    }
+
+    #[test]
+    fn a_peer_that_wants_encryption_gets_it() {
+        let (accepting, mut input, offered) = offer([0, 0]);
+        with_methods(&mut input, RC4);
+        let accepted = accepting.finish(&input, TORRENTS, &[]).unwrap().unwrap();
+        let theirs = offered.finish(&accepted.reply).unwrap().unwrap().cipher;
+        let (mut ours, mut theirs) = (accepted.agreed.cipher.unwrap(), theirs.unwrap());
+        for (from, to) in [
+            (&mut ours.send, &mut theirs.receive),
+            (&mut theirs.send, &mut ours.receive),
+        ] {
+            let mut stream = *b"what is said next";
+            from.apply(&mut stream);
+            to.apply(&mut stream);
+            assert_eq!(&stream, b"what is said next");
+        }
+    }
+
+    #[test]
+    fn bad_offers_are_refused() {
+        let (accepting, input, _) = offer([0, 0]);
+        assert!(accepting.finish(&input, [[6; 20]], &[]).is_err());
+        for methods in [0, 4] {
+            let mut input = input.clone();
+            with_methods(&mut input, methods);
+            assert!(accepting.finish(&input, TORRENTS, &[]).is_err());
+        }
+        // The mark, the length of the padding, and that of what follows.
+        for at in [40, 52, 54] {
+            let mut input = input.clone();
+            input[at] ^= 0xff;
+            assert!(accepting.finish(&input, TORRENTS, &[]).is_err(), "{at}");
+        }
+        let noise = [1; MAX_PAD + 20];
+        assert!(accepting.finish(&noise, TORRENTS, &[]).is_err());
+        let early = accepting.finish(&noise[1..], TORRENTS, &[]);
+        assert!(early.unwrap().is_none());
     }
 
     #[test]
