@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+sha1 = { version = "0.11", default-features = false }
 tsr-wire = { path = ".." }
 
 [workspace]
@@ -66,6 +67,13 @@ bench = false
 [[bin]]
 name = "metadata"
 path = "fuzz_targets/metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mse"
+path = "fuzz_targets/mse.rs"
 test = false
 doc = false
 bench = false
