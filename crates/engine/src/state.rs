@@ -100,6 +100,9 @@ pub enum Source {
 }
 
 pub struct Address {
+    /// The same for every connection, so that a peer found out later cannot have escaped by a new
+    /// one.
+    id: PeerId,
     source: Source,
     task: Option<AbortHandle>,
     /// Which attempt the task is.
@@ -279,7 +282,9 @@ impl Shared {
             if let Some(known) = torrent.addresses.get_mut(&peer) {
                 known.source = known.source.min(source);
             } else if torrent.has_room_for(source) {
+                state.last_peer = state.last_peer.wrapping_add(1);
                 let address = Address {
+                    id: state.last_peer,
                     source,
                     task: None,
                     attempt: 0,
@@ -389,8 +394,7 @@ impl State {
         let torrent = self.torrents.get_mut(&id).filter(|torrent| torrent.open)?;
         let entry = torrent.addresses.get_mut(&address)?;
         (entry.failures, entry.worked) = (0, false);
-        self.last_peer = self.last_peer.wrapping_add(1);
-        let peer = self.last_peer;
+        let peer = entry.id;
         torrent.peers.insert(peer, Default::default());
         let link = Link {
             address,
@@ -500,8 +504,8 @@ impl Torrent {
 
     /// Leaves a peer that sent wrong bytes, for good.
     pub fn ban(&mut self, id: TorrentId, peer: PeerId, cache: &mut Cache, now: Instant) {
-        let link = self.links.get(&peer).map(|link| link.address);
-        if let Some(address) = link.and_then(|address| self.addresses.get_mut(&address)) {
+        let mut addresses = self.addresses.values_mut();
+        if let Some(address) = addresses.find(|address| address.id == peer) {
             address.banned = true;
         }
         self.disconnect(id, peer, cache, now);

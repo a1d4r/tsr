@@ -551,6 +551,42 @@ fn a_peer_that_repeats_unchoke_does_not_get_every_request() {
 }
 
 #[test]
+fn a_liar_among_honest_peers_is_left_alone() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(&torrent(&film, "")).unwrap();
+        let far = Duration::from_millis(5);
+        let good = Manner {
+            far,
+            ..Manner::default()
+        };
+        let liar = Manner { lies: true, ..good };
+        let (peer, connections) = seed(&film, liar).await;
+        engine.add_peers(&hash, [peer]);
+        swarm(&film, &engine, &hash, &[good; 4]).await;
+        // Not all that comes before the liar is found is right, so the bytes are looked at after.
+        let mut at = 0;
+        let mut cut = 0;
+        while at < LENGTH {
+            let mut reader = open(&engine, &hash, at..LENGTH).await;
+            while reader.left() > 0 && reader.ready().await.is_ok() {
+                at += reader
+                    .give(|parts| Ok(parts.iter().map(|part| part.len()).sum()))
+                    .unwrap();
+            }
+            cut += usize::from(at < LENGTH);
+        }
+        assert!(cut <= 3, "cut off {cut} times");
+        sleep(Duration::from_millis(1200)).await;
+        assert_eq!(connections.get(), 1, "the liar is asked again");
+        assert_eq!(engine.status(&hash).unwrap().peers.connected, 4);
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        read(&mut reader, &film, 0, LENGTH).await.unwrap();
+    });
+}
+
+#[test]
 fn peers_that_left_an_idle_player_are_back_at_once() {
     run(async {
         let film = film();

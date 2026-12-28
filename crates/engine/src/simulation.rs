@@ -69,8 +69,8 @@ struct Manner {
     deaf: bool,
     /// It stops in the middle of a block, after so many blocks.
     dies_after: u32,
-    /// Its blocks are wrong.
-    lies: bool,
+    /// One in so many of its blocks is wrong, none if zero.
+    lies: u32,
 }
 
 const FAST: Manner = Manner {
@@ -79,7 +79,7 @@ const FAST: Manner = Manner {
     split: Duration::ZERO,
     deaf: false,
     dies_after: u32::MAX,
-    lies: false,
+    lies: 0,
 };
 
 fn seed(info: &Info) -> Peer {
@@ -109,6 +109,8 @@ struct Player {
     since: Instant,
     /// When it last got something or did not want to.
     fed: Instant,
+    /// It was given bytes that are not those of the film.
+    deceived: bool,
     paused: bool,
 }
 
@@ -217,6 +219,7 @@ impl World {
             rate: 0,
             since: self.now,
             fed: self.now,
+            deceived: false,
             paused: false,
         });
         self.players.len() - 1
@@ -299,16 +302,24 @@ impl World {
                     self.remotes[id].sent += 1;
                     self.sent += u64::from(block.length);
                     let filled = self.swarm().finish(peer, &block, ticket.as_ref());
-                    if let Filled::Corrupt(_, senders) = filled {
-                        assert!(
-                            senders
-                                .iter()
-                                .any(|&id| self.remotes[id as usize].manner.lies)
-                        );
-                        if let [only] = senders[..] {
-                            self.swarm().leave(only);
+                    let liars = match filled {
+                        Filled::Verified(_, liars) => liars,
+                        Filled::Corrupt(_, senders) => {
+                            self.swarm().fill_all();
+                            Some(senders).filter(|s| s.len() == 1).unwrap_or_default()
                         }
-                        self.swarm().fill_all();
+                        _ => Vec::new(),
+                    };
+                    for &liar in &liars {
+                        assert!(
+                            self.remotes[liar as usize].manner.lies > 0,
+                            "{liar} is honest"
+                        );
+                        self.swarm().leave(liar);
+                        self.cache.distrust(TORRENT, liar);
+                    }
+                    if !liars.is_empty() {
+                        self.plan();
                     }
                     self.swarm().fill(peer);
                 }
@@ -326,7 +337,9 @@ impl World {
     ) {
         let start =
             u64::from(block.index) * u64::from(self.info.piece_length) + u64::from(block.begin);
-        let lie = u8::from(self.remotes[id].manner.lies);
+        let remote = &self.remotes[id];
+        let lies = remote.manner.lies;
+        let lie = u8::from(lies > 0 && (remote.sent + 1).is_multiple_of(lies));
         if let Some(slot) = ticket.and_then(|ticket| self.cache.buffer(ticket)) {
             for at in part {
                 slot[at as usize] = content(start + u64::from(at)) ^ lie;
@@ -336,7 +349,7 @@ impl World {
 
     /// Gives a player what is there and checks every byte.
     fn feed(&mut self, at: usize) {
-        let honest = !self.remotes.iter().any(|remote| remote.manner.lies);
+        let honest = !self.remotes.iter().any(|remote| remote.manner.lies > 0);
         let player = &mut self.players[at];
         let mut wanted = u64::MAX;
         if player.rate > 0 {
@@ -357,10 +370,8 @@ impl World {
             // tells blocks and places apart as well.
             for i in (0..slice.len().min(8)).chain(slice.len().saturating_sub(8)..slice.len()) {
                 let place = player.at + given + i as u64;
-                assert!(
-                    !honest || slice[i] == content(place),
-                    "wrong byte at {place}"
-                );
+                player.deceived |= slice[i] != content(place);
+                assert!(!honest || !player.deceived, "wrong byte at {place}");
             }
             given += slice.len() as u64;
         }
@@ -591,7 +602,7 @@ fn a_peer_that_flaps_holds_up_nobody() {
 /// A piece that is wrong is fetched again, and who was given some of it is told.
 #[test]
 fn wrong_pieces_are_fetched_again() {
-    let liar = Manner { lies: true, ..FAST };
+    let liar = Manner { lies: 1, ..FAST };
     let mut world = World::new(100, 4, 32, &[liar]);
     let player = world.play(0);
     while !world.cache.closed(world.players[player].reader) {
@@ -612,9 +623,114 @@ fn wrong_pieces_are_fetched_again() {
         free: world.now,
     });
     world.peers.insert(1, seed(&world.info));
-    world.remotes[0].manner.lies = false;
+    world.remotes[0].manner.lies = 0;
     let player = world.play(0);
     world.watch(player, 100, PATIENCE);
+}
+
+/// One liar among ten is found out by the first piece it spoils, and the others stay. A player is
+/// cut off if and only if it may have been given something wrong.
+#[test]
+fn a_liar_in_a_swarm_is_found() {
+    let honest = Manner {
+        rate: 1000,
+        round_trip: 50 * MS,
+        ..FAST
+    };
+    for (lies, piece) in [(1, 64), (1, 256), (10, 64), (100, 64)] {
+        println!("one block in {lies} is wrong, pieces of {piece} blocks");
+        let mut manners = [honest; 10];
+        manners[3].lies = lies;
+        let mut world = World::new(4000, piece, 1024, &manners);
+        let mut player = world.play(0);
+        world.players[player].rate = 2500;
+        let (mut cut, mut stalled) = (0, Duration::ZERO);
+        while world.players[player].at < 3000 * B {
+            world.step();
+            stalled = stalled.max(world.now - world.players[player].fed);
+            if world.cache.closed(world.players[player].reader) {
+                cut += 1;
+                let at = world.players[player].at;
+                world.stop(player);
+                player = world.play(at);
+                world.players[player].rate = 2500;
+            }
+        }
+        assert!(!world.players[player].deceived, "nobody told the player");
+        assert!(!world.peers.contains_key(&3), "the liar is still there");
+        assert_eq!(world.peers.len(), 9, "honest peers were left");
+        assert!(cut <= 1, "cut off {cut} times");
+        assert!(stalled < 2 * PATIENCE, "stalled for {stalled:?}");
+    }
+}
+
+/// Liars who are half of the peers or more and agree on what to say can only be told from the rest
+/// one by one.
+#[test]
+fn many_liars_are_found_too() {
+    for (liars, peers) in [(1, 2), (2, 6), (3, 5), (4, 7)] {
+        println!("{liars} of {peers} lie");
+        let honest = Manner { rate: 1000, ..FAST };
+        let mut manners = vec![honest; peers];
+        for manner in &mut manners[..liars] {
+            manner.lies = 1;
+        }
+        let mut world = World::new(400, 64, 256, &manners);
+        let mut player = world.play(0);
+        let mut cut = 0;
+        while world.players[player].at < world.info.length {
+            world.step();
+            if world.cache.closed(world.players[player].reader) {
+                cut += 1;
+                let at = world.players[player].at;
+                world.stop(player);
+                player = world.play(at);
+            }
+            assert!(world.ticks < 20_000, "at {}", world.players[player].at);
+        }
+        assert!(cut <= 1, "cut off {cut} times");
+        let left: Vec<usize> = world.peers.keys().map(|&id| id as usize).collect();
+        assert_eq!(left, Vec::from_iter(liars..peers));
+    }
+}
+
+/// The end of a piece is given before the piece can be checked; that it is wrong is found out all
+/// the same, though the player has gone on.
+#[test]
+fn a_piece_given_in_part_is_checked() {
+    let manner = Manner { rate: 1000, ..FAST };
+    let liar = Manner { lies: 1, ..manner };
+    let mut world = World::new(2000, 256, 1024, &[liar, manner, manner]);
+    let player = world.play(250 * B);
+    world.players[player].rate = 1000;
+    while !world.cache.closed(world.players[player].reader) {
+        world.step();
+        assert!(world.ticks < 5000, "nobody is told");
+    }
+    assert!(world.players[player].at > 256 * B, "it had not gone on");
+    // Even with no reader left the liar is found.
+    world.stop(player);
+    world.run(Duration::from_secs(5));
+    assert_eq!(world.peers.keys().copied().collect::<Vec<_>>(), [1, 2]);
+}
+
+/// Nobody watches for long enough to have a piece checked, and yet the liar is found.
+#[test]
+fn a_liar_is_found_by_short_views() {
+    let manner = Manner {
+        rate: 3000,
+        round_trip: 50 * MS,
+        ..FAST
+    };
+    let liar = Manner { lies: 1, ..manner };
+    let mut world = World::new(8192, 1024, 4096, &[manner, liar, manner, manner]);
+    for i in 0..8 {
+        let player = world.play((i * 3 % 7 * 1024 + 960) * B);
+        world.players[player].rate = 2500;
+        world.run(Duration::from_millis(1200));
+        world.stop(player);
+    }
+    assert_eq!(world.peers.keys().copied().collect::<Vec<_>>(), [0, 2, 3]);
 }
 
 /// Of 25 peers 5 hang one after another and 5 are ten times slower. A player that has buffered one

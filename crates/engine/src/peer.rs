@@ -380,21 +380,28 @@ impl Connection {
         torrent.worked(self.peer);
         self.fed = true;
         let mut swarm = torrent.swarm(self.torrent, &mut state.cache, now);
-        let filled = swarm.finish(self.peer, &incoming.block, incoming.ticket.as_ref());
-        if let Filled::Corrupt(piece, senders) = filled {
-            eprintln!(
-                "piece {piece} of {:?} is wrong, sent by {} peers",
-                torrent.info.name,
-                senders.len()
-            );
-            if let [only] = senders[..] {
-                torrent.ban(self.torrent, only, &mut state.cache, now);
-                state.plan(now);
-            } else {
-                torrent
-                    .swarm(self.torrent, &mut state.cache, now)
-                    .fill_all();
+        let liars = match swarm.finish(self.peer, &incoming.block, incoming.ticket.as_ref()) {
+            Filled::Stale | Filled::Stored => return,
+            Filled::Verified(_, liars) => liars,
+            Filled::Corrupt(piece, senders) => {
+                swarm.fill_all();
+                eprintln!(
+                    "piece {piece} of {:?} is wrong, sent by {} peers",
+                    torrent.info.name,
+                    senders.len()
+                );
+                if senders.len() == 1 {
+                    senders
+                } else {
+                    Vec::new()
+                }
             }
+        };
+        for &liar in &liars {
+            torrent.ban(self.torrent, liar, &mut state.cache, now);
+        }
+        if !liars.is_empty() {
+            state.plan(now);
         }
     }
 

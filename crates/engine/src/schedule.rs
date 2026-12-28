@@ -370,19 +370,20 @@ impl Swarm<'_> {
                     && (!faster || peer.due(self.now) * 2 < due)
                     && peer.pieces.has(piece)
                     && !peer.refused.contains(&piece)
+                    && cache.trusts(torrent, piece, other)
             })
         };
-        let may = |piece| {
-            let refused = peer.refused.contains(&piece);
-            peer.pieces.has(piece) && !(refused && elsewhere(piece, false))
+        let may = |piece, trusted| {
+            let welcome = trusted && !peer.refused.contains(&piece);
+            peer.pieces.has(piece) && (welcome || !elsewhere(piece, false))
         };
-        let mut found = cache.find(torrent, *self.turn, Duration::ZERO, may);
+        let mut found = cache.find(torrent, *self.turn, id, Duration::ZERO, may);
         if let Some(near) = &found {
             let piece = near.piece();
             if peer.snubbed && elsewhere(piece, false) {
-                found = cache.find_last(torrent, may);
+                found = cache.find_last(torrent, id, may);
             } else if near.needed_in < due && elsewhere(piece, true) {
-                found = cache.find(torrent, *self.turn, due, may);
+                found = cache.find(torrent, *self.turn, id, due, may);
             }
         }
         let want = found.and_then(|found| self.cache.ask(&found));
@@ -439,11 +440,12 @@ impl Swarm<'_> {
             let best = self
                 .peers
                 .iter()
-                .filter(|(_, peer)| {
+                .filter(|(id, peer)| {
                     peer.waiting < peer.limit
                         && peer.pieces.has(piece)
                         && !peer.refused.contains(&piece)
                         && !peer.asked(&want.block)
+                        && self.cache.trusts(self.torrent, piece, **id)
                 })
                 .filter_map(quick)
                 .min();
