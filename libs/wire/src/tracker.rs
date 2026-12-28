@@ -7,6 +7,7 @@ use std::fmt::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crate::bencode::{self, Value};
+use crate::torrent::{MAX_TRACKERS, tracker_url};
 use crate::url::Url;
 
 /// The largest response read.
@@ -39,6 +40,23 @@ impl Tracker {
             _ => Url::parse(url).map(Tracker::Http),
         }
     }
+}
+
+/// Reads a list of trackers, a URL on a line. What is no address of an HTTP or UDP tracker is
+/// passed over: public lists have comments and WebSocket trackers in them.
+pub fn parse_list(text: &str) -> Vec<String> {
+    let mut list = Vec::new();
+    // Editors on Windows start a file with a byte order mark.
+    let text = text.trim_start_matches('\u{feff}');
+    for url in text.lines().filter_map(|line| tracker_url(line.as_bytes())) {
+        if list.len() == MAX_TRACKERS {
+            break;
+        }
+        if !list.contains(&url) && Tracker::parse(&url).is_ok() {
+            list.push(url);
+        }
+    }
+    list
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -339,6 +357,18 @@ mod tests {
         for url in ["wss://a", "udp://", "udp://:1", "udp://a:x", "a:80", "é"] {
             assert!(Tracker::parse(url).is_err(), "{url}");
         }
+    }
+
+    #[test]
+    fn lists_have_a_tracker_on_a_line() {
+        let text = "\u{feff}udp://a:1/announce\r\n\n# udp://b\n  http://c/a \nwss://d\njunk\nudp://a:1/announce\n\
+                    https://e";
+        assert_eq!(
+            parse_list(text),
+            ["udp://a:1/announce", "http://c/a", "https://e"]
+        );
+        let many: String = (0..1000).map(|at| format!("udp://{at}\n")).collect();
+        assert_eq!(parse_list(&many).len(), MAX_TRACKERS);
     }
 
     #[test]

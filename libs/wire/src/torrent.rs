@@ -12,7 +12,8 @@ const MAX_PIECE: u32 = 128 << 20;
 const MAX_FILES: usize = 100_000;
 /// The most bytes the path of a file takes, and the name of the torrent.
 const MAX_PATH: usize = 4096;
-const MAX_TRACKERS: usize = 100;
+/// The most trackers taken from one source.
+pub(crate) const MAX_TRACKERS: usize = 100;
 const MAX_URL: usize = 2048;
 
 /// A torrent file.
@@ -217,11 +218,7 @@ fn component(name: &[u8]) -> String {
 
 /// `announce-list`, or `announce` when there is nothing in it (BEP 12).
 fn trackers(file: Dict<'_>) -> Vec<Vec<String>> {
-    let url = |value: Value<'_>| {
-        let url = value.bytes().filter(|url| url.len() <= MAX_URL)?;
-        let url = std::str::from_utf8(url).ok()?.trim();
-        (!url.is_empty()).then(|| url.to_string())
-    };
+    let url = |value: Value<'_>| tracker_url(value.bytes()?);
     let mut left = MAX_TRACKERS;
     let mut tiers = Vec::new();
     if let Some(list) = file.get("announce-list").and_then(Value::list) {
@@ -240,6 +237,13 @@ fn trackers(file: Dict<'_>) -> Vec<Vec<String>> {
         tiers.extend(file.get("announce").and_then(url).map(|url| vec![url]));
     }
     tiers
+}
+
+/// The URL of a tracker, as far as it may be one.
+pub(crate) fn tracker_url(url: &[u8]) -> Option<String> {
+    let url = Some(url).filter(|url| url.len() <= MAX_URL)?;
+    let url = std::str::from_utf8(url).ok()?.trim();
+    (!url.is_empty()).then(|| url.to_string())
 }
 
 #[cfg(test)]
