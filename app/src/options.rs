@@ -18,6 +18,8 @@ Usage: tsr [OPTIONS]
   --no-auth                  serve other machines without a password
   --cache MIB                memory for pieces, 64 by default
   --dir PATH                 where to keep the torrents saved, ./torrents by default
+  --trackers FILE            ask these trackers about every torrent that is not private,
+                             a URL on a line, instead of the few built in
   --upload-limit KIB         upload to peers per second; only 0, none, works yet
   --allow-loopback           peers and trackers may be on this machine, for tests
   --version                  print the version
@@ -43,6 +45,8 @@ pub struct Options {
     /// In bytes.
     pub cache: usize,
     pub directory: PathBuf,
+    /// A file of trackers for all torrents.
+    pub trackers: Option<PathBuf>,
     pub allow_loopback: bool,
 }
 
@@ -65,6 +69,7 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, Strin
         auth: None,
         cache: 64 << 20,
         directory: PathBuf::from("torrents"),
+        trackers: None,
         allow_loopback: false,
     };
     let mut no_auth = false;
@@ -108,6 +113,7 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, Strin
                 }
             }
             "--dir" => options.directory = PathBuf::from(value()?),
+            "--trackers" => options.trackers = Some(PathBuf::from(value()?)),
             "--no-auth" => no_auth = true,
             "--allow-loopback" => options.allow_loopback = true,
             "--help" | "-h" => return Ok(Command::Help),
@@ -168,13 +174,14 @@ mod tests {
             auth: None,
             cache: 128 << 20,
             directory: "x".into(),
+            trackers: Some("t".into()),
             allow_loopback: true,
         };
         for line in [
             "--listen 0.0.0.0:80 --no-auth --cache 128 --allow-loopback --upload-limit 0 --dir x \
-             --listen-tls [::]:443 --cert c --key k",
+             --listen-tls [::]:443 --cert c --key k --trackers t",
             "--upload-limit=0 --no-auth --cache=128 --listen=0.0.0.0:80 --allow-loopback --dir=x \
-             --key=k --cert=c --listen-tls=[::]:443",
+             --key=k --cert=c --listen-tls=[::]:443 --trackers=t",
         ] {
             let Ok(Command::Run(options)) = read(line) else {
                 panic!("{line} is refused");

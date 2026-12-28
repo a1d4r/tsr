@@ -20,6 +20,7 @@ use tsr_engine::fetch::cryptography;
 use tsr_engine::{Config, Engine, Reader, Rules};
 use tsr_wire::chunked::{Chunked, Next};
 use tsr_wire::head::{Error, Request};
+use tsr_wire::tracker::parse_list;
 
 use crate::access::Accounts;
 use crate::api::{self, App};
@@ -39,6 +40,20 @@ const LINGER: Duration = Duration::from_secs(1);
 /// A client that has said nothing for so long is asked by the system whether it is still there,
 /// and then so often. One that waits for data would otherwise be waited on forever.
 const PROBE: (Duration, Duration) = (Duration::from_secs(60), Duration::from_secs(10));
+/// Asked about every torrent that is not private: the public trackers that answered at the end of
+/// 2026, and the one some providers run for their own networks.
+const TRACKERS: [&str; 10] = [
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://tracker.bittor.pw:1337/announce",
+    "udp://tracker.theoks.net:6969/announce",
+    "udp://tracker.dler.com:6969/announce",
+    "http://tracker.internetwarriors.net:1337/announce",
+    "http://tracker2.itzmx.com:6961/announce",
+    "http://tracker.opentrackr.org:1337/announce",
+    "http://retracker.local/announce",
+];
 /// After so many bytes without a pause others get their turn.
 const TURN: usize = 4 << 20;
 
@@ -48,10 +63,18 @@ pub async fn serve(options: &Options, accounts: Accounts) -> Result<(), String> 
         Some(tls) => Some((listen(tls.listen)?, acceptor(&tls.certificate, &tls.key)?)),
         None => None,
     };
+    let trackers = match &options.trackers {
+        Some(path) => std::fs::read_to_string(path)
+            .map(|text| parse_list(&text))
+            .map_err(|error| format!("--trackers: {}: {error}", path.display()))?,
+        // A test stand asks nobody outside.
+        None if options.allow_loopback => Vec::new(),
+        None => TRACKERS.map(str::to_string).into(),
+    };
     let engine = Engine::new(Config {
         cache: options.cache,
         allow_loopback: options.allow_loopback,
-        trackers: Vec::new(),
+        trackers,
     });
     let rules = Rules {
         // Whoever has a password may have a server of torrent files at home.
