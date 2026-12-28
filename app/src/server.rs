@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind};
 use std::rc::Rc;
 use std::time::Duration;
 
+use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{sleep, timeout};
@@ -24,6 +25,12 @@ const IDLE: Duration = Duration::from_secs(120);
 const STEP: Duration = Duration::from_secs(30);
 /// How long a client may take to read an error before the connection is closed.
 const LINGER: Duration = Duration::from_secs(1);
+/// How many bytes a client may send before the response to its request is sent. Its leaving is seen
+/// only while it stays below this.
+const AHEAD: usize = 16 << 10;
+/// A client that has said nothing for so long is asked by the system whether it is still there,
+/// and then so often. One that waits for data would otherwise be waited on forever.
+const PROBE: (Duration, Duration) = (Duration::from_secs(60), Duration::from_secs(10));
 /// After so many bytes without a pause others get their turn.
 const TURN: usize = 4 << 20;
 
@@ -31,6 +38,13 @@ pub async fn serve(options: &Options) -> Result<(), String> {
     let listener = TcpListener::bind(options.listen)
         .await
         .map_err(|error| format!("cannot listen on {}: {error}", options.listen))?;
+    // Connections have it from here.
+    let probe = TcpKeepalive::new()
+        .with_time(PROBE.0)
+        .with_interval(PROBE.1);
+    SockRef::from(&listener)
+        .set_tcp_keepalive(&probe)
+        .map_err(|error| format!("cannot set keepalive: {error}"))?;
     let engine = Engine::new(Config {
         cache: options.cache,
         allow_loopback: options.allow_loopback,
@@ -270,7 +284,7 @@ impl Connection {
     pub async fn stream(&mut self, mut head: Head, mut reader: Reader) -> io::Result<()> {
         head.length = reader.left();
         self.respond_head(&head).await?;
-        send(&self.stream, &mut reader).await
+        send(&self.stream, &mut self.buffer, &mut reader).await
     }
 
     fn encode(&self, head: &Head) -> String {
@@ -322,19 +336,13 @@ fn content_length(request: &Request) -> Option<u64> {
 
 /// Sends what a reader has as the client takes it. A client may take nothing for as long as it
 /// likes: that is a pause.
-async fn send(stream: &TcpStream, reader: &mut Reader) -> io::Result<()> {
-    // Until the client sends its next request: after that its leaving is not seen before an error.
-    let mut watched = true;
+async fn send(stream: &TcpStream, buffer: &mut Vec<u8>, reader: &mut Reader) -> io::Result<()> {
     let mut burst = 0;
     while reader.left() > 0 {
         tokio::select! {
             biased;
             ready = reader.ready() => ready?,
-            left = has_left(stream), if watched => {
-                left?;
-                watched = false;
-                continue;
-            }
+            error = left(stream, buffer) => return Err(error),
         }
         let given = reader.give(|parts| {
             let count = stream.try_write_vectored(parts)?;
@@ -358,10 +366,7 @@ async fn send(stream: &TcpStream, reader: &mut Reader) -> io::Result<()> {
                     biased;
                     writable = stream.writable() => writable?,
                     () = reader.closed() => return Err(ErrorKind::ConnectionAborted.into()),
-                    left = has_left(stream), if watched => {
-                        left?;
-                        watched = false;
-                    }
+                    error = left(stream, buffer) => return Err(error),
                 }
             }
             Err(error) => return Err(error),
@@ -370,12 +375,19 @@ async fn send(stream: &TcpStream, reader: &mut Reader) -> io::Result<()> {
     Ok(())
 }
 
-/// Waits until the client closes the connection, an error, or sends its next request.
-async fn has_left(stream: &TcpStream) -> io::Result<()> {
-    match stream.peek(&mut [0]).await? {
-        0 => Err(ErrorKind::ConnectionAborted.into()),
-        _ => Ok(()),
+/// Waits until the client is gone. Keeps what it sends meanwhile: that is its next request.
+async fn left(stream: &TcpStream, buffer: &mut Vec<u8>) -> io::Error {
+    while buffer.len() < AHEAD {
+        if let Err(error) = stream.readable().await {
+            return error;
+        }
+        match stream.try_read_buf(buffer) {
+            Ok(0) => return ErrorKind::ConnectionAborted.into(),
+            Err(error) if error.kind() != ErrorKind::WouldBlock => return error,
+            _ => {}
+        }
     }
+    std::future::pending().await
 }
 
 #[cfg(test)]
@@ -464,6 +476,13 @@ mod tests {
 
     /// A server with the torrent, and the query that names it.
     async fn start() -> (SocketAddr, String) {
+        let peers = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let started = start_with(peers.local_addr().unwrap()).await;
+        spawn_local(seed(peers));
+        started
+    }
+
+    async fn start_with(peer: SocketAddr) -> (SocketAddr, String) {
         let engine = Engine::new(Config {
             cache: 16 << 20,
             allow_loopback: true,
@@ -471,9 +490,7 @@ mod tests {
         let file = torrent();
         let hash = engine.add(&file).unwrap();
         assert_eq!(hash, Torrent::parse(&file).unwrap().info_hash);
-        let peers = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        engine.add_peers(&hash, [peers.local_addr().unwrap()]);
-        spawn_local(seed(peers));
+        engine.add_peers(&hash, [peer]);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         spawn_local(async move { accept(listener, Rc::new(App::new(engine))).await });
@@ -773,6 +790,29 @@ mod tests {
                     false => assert!(client.is_closed().await, "{shown}"),
                 }
             }
+        });
+    }
+
+    #[test]
+    fn clients_that_leave_while_they_wait_are_noticed() {
+        run(async {
+            // Nobody has the torrent.
+            let (address, link) = start_with(([127, 9, 9, 9], 1).into()).await;
+            let mut waiting = Vec::new();
+            for _ in 0..MAX_CONNECTIONS {
+                let mut client = Client::new(address).await;
+                let request = format!("GET /stream?{link}&index=1&play HTTP/1.1\r\n\r\n");
+                client.send(&request).await;
+                client.head().await;
+                client.send(&request).await;
+                waiting.push(client);
+            }
+            sleep(Duration::from_millis(100)).await;
+            drop(waiting);
+            sleep(Duration::from_millis(200)).await;
+            let mut client = Client::new(address).await;
+            client.send("GET / HTTP/1.1\r\n\r\n").await;
+            assert!(client.head().await.starts_with("HTTP/1.1 404"));
         });
     }
 

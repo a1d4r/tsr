@@ -425,7 +425,10 @@ impl Swarm<'_> {
         let Some((quickest, _)) = self.peers.iter().filter_map(quick).min() else {
             return;
         };
-        for (needed_in, want) in self.cache.urgent(self.torrent, quickest * 2 + SOON) {
+        for (needed_in, want) in self.cache.urgent(self.torrent) {
+            if needed_in > quickest * 2 + SOON {
+                return;
+            }
             let left = |(&id, peer): (&PeerId, &Peer)| Some((peer.left(&want, self.now)?, id));
             let owners: Vec<_> = self.peers.iter().filter_map(left).collect();
             let Some(&(left, owner)) = owners.iter().min() else {
