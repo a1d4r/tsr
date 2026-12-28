@@ -13,6 +13,7 @@ const MAX_REQUEST: u32 = 128 << 10;
 const PROTOCOL: &[u8; 20] = b"\x13BitTorrent protocol";
 const FAST: (usize, u8) = (7, 0x04);
 const EXTENDED: (usize, u8) = (5, 0x10);
+const DHT: (usize, u8) = (7, 0x01);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Handshake {
@@ -24,10 +25,11 @@ pub struct Handshake {
 impl Handshake {
     pub const LEN: usize = 68;
 
-    /// Ours: it offers the fast extension and the extension protocol.
+    /// Ours: it offers the fast extension and the extension protocol, and asks for the DHT node of
+    /// the peer.
     pub fn new(info_hash: [u8; 20], peer_id: [u8; 20]) -> Handshake {
         let mut reserved = [0; 8];
-        for (at, bit) in [FAST, EXTENDED] {
+        for (at, bit) in [FAST, EXTENDED, DHT] {
             reserved[at] |= bit;
         }
         Handshake {
@@ -289,7 +291,7 @@ mod tests {
         let ours = Handshake::new([1; 20], [2; 20]);
         let mut wire = ours.encode();
         assert_eq!(&wire[..20], b"\x13BitTorrent protocol");
-        assert_eq!(wire[20..28], [0, 0, 0, 0, 0, 0x10, 0, 0x04]);
+        assert_eq!(wire[20..28], [0, 0, 0, 0, 0, 0x10, 0, 0x05]);
         assert_eq!(Handshake::parse(&wire), Ok(ours));
         assert!(ours.fast() && ours.extended());
         wire[20..28].copy_from_slice(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xef, 0xff, 0xfb]);
