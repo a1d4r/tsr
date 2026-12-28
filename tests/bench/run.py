@@ -74,7 +74,7 @@ class New(TorrServer):
 
     def __init__(self, work, state, cache):
         self.cmd = [work / "bin/tsr", "--listen", "127.0.0.1:8095", "--dir", state, "--cache", str(cache),
-                    "--upload-limit", "0", "--allow-loopback"]
+                    "--allow-loopback"]
 
     def configure(self):
         pass
@@ -102,6 +102,10 @@ SCENARIOS = {
     **{f"magnet-{modes}": ([*SWARM, "-modes", modes.replace("+", ","), "-metadata"], "get",
                            ["-rate", "5e6", "-len", str(100 * 10**6)], 0)
        for modes in ("open", "mse", "utp", "utp-mse", "any+open+mse+utp+utp-mse")},
+    # Four peers take from the server all it gives, or no more than a line of 80 Mbit/s would.
+    "upload": ([*SWARM, "-leeches", "4"], "get", ["-rate", "5e6", "-len", str(330 * 10**6)], 0),
+    "upload-paced": ([*SWARM, "-leeches", "4", "-leech-rate", "2.5e6"], "get",
+                     ["-rate", "5e6", "-len", str(330 * 10**6)], 0),
     "swarm-paced": (SWARM, "get", ["-rate", "5e6", "-len", str(330 * 10**6)], 0),
 }
 
@@ -236,7 +240,8 @@ def measure(stand, res, piece, cmd, client_args, linger, attach):
         st = sm.status()
         delivered = sum(r["bytes"] for r in out)
         res.update(
-            ok=all(r["ok"] for r in out), wall_s=round(t1 - t0, 3), delivered=delivered,
+            ok=all(r["ok"] for r in out) and sent["wrong"] == 0, given=sent["given"], refused=sent["refused"],
+            wall_s=round(t1 - t0, 3), delivered=delivered,
             downloaded=sent["sent"], peers=sent["conns"], user_s=round(u1 - u0, 2), sys_s=round(s1 - s0, 2),
             cpu_per_gib=round((u1 + s1 - u0 - s0) / max(delivered, 1) * GIB, 3),
             cpu_per_gib_downloaded=round((u1 + s1 - u0 - s0) / max(sent["sent"], 1) * GIB, 3),

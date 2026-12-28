@@ -123,6 +123,8 @@ type seeder struct {
 	split  time.Duration
 	sent   atomic.Int64
 	conns  atomic.Int64
+
+	given, refused, wrong atomic.Int64 // blocks the leeches got, in bytes, and did not get
 }
 
 func seed(args []string) {
@@ -134,6 +136,8 @@ func seed(args []string) {
 	split := fs.Duration("split", 0, "send every block in two halves this far apart")
 	modes := fs.String("modes", "any", "what the peers take, in turns: any, open, mse, utp, utp-mse; 'any' is TCP with either handshake")
 	metadata := fs.Bool("metadata", false, "give the info dictionary, for magnet links")
+	leeches := fs.Int("leeches", 0, "number of peers that have nothing and ask for what the server has")
+	leechRate := fs.Float64("leech-rate", 0, "bytes/s each of them reads, 0 = unlimited")
 	fs.Parse(args)
 
 	s := &seeder{data: mmap(*file), hashes: map[[20]byte]int{}, infos: map[[20]byte][]byte{}, rate: *rate, delay: *delay, split: *split}
@@ -170,11 +174,25 @@ func seed(args []string) {
 			}
 		}()
 	}
+	for i := 1; i <= *leeches; i++ {
+		ip := net.IPv4(127, byte(200+i), 0, 1).To4()
+		ln, err := net.Listen("tcp4", net.JoinHostPort(ip.String(), "6881"))
+		must(err)
+		compact = append(append(compact, ip...), 6881>>8, 6881&0xff)
+		go func() {
+			for {
+				c, err := ln.Accept()
+				must(err)
+				go s.leech(c, *leechRate)
+			}
+		}()
+	}
 	http.HandleFunc("/announce", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "d8:intervali1800e5:peers%d:%se", len(compact), compact)
 	})
 	http.HandleFunc("/stats", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"sent":%d,"conns":%d}`, s.sent.Load(), s.conns.Load())
+		fmt.Fprintf(w, `{"sent":%d,"conns":%d,"given":%d,"refused":%d,"wrong":%d}`,
+			s.sent.Load(), s.conns.Load(), s.given.Load(), s.refused.Load(), s.wrong.Load())
 	})
 	must(http.ListenAndServe("127.0.0.1:7000", nil))
 }
