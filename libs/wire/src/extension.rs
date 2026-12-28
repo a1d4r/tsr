@@ -1,5 +1,5 @@
 //! The handshake of the extension protocol (BEP 10): which extensions a peer takes and under
-//! which message ids.
+//! which message ids. With it the smallest of them, `lt_donthave` (BEP 54).
 
 use crate::bencode::{self, Value};
 use crate::torrent;
@@ -89,6 +89,17 @@ impl<'a> Handshake<'a> {
     }
 }
 
+/// Reads the payload of `lt_donthave`: the piece the peer no longer has.
+pub fn parse_donthave(payload: &[u8]) -> Result<u32, &'static str> {
+    let index = payload.try_into().map_err(|_| "malformed lt_donthave")?;
+    Ok(u32::from_be_bytes(index))
+}
+
+/// The payload that says a piece is no longer here.
+pub fn donthave(index: u32) -> [u8; 4] {
+    index.to_be_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +156,15 @@ mod tests {
         assert_eq!(Handshake::parse(b"d1:mi1ee"), Ok(Handshake::default()));
         for wire in ["", "le", "i1e", "d1:m", "d1:v99999999999999999:x"] {
             assert!(Handshake::parse(wire.as_bytes()).is_err(), "{wire:?}");
+        }
+    }
+
+    #[test]
+    fn a_lost_piece_is_named() {
+        assert_eq!(donthave(0x0102_0304), [1, 2, 3, 4]);
+        assert_eq!(parse_donthave(&[1, 2, 3, 4]), Ok(0x0102_0304));
+        for wire in [&[][..], &[0; 3], &[0; 5]] {
+            assert!(parse_donthave(wire).is_err());
         }
     }
 }
