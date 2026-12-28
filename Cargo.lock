@@ -176,6 +176,7 @@ name = "tsr-utp"
 version = "0.1.0"
 dependencies = [
  "sha1",
+ "socket2",
  "tokio",
  "tsr-wire",
 ]

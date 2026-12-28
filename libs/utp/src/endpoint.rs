@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
+use socket2::SockRef;
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio::time::Instant;
@@ -22,6 +23,7 @@ use crate::packet;
 
 /// The largest datagram there is.
 const DATAGRAM: usize = 64 << 10;
+const RECEIVE_BUFFER: usize = 4 << 20;
 /// How many datagrams are read before the readers of the connections get their turn.
 const BATCH: usize = 64;
 
@@ -72,6 +74,9 @@ impl Endpoint {
     /// Serves uTP on `socket` from a task of the current `LocalSet`. The data of all connections
     /// takes `memory` bytes; when they are taken, a connection still gets 64 KiB each way.
     pub fn new(socket: UdpSocket, memory: usize) -> Endpoint {
+        // What comes while the thread is busy with something else waits there. The kernel cuts the
+        // number down to its own limit, and that is still twice what a socket starts with.
+        let _ = SockRef::from(&socket).set_recv_buffer_size(RECEIVE_BUFFER);
         let shared = Rc::new(Shared {
             socket,
             epoch: Instant::now(),
