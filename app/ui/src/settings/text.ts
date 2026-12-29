@@ -10,6 +10,9 @@ export const t = dictionary(
 
     cache: "Память для просмотра",
     cacheHint: "Чем её больше, тем дальше вперёд загружен фильм и тем реже он замирает. Не меньше 16 МБ.",
+    read_ahead: "Опережение",
+    read_aheadHint: (ahead: number, behind: number) =>
+      `До ${ahead} МБ — на то, что впереди, ${behind} МБ хранят просмотренное: в этих пределах перемотка назад мгновенна.`,
     preload: "Предзагрузка",
     preloadHint: "Сколько загрузить до начала: больше — дольше ждать старта, но меньше остановок. Не больше памяти для просмотра.",
     connections: "Пиров на раздачу",
@@ -118,6 +121,9 @@ export const t = dictionary(
 
     cache: "Memory for playback",
     cacheHint: "The more there is, the further ahead a film is loaded and the less it stalls. At least 16 MB.",
+    read_ahead: "Read ahead",
+    read_aheadHint: (ahead: number, behind: number) =>
+      `Up to ${ahead} MB for what comes next, ${behind} MB keep what was watched: a step back within them is instant.`,
     preload: "Preload",
     preloadHint: "How much to load before the start: more means a longer wait but fewer stops. At most the memory for playback.",
     connections: "Peers per torrent",

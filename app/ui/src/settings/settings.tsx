@@ -107,7 +107,10 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
     <div class="editor">
       <div class="groups" ref={groups}>
         <Group id="playback" title={t().playback}>
-          <NumberRow form={form} name="cache" />
+          <div class="stack">
+            <NumberRow form={form} name="cache" />
+            <NumberRow form={form} name="read_ahead" />
+          </div>
           <NumberRow form={form} name="preload" />
         </Group>
         <Group id="network" title={t().network}>

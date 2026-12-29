@@ -16,6 +16,11 @@
   align-items: start;
   gap: 1.5rem 2rem;
 }
+/* One divides what the other sets, so they stay together however many columns there are. */
+.settings .stack {
+  display: grid;
+  gap: 1.5rem;
+}
 .setting {
   display: grid;
   gap: 0.3rem;

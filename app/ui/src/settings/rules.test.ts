@@ -14,6 +14,7 @@ const DEFAULTS: Settings = {
   no_auth: false,
   hosts: [],
   cache: 64,
+  read_ahead: 75,
   preload: 32,
   connections: 50,
   disconnect_timeout: 30,

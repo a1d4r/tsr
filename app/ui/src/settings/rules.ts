@@ -29,6 +29,9 @@ export function mistakes(now: Read): Mistakes {
   if (now("cache") < 16) {
     found.cache = t().atLeast(16);
   }
+  if (now("read_ahead") < 5 || now("read_ahead") > 100) {
+    found.read_ahead = t().between(5, 100);
+  }
   if (now("download_limit") === 0) {
     found.download_limit = t().stopsLoading;
   }

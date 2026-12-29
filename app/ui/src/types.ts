@@ -89,6 +89,8 @@ export type Settings = {
   hosts: Array<string>;
   /** MiB. */
   cache: number;
+  /** The percentage of the cache for what is not watched yet. */
+  read_ahead: number;
   /** MiB. */
   preload: number;
   connections: number;

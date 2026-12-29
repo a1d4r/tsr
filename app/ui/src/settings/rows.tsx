@@ -10,13 +10,15 @@ import { errors } from "./form.ts";
 import { placeOf, sizes } from "./scale.ts";
 import { t } from "./text.ts";
 
-type NumberKey = "cache" | "preload" | "connections" | "disconnect_timeout" | "download_limit" | "upload_limit";
+type NumberKey = "cache" | "read_ahead" | "preload" | "connections" | "disconnect_timeout" | "download_limit" | "upload_limit";
 type SwitchKey = "no_auth" | "dht" | "pex" | "utp" | "force_encryption";
 type TextKey = "listen" | "listen_tls" | "cert" | "key";
 type ListKey = "hosts" | "trackers";
 
 const unitOf = (name: SettingKey): string | undefined =>
-  ({ cache: t().mib, preload: t().mib, disconnect_timeout: t().seconds, download_limit: t().kib, upload_limit: t().kib })[String(name)];
+  ({ cache: t().mib, read_ahead: "%", preload: t().mib, disconnect_timeout: t().seconds, download_limit: t().kib, upload_limit: t().kib })[
+    String(name)
+  ];
 
 function defaultText(form: Form, name: SettingKey): string {
   if (name === "preload") {
@@ -91,6 +93,8 @@ function Row(props: {
   );
 }
 
+const SHARES = Array.from({ length: 20 }, (_, at) => (at + 1) * 5);
+
 // Where it is not known how much memory there is; more can still be typed.
 const ENOUGH_MEMORY = 4096;
 
@@ -98,6 +102,9 @@ const ENOUGH_MEMORY = 4096;
 function sizesOf(form: Form, name: NumberKey): Array<number> | undefined {
   if (name === "cache") {
     return sizes(64, form.document().memory ?? ENOUGH_MEMORY);
+  }
+  if (name === "read_ahead") {
+    return SHARES;
   }
   return name === "preload" ? sizes(0, form.now("cache")) : undefined;
 }
@@ -113,6 +120,14 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
     setEmptied(next === null);
     const most = props.name === "preload" ? props.form.now("cache") : Infinity;
     props.form.change(props.name, next === null ? null : Math.min(next, most));
+  };
+  const hint = (): string => {
+    if (props.name !== "read_ahead") {
+      return t()[`${props.name}Hint`];
+    }
+    const all = props.form.now("cache");
+    const ahead = Math.round((all * Math.min(props.form.now("read_ahead"), 100)) / 100);
+    return t().read_aheadHint(ahead, all - ahead);
   };
   return (
     <Row form={props.form} name={props.name} label={t()[props.name]} onReset={() => setEmptied(false)}>
@@ -132,7 +147,7 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
           </Show>
         }
         label={t()[props.name]}
-        hint={t()[`${props.name}Hint`]}
+        hint={hint()}
         error={errors()[props.name]}
         disabled={isLocked(props.form, props.name)}
         unit={unitOf(props.name)}
