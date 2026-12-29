@@ -93,7 +93,7 @@ pub fn is_foreign(request: &Request) -> bool {
     host.is_none_or(|host| !ours.any(|ours| ours.eq_ignore_ascii_case(host)))
 }
 
-fn base64(input: &[u8]) -> String {
+pub fn base64(input: &[u8]) -> String {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in input.chunks(3) {

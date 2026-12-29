@@ -5,6 +5,7 @@ mod file;
 mod files;
 mod library;
 mod options;
+mod page;
 mod playlist;
 mod preload;
 mod server;

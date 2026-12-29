@@ -19,6 +19,7 @@ use crate::access::{self, Accounts};
 use crate::config::{Config, Failure};
 use crate::files::{self, Files};
 use crate::library::{Details, Library};
+use crate::page::Page;
 use crate::server::{self, Connection, Connections, Head};
 use crate::settings::{self, Invalid};
 use crate::{playlist, preload, status};
@@ -36,6 +37,7 @@ pub struct App {
     pub library: Rc<Library>,
     accounts: Accounts,
     config: Config,
+    page: Page,
     /// Forms are read into memory, so not many large ones at a time.
     uploads: Semaphore,
     pub connections: RefCell<Connections>,
@@ -58,6 +60,7 @@ impl App {
             library: Rc::new(library),
             accounts,
             config,
+            page: Page::new(),
             uploads: Semaphore::new(2),
             connections: RefCell::default(),
             stopping: Cell::new(false),
@@ -174,8 +177,7 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
     }
     // Lampa looks here to show in its settings whether there is a server.
     if path == "/" {
-        let text = "This is TSR. Give the address of this page to Lampa or TorrServe.\n";
-        return to.text(200, text).await;
+        return app.page.answer(to, request).await;
     }
     // Lampa and TorrServe measure the speed by it. The size is in MiB.
     if let Some(size) = under("/download") {
