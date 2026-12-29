@@ -44,6 +44,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "holepunch"
+path = "fuzz_targets/holepunch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "json"
 path = "fuzz_targets/json.rs"
 test = false
@@ -74,6 +81,13 @@ bench = false
 [[bin]]
 name = "mse"
 path = "fuzz_targets/mse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mse_accept"
+path = "fuzz_targets/mse_accept.rs"
 test = false
 doc = false
 bench = false

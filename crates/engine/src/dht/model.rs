@@ -70,6 +70,8 @@ pub struct Net {
     pub target: Id,
     /// The peers honest nodes hold.
     pub peers: Vec<SocketAddr>,
+    /// The nodes that were told of us, and the port they were told.
+    pub told: Vec<(SocketAddr, u16)>,
     common: usize,
     at: HashMap<SocketAddr, usize>,
 }
@@ -151,6 +153,7 @@ impl Net {
             nodes,
             target,
             peers,
+            told: Vec::new(),
             common,
             at,
         }
@@ -169,10 +172,17 @@ impl Net {
     pub fn answer(&mut self, to: SocketAddr, query: &[u8]) -> Option<Vec<u8>> {
         let query = bencode::parse(query).unwrap().dict().unwrap();
         assert_eq!(query.get("ro"), Some(Value::Int(1)));
-        assert_eq!(query.get("q"), Some(Value::Bytes(b"get_peers")));
-        let hash = query.get("a").unwrap().dict().unwrap().get("info_hash");
-        assert_eq!(hash, Some(Value::Bytes(&self.target)));
+        let args = query.get("a").unwrap().dict().unwrap();
+        assert_eq!(args.get("info_hash"), Some(Value::Bytes(&self.target)));
         let node = &self.nodes[*self.at.get(&to)?];
+        if query.get("q") == Some(Value::Bytes(b"announce_peer")) {
+            assert_eq!(args.get("implied_port"), Some(Value::Int(1)));
+            assert_eq!(args.get("token"), Some(Value::Bytes(&node.id[..4])));
+            let port = args.get("port").and_then(Value::int).unwrap();
+            self.told.push((to, port as u16));
+            return None;
+        }
+        assert_eq!(query.get("q"), Some(Value::Bytes(b"get_peers")));
         let (named, id): (Vec<_>, Id) = match node.kind {
             Kind::Silent => return None,
             Kind::Honest => {
@@ -214,13 +224,18 @@ fn near(rng: &mut Rng, target: &Id, common: usize) -> Id {
     id
 }
 
+/// Where every node sees us.
+pub const SEEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(4, 3, 2, 1)), 4321);
+
 pub fn reply(
     id: &Id,
     nodes: &[(Id, SocketAddr)],
     peers: &[SocketAddr],
     transaction: &[u8],
 ) -> Vec<u8> {
-    let mut out = b"d1:rd2:id".to_vec();
+    let mut out = b"d2:ip".to_vec();
+    put_bytes(&mut out, &pack(SEEN));
+    out.extend_from_slice(b"1:rd2:id");
     put_bytes(&mut out, id);
     for (name, v6) in [("nodes", false), ("nodes6", true)] {
         let mut packed = Vec::new();
@@ -231,6 +246,8 @@ pub fn reply(
         put_bytes(&mut out, name.as_bytes());
         put_bytes(&mut out, &packed);
     }
+    out.extend_from_slice(b"5:token");
+    put_bytes(&mut out, &id[..4]);
     out.extend_from_slice(b"6:valuesl");
     for peer in peers {
         put_bytes(&mut out, &pack(*peer));

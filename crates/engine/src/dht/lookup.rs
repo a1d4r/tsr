@@ -28,6 +28,9 @@ const PEERS_PER_REPLY: usize = 100;
 const PEERS: usize = 2000;
 /// Nodes asked in one network: an address costs a liar more than an id.
 const PER_NETWORK: usize = 2;
+/// Nodes told of us at the end of a search, the closest to the torrent: those that did not choose
+/// their ids, and as many of the others. That is where searches of others end.
+const TOLD: usize = 8;
 /// By how many bits a node with an id of its own choice may be closer to the torrent than those
 /// whose ids are given by their addresses. In an honest DHT few are; such nodes are asked last.
 const CROWD_BITS: u32 = 3;
@@ -40,6 +43,8 @@ pub struct Core {
     id: Id,
     /// Whether the network has IPv6.
     pub v6: bool,
+    /// Where peers can connect to us over each family.
+    pub ports: [Option<u16>; 2],
     public: fn(IpAddr) -> bool,
     secret: RandomState,
     count: u64,
@@ -82,6 +87,8 @@ struct Node {
     asked: u8,
     /// Whether it may be asked.
     open: bool,
+    /// Lets us tell it of ourselves.
+    token: Option<Box<[u8]>>,
 }
 
 struct Flight {
@@ -103,6 +110,7 @@ impl Core {
         Core {
             id,
             v6: false,
+            ports: [None; 2],
             public,
             secret,
             count: 0,
@@ -251,9 +259,24 @@ impl Core {
         }
         let flights = &self.flights;
         self.lookups.retain(|lookup| {
-            lookup.wants_routers()
+            let goes_on = lookup.wants_routers()
                 || matches!(lookup.routers, Routers::Resolving(1..))
-                || flights.iter().any(|flight| flight.lookup == lookup.key)
+                || flights.iter().any(|flight| flight.lookup == lookup.key);
+            for (v6, port) in [false, true].into_iter().zip(self.ports) {
+                let Some(port) = port.filter(|_| !goes_on) else {
+                    continue;
+                };
+                for (to, token) in lookup.hosts(v6) {
+                    self.count += 1;
+                    let transaction = (self.secret.hash_one(self.count) as u32).to_ne_bytes();
+                    packet.clear();
+                    let (id, target) = (&self.id, &lookup.target);
+                    krpc::announce_peer(&mut packet, transaction, id, target, port, token);
+                    // Nobody waits for the answer, and one node less does no harm.
+                    send(to, &packet);
+                }
+            }
+            goes_on
         });
     }
 
@@ -283,20 +306,21 @@ impl Core {
         });
     }
 
-    pub fn receive(&mut self, from: SocketAddr, packet: &[u8]) {
+    /// Takes a datagram. Gives our own address as the node sees it, if it says.
+    pub fn receive(&mut self, from: SocketAddr, packet: &[u8]) -> Option<SocketAddr> {
         if !self.flights.iter().any(|flight| flight.to == from) {
-            return;
+            return None;
         }
-        let Ok(answer) = Answer::parse(packet) else {
-            return;
-        };
-        let Some(at) = self
+        let answer = Answer::parse(packet).ok()?;
+        let at = self
             .flights
             .iter()
-            .position(|flight| flight.to == from && flight.transaction == answer.transaction)
-        else {
-            return;
-        };
+            .position(|flight| flight.to == from && flight.transaction == answer.transaction)?;
+        self.take(at, from, &answer);
+        answer.seen
+    }
+
+    fn take(&mut self, at: usize, from: SocketAddr, answer: &Answer<'_>) {
         let (key, node) = (self.flights[at].lookup, self.flights[at].node);
         self.flights
             .retain(|flight| (flight.lookup, flight.node) != (key, node));
@@ -310,18 +334,21 @@ impl Core {
             return;
         };
         let distance = distance(&reply.id, &lookup.target);
-        if krpc::id_fits(&reply.id, from.ip()) {
+        let fits = krpc::id_fits(&reply.id, from.ip());
+        if fits {
             let reached = &mut lookup.reached[usize::from(from.is_ipv6())];
             *reached = match *reached {
                 0 => leading(&distance),
                 before => before.min(leading(&distance)),
             };
         }
-        let expected = lookup.nodes[node].distance;
-        if expected == Id::default() || expected == distance {
+        let node = &mut lookup.nodes[node];
+        if node.distance == Id::default() || node.distance == distance {
             self.known
                 .insert((from.is_ipv6(), reply.id[0]), (reply.id, from));
         }
+        (node.distance, node.fits) = (distance, fits);
+        node.token = reply.token.map(Into::into);
         for family in [false, true] {
             for (id, address) in reply.nodes(family).take(NODES_PER_REPLY) {
                 if usable(address, v6, public) {
@@ -334,7 +361,9 @@ impl Core {
                 // The other end is dropped together with the search.
                 let _ = lookup.out.send(peer);
                 if lookup.peers.len() == PEERS {
-                    return self.cancel(key);
+                    lookup.queries = [QUERIES; 2];
+                    self.flights.retain(|flight| flight.lookup != key);
+                    return;
                 }
             }
         }
@@ -377,8 +406,23 @@ impl Lookup {
                 fits,
                 asked: 0,
                 open: true,
+                token: None,
             });
         }
+    }
+
+    /// The nodes to tell of us, with their tokens.
+    fn hosts(&self, v6: bool) -> impl Iterator<Item = (SocketAddr, &[u8])> {
+        let mut nodes: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|node| node.address.is_ipv6() == v6)
+            .filter_map(|node| Some((node, node.token.as_deref()?)))
+            .collect();
+        nodes.sort_unstable_by_key(|(node, _)| node.distance);
+        let (fit, odd): (Vec<_>, Vec<_>) = nodes.into_iter().partition(|(node, _)| node.fits);
+        let nodes = fit.into_iter().take(TOLD).chain(odd.into_iter().take(TOLD));
+        nodes.map(|(node, token)| (node.address, token))
     }
 
     fn wants_routers(&self) -> bool {
@@ -471,7 +515,7 @@ mod tests {
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     use super::super::is_public;
-    use super::super::model::{Kind, Net, Rng, reply};
+    use super::super::model::{Kind, Net, Rng, SEEN, reply};
     use super::*;
 
     struct Run {
@@ -591,6 +635,47 @@ mod tests {
             node.kind = Kind::Silent;
         }
         assert!(play(&mut core, &mut net, 0).asked_routers);
+    }
+
+    #[test]
+    fn the_closest_nodes_are_told_of_us() {
+        // Liars take the places of nodes that chose their ids, and of no others.
+        for (liars, least) in [((0, 0), 75), ((50, 8), 35)] {
+            let mut closest = 0;
+            for seed in 0..10 {
+                let mut net = Net::new(seed, 400, liars, |rng, _| rng.v4());
+                let mut core = Core::new(is_public);
+                play(&mut core, &mut net, 0);
+                assert_eq!(net.told, [], "no port was given");
+                core.ports = [Some(4321); 2];
+                play(&mut core, &mut net, 0);
+                assert!(net.told.len() <= 2 * TOLD);
+                let honest = net.nodes.iter().filter(|node| node.kind == Kind::Honest);
+                let mut honest: Vec<_> = honest.map(|node| (node.id, node.address)).collect();
+                honest.sort_by_key(|(id, _)| distance(id, &net.target));
+                let told = |address| net.told.contains(&(address, 4321));
+                closest += honest[..8].iter().filter(|(_, node)| told(*node)).count();
+            }
+            assert!(closest >= least, "{closest} of 80 with {} liars", liars.0);
+        }
+    }
+
+    #[test]
+    fn a_search_that_found_enough_ends_and_tells() {
+        let (mut core, mut peers, node, transaction, now) = asked();
+        core.ports[0] = Some(1);
+        let mut rng = Rng(5);
+        core.lookups[0].peers = (1..PEERS).map(|_| rng.v4()).collect();
+        let seen = core.receive(node, &reply(&[1; 20], &[], &[rng.v4()], &transaction));
+        assert_eq!(seen, Some(SEEN));
+        assert!(peers.try_recv().is_ok());
+        let mut told = Vec::new();
+        core.poll(now, |to, _| {
+            told.push(to);
+            true
+        });
+        assert!(core.is_idle());
+        assert_eq!(told, [node]);
     }
 
     /// A search with one query sent to a node of a peer.

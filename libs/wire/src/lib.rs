@@ -6,6 +6,7 @@ pub mod bencode;
 pub mod chunked;
 pub mod extension;
 pub mod head;
+pub mod holepunch;
 pub mod json;
 pub mod krpc;
 pub mod magnet;

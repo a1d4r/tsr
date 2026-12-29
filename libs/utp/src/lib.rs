@@ -10,7 +10,7 @@ mod endpoint;
 #[doc(hidden)]
 pub mod packet;
 
-pub use endpoint::{Endpoint, Stream};
+pub use endpoint::{Datagram, Endpoint, Stream};
 
 /// Time since an epoch of the caller's own.
 #[doc(hidden)]
