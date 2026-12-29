@@ -569,6 +569,7 @@ impl Cache {
         if self.pool.slabs() > (self.limit as usize).div_ceil(64) {
             self.pool.trim();
         }
+        self.pool.settle();
         self.rotate();
         for reader in &mut self.readers {
             reader.rate = (reader.rate + reader.pos - reader.measured) / 2;

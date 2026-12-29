@@ -3,6 +3,9 @@
 
 pub const SLOT: usize = 16 << 10;
 const SLOTS: usize = 64;
+/// For so many seconds a slab has to be spare before it goes back: to have it again costs a fault
+/// for every page of it.
+const SPARE: u32 = 10;
 
 struct Slab {
     data: Box<[u8]>,
@@ -15,6 +18,9 @@ pub struct Pool {
     slabs: Vec<Option<Slab>>,
     /// Slabs before this one are full or released.
     first: usize,
+    /// The fewest slabs with nothing in them within the last seconds, and how many those were.
+    spare: usize,
+    seconds: u32,
 }
 
 impl Pool {
@@ -62,10 +68,30 @@ impl Pool {
 
     /// Returns the slabs with nothing in them to the system.
     pub fn trim(&mut self) {
-        for slab in &mut self.slabs {
-            if slab.as_ref().is_some_and(|slab| slab.free == u64::MAX) {
-                *slab = None;
-            }
+        self.release(usize::MAX);
+    }
+
+    /// Returns those that were spare for long. To be called once in every second.
+    pub fn settle(&mut self) {
+        let empty = self.slabs.iter().flatten();
+        let empty = empty.filter(|slab| slab.free == u64::MAX).count();
+        self.spare = match self.seconds {
+            0 => empty,
+            _ => self.spare.min(empty),
+        };
+        self.seconds += 1;
+        if self.seconds == SPARE {
+            self.seconds = 0;
+            self.release(self.spare);
+        }
+    }
+
+    /// Returns at most so many slabs, the last ones first.
+    fn release(&mut self, most: usize) {
+        let empty =
+            |slab: &&mut Option<Slab>| slab.as_ref().is_some_and(|slab| slab.free == u64::MAX);
+        for slab in self.slabs.iter_mut().rev().filter(empty).take(most) {
+            *slab = None;
         }
         while self.slabs.last().is_some_and(Option::is_none) {
             self.slabs.pop();
@@ -120,5 +146,29 @@ mod tests {
         assert_eq!(pool.slabs(), 2);
         pool.take();
         assert_eq!((pool.slabs(), pool.taken()), (3, 129));
+    }
+
+    #[test]
+    fn only_slabs_spare_for_long_are_released() {
+        let mut pool = Pool::default();
+        let slots: Vec<u32> = (0..4 * SLOTS).map(|_| pool.take()).collect();
+        for &slot in &slots[SLOTS..] {
+            pool.give(slot);
+        }
+        for second in 0..SPARE {
+            assert_eq!(pool.slabs(), 4);
+            // For a moment two of the three are needed.
+            let again: Vec<u32> = match second {
+                5 => (0..2 * SLOTS).map(|_| pool.take()).collect(),
+                _ => Vec::new(),
+            };
+            pool.settle();
+            again.into_iter().for_each(|slot| pool.give(slot));
+        }
+        assert_eq!(pool.slabs(), 3);
+        for _ in 0..SPARE {
+            pool.settle();
+        }
+        assert_eq!((pool.slabs(), pool.taken()), (1, SLOTS));
     }
 }
