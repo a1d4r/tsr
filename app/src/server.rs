@@ -425,6 +425,20 @@ impl Connection {
         send(&mut self.socket, &mut reader).await
     }
 
+    /// A response with so many zeros.
+    pub async fn zeros(&mut self, mut left: u64) -> io::Result<()> {
+        static ZEROS: [u8; 64 << 10] = [0; 64 << 10];
+        let mut head = Head::new(200).header("Content-Type", "application/octet-stream");
+        head.length = left;
+        self.respond_head(&head).await?;
+        while left > 0 && !self.bodiless {
+            let part = left.min(ZEROS.len() as u64);
+            self.write(&ZEROS[..part as usize]).await?;
+            left -= part;
+        }
+        Ok(())
+    }
+
     fn encode(&self, head: &Head) -> String {
         let reason = match head.status {
             200 => "OK",
@@ -669,6 +683,35 @@ mod tests {
             let list = format!("GET http://nas:1/stream?{link}&m3u HTTP/1.1\r\nHost: b\r\n\r\n");
             let list = String::from_utf8(server.ask(&list).await.1).unwrap();
             assert!(list.contains("\nhttp://nas:1/stream/e9.mp4?"), "{list}");
+        });
+    }
+
+    #[test]
+    fn the_speed_can_be_measured() {
+        run(async {
+            let server = Server::new(Directory::new(), Some("me:x"));
+            let mut client = Client::new(server.address).await;
+            for (method, path, account, status, sent) in [
+                ("GET", "/download/3", "bWU6eA==", 200, 3 << 20),
+                ("HEAD", "/download/17592186044415", "bWU6eA==", 200, 0),
+                ("GET", "/download/0", "bWU6eA==", 200, 0),
+                ("GET", "/download/17592186044416", "bWU6eA==", 400, 43),
+                ("GET", "/download/-1", "bWU6eA==", 400, 43),
+                ("GET", "/download/3", "", 401, 0),
+            ] {
+                let account = match account {
+                    "" => String::new(),
+                    account => format!("Authorization: Basic {account}\r\n"),
+                };
+                client
+                    .send(format!("{method} {path} HTTP/1.1\r\n{account}\r\n"))
+                    .await;
+                let head = client.head().await;
+                let status = format!("HTTP/1.1 {status} ");
+                assert!(head.starts_with(&status), "{path} {head}");
+                let body = client.body(sent).await;
+                assert!(status != "HTTP/1.1 200 " || body.iter().all(|&byte| byte == 0));
+            }
         });
     }
 

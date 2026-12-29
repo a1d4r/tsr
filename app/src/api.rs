@@ -91,7 +91,8 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
         _ if matches!(path, "/" | "/echo")
             || under("/stream").is_some()
             || under("/play").is_some()
-            || under("/playlist").is_some() =>
+            || under("/playlist").is_some()
+            || under("/download").is_some() =>
         {
             false
         }
@@ -142,6 +143,17 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
     if path == "/" {
         let text = "This is TSR. Give the address of this page to Lampa or TorrServe.\n";
         return to.text(200, text).await;
+    }
+    // Lampa and TorrServe measure the speed by it. The size is in MiB.
+    if let Some(size) = under("/download") {
+        if !admitted {
+            return unauthorized(to).await;
+        }
+        let size = size.trim_start_matches('/').parse::<u64>().ok();
+        return match size.and_then(|size| size.checked_mul(1 << 20)) {
+            Some(size) => to.zeros(size).await,
+            None => error(to, 400, "the size is not a number of MiB").await,
+        };
     }
     if let Some(rest) = under("/playlist") {
         return playlist(app, to, request, rest, query).await;
