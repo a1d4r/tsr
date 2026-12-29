@@ -126,16 +126,19 @@ export const listTorrents = (): Promise<Array<Torrent>> => ask("/torrents", { js
 /** Everything about a torrent, with its files. Opens it, and keeps it open while asked again. */
 export const getTorrent = (hash: string): Promise<Torrent> => ask("/torrents", { json: { action: "get", hash } });
 
-/** Adds by a magnet link, the address of a torrent file or a hash. */
-export const addTorrent = (link: string, details: Details): Promise<Torrent> =>
-  ask("/torrents", { json: { action: "add", link, save_to_db: true, ...details }, slow: true });
+/** Adds by a magnet link, the address of a torrent file or a hash. One that is not saved is forgotten once it closes. */
+export const addTorrent = (link: string, details: Details, save = true): Promise<Torrent> =>
+  ask("/torrents", { json: { action: "add", link, save_to_db: save, ...details }, slow: true });
 
-export function uploadTorrent(file: File, details: Details): Promise<Torrent> {
+export function uploadTorrent(file: File, details: Details, save = true): Promise<Torrent> {
   const form = new FormData();
   for (const [name, value] of Object.entries(details)) {
     form.append(name, value);
   }
-  form.append("save", "true");
+  // The server looks only for the field, whatever is in it.
+  if (save) {
+    form.append("save", "true");
+  }
   form.append("file", file);
   return ask("/torrent/upload", { form, slow: true });
 }
