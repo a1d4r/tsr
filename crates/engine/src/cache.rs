@@ -396,6 +396,9 @@ pub struct Cache {
     pub lost: Vec<(TorrentId, u32)>,
     /// How much may be asked of peers.
     pub allowance: Quota,
+    /// The percentage of its share a reader has for what it comes to. The rest keeps what it has
+    /// passed.
+    pub ahead: u8,
 }
 
 fn slots(bytes: usize) -> u32 {
@@ -417,6 +420,7 @@ impl Cache {
             shift: Shift::default(),
             lost: Vec::new(),
             allowance: Quota::new(None),
+            ahead: 100,
         }
     }
 
@@ -661,17 +665,54 @@ impl Cache {
         std::mem::take(&mut self.shift)
     }
 
+    /// How much of what a reader has passed is kept, out of its share: no more than there is, so
+    /// that the start of a film and a jump ahead leave all of it for what comes. The piece being
+    /// read and the next one always have their place.
+    fn passed(&self, reader: &Reader, share: u64) -> u64 {
+        let length = self.piece_length(reader.torrent);
+        let most = share * u64::from(100 - self.ahead.min(100)) / 100;
+        let most = most.min(share.saturating_sub(2 * length));
+        let mut start = reader.pos / length * length;
+        while reader.pos - start < most && start > 0 {
+            let torrent = reader.torrent;
+            let key = Key {
+                torrent,
+                piece: (start / length) as u32 - 1,
+            };
+            let Some(piece) = self.pieces.get(&key).filter(|piece| piece.is_verified()) else {
+                break;
+            };
+            // Of the oldest only the end may be left.
+            let blocks = piece.blocks.iter().rev();
+            let here = blocks.take_while(|slot| slot.state == State::Verified);
+            let here = here.count() as u64 * u64::from(BLOCK);
+            start -= here.min(length);
+            if here < length {
+                break;
+            }
+        }
+        most.min(reader.pos - start)
+    }
+
     /// Splits the cache evenly; what a reader near its end does not need goes to the others.
     fn share(&mut self) {
         let mut left = self.limit();
+        let passed: BTreeMap<ReaderId, u64> = {
+            let open = self.readers.iter().filter(|reader| reader.is_open());
+            let share = left / (open.clone().count() as u64).max(1);
+            open.map(|reader| (reader.id, self.passed(reader, share)))
+                .collect()
+        };
         let mut open: Vec<&mut Reader> = self.readers.iter_mut().filter(|r| r.is_open()).collect();
         open.sort_by_key(|reader| reader.end - reader.pos);
         let count = open.len() as u64;
         for (at, reader) in (0..).zip(open) {
             let share = left / (count - at);
-            let ahead = share.min(reader.end - reader.pos);
-            left -= ahead;
-            reader.window = reader.pos.saturating_sub(BEHIND.min(share / 8))..reader.pos + ahead;
+            let passed = passed[&reader.id];
+            let ahead = (share - passed).min(reader.end - reader.pos);
+            left -= ahead + passed;
+            let behind = passed.max(BEHIND.min(share / 8));
+            reader.window = reader.pos.saturating_sub(behind)..reader.pos + ahead;
             reader.planned = reader.pos;
         }
     }
@@ -1827,6 +1868,44 @@ mod tests {
         }
         cache.measure();
         assert_eq!((cache.pool.slabs(), cache.reserved), (1, 16));
+    }
+
+    #[test]
+    fn what_was_watched_is_kept_for_a_step_back() {
+        // Pieces of two blocks: of sixteen blocks a quarter is for those passed.
+        let mut cache = cache(32, 16);
+        cache.ahead = 75;
+        let reader = open(&mut cache, 0);
+        let held =
+            |cache: &Cache| -> Vec<u32> { cache.pieces.keys().map(|key| key.piece).collect() };
+        assert_eq!(
+            held(&cache),
+            Vec::from_iter(0..8),
+            "nothing is behind the start"
+        );
+        for piece in 0..12 {
+            for block in 0..2 {
+                fill(&mut cache, piece, block);
+            }
+            let block = cache.reader(reader).unwrap().pos + 2 * SLOT as u64;
+            cache.reader_mut(reader).unwrap().pos = block;
+            cache.plan(Instant::now());
+        }
+        assert_eq!(
+            held(&cache),
+            Vec::from_iter(10..18),
+            "two behind, six ahead"
+        );
+
+        // Players step back by a new connection.
+        cache.close(reader);
+        let back = open(&mut cache, 20);
+        assert_eq!(ready(&cache, back), 4, "the pieces passed are here");
+        cache.close(back);
+        // Nothing is behind a jump, so all of it is for what comes.
+        let away = open(&mut cache, 40);
+        assert_eq!(held(&cache), Vec::from_iter(20..28));
+        cache.close(away);
     }
 
     #[test]

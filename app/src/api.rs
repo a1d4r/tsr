@@ -1506,9 +1506,11 @@ mod tests {
                 post("/settings", &format!(r#"{{"action":"set","sets":{body}}}"#))
             };
             let encrypt = sets("\"ForceEncrypt\":true");
+            let encrypt = encrypt.replace("\"ReaderReadAHead\":75", "\"ReaderReadAHead\":3 ");
             assert!(server.ask(encrypt).await.0.starts_with("HTTP/1.1 200"));
             let settings = server.app.config.settings();
             assert!(settings.force_encryption && !settings.utp);
+            assert_eq!(settings.read_ahead, 5);
             let body = r#"{"action":"set","sets":{"PreloadCache":100}}"#;
             command(&server, "/settings", body).await;
             let settings = server.app.config.settings();

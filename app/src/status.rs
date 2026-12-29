@@ -183,7 +183,7 @@ pub fn settings(settings: &Settings) -> Value {
     let kib = |limit: Option<u64>| limit.unwrap_or(0) >> 10;
     let mut members: Members = vec![
         member("CacheSize", settings.cache),
-        member("ReaderReadAHead", 95),
+        member("ReaderReadAHead", settings.read_ahead),
         member("PreloadCache", settings.preload * 100 / settings.cache),
         member("RetrackersMode", 0),
         member("TorrentDisconnectTimeout", settings.disconnect_timeout),
