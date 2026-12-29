@@ -1,0 +1,113 @@
+{{- $config := .Values.config | default dict }}
+{{- $cache := $config.cache | default 64 | int }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "tsr.labels" . | nindent 4 }}
+spec:
+  # Torrents and the cache belong to one process: a second one must never share /data.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "tsr.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tsr.labels" . | nindent 8 }}
+      annotations:
+        # Both are read at the start only.
+        checksum/config: {{ toJson .Values.config | sha256sum }}
+        checksum/auth: {{ toJson .Values.auth | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      # Otherwise a service named tsr adds variables TSR_*, which are settings here.
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tsr
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          env:
+            {{- if .Values.config }}
+            - name: TSR_CONFIG
+              value: /config/tsr.json
+            {{- end }}
+            {{- if .Values.auth.enabled }}
+            - name: TSR_AUTH
+              value: "@/secrets/accounts"
+            {{- else }}
+            - name: TSR_NO_AUTH
+              value: "true"
+            {{- if and .Values.httpRoute.enabled .Values.httpRoute.hostnames }}
+            # Without a password the server answers only to names it knows.
+            - name: TSR_HOSTS
+              value: {{ concat ($config.hosts | default list) .Values.httpRoute.hostnames | join "," | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8090
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+          resources:
+            {{- if .Values.resources }}
+            {{- toYaml .Values.resources | nindent 12 }}
+            {{- else }}
+            requests:
+              cpu: 50m
+              memory: {{ add $cache 32 }}Mi
+            limits:
+              memory: {{ add $cache 128 }}Mi
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            {{- if .Values.config }}
+            - name: config
+              mountPath: /config
+              readOnly: true
+            {{- end }}
+            {{- if .Values.auth.enabled }}
+            - name: auth
+              mountPath: /secrets
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}
+        {{- if .Values.config }}
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}
+        {{- end }}
+        {{- if .Values.auth.enabled }}
+        - name: auth
+          secret:
+            secretName: {{ .Values.auth.existingSecret | default .Release.Name }}
+            defaultMode: 0440
+        {{- end }}

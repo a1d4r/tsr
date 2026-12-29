@@ -1,0 +1,7 @@
+apiVersion: v2
+name: tsr
+description: Streaming torrent server with the TorrServer API
+type: application
+version: 0.1.0
+# The tag of the image.
+appVersion: "0.2.1"

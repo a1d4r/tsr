@@ -1,0 +1,47 @@
+image:
+  repository: ghcr.io/janeblower/tsr
+  tag: ""
+
+# Without a password anyone who reaches the service can add and delete torrents: disable it only on a
+# network you trust.
+auth:
+  enabled: true
+  # USER:PASSWORD, one on a line.
+  accounts: ""
+  # Or a Secret of your own with the key "accounts".
+  existingSecret: ""
+
+# The keys of tsr.json. The web interface shows them but cannot change them. To change them there, set
+# null: they are then kept on the volume, and "resources" must be raised by hand along with the cache.
+config:
+  cache: 64
+
+# More variables of the container, such as TSR_S3_SECRET_KEY from a Secret.
+env: []
+
+# Empty: memory follows config.cache, plus 32 MiB requested and plus 128 MiB at most.
+resources: {}
+
+persistence:
+  # Enough for the list of torrents. What is downloaded goes to the same volume: make room for it, or
+  # name an S3 bucket in the settings.
+  size: 1Gi
+  # Empty: the default class of the cluster.
+  storageClass: ""
+
+service:
+  type: ClusterIP
+  port: 8090
+  annotations: {}
+  loadBalancerClass: ""
+
+# HTTPRoute of the Gateway API, to a Gateway that is already there.
+httpRoute:
+  enabled: false
+  annotations: {}
+  # - name: my-gateway
+  #   namespace: default
+  #   sectionName: https
+  parentRefs: []
+  # - tsr.example.com
+  hostnames: []

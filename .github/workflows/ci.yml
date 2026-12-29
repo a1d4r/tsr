@@ -99,3 +99,19 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny check
+
+  chart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: helm lint --strict deploy/helm --set auth.accounts=user:password
+      - name: Without a password, with a route
+        run: |
+          helm lint --strict deploy/helm --set auth.enabled=false --set config=null \
+            --set httpRoute.enabled=true --set 'httpRoute.parentRefs[0].name=gateway' \
+            --set 'httpRoute.hostnames[0]=tsr.example.com'
+      - name: Refuses to install without a password
+        run: "! helm template deploy/helm"

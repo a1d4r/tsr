@@ -25,8 +25,8 @@ docker build -t tsr .
 
 Скачанное лежит в томе `/data`, в папке `downloads`. Чтобы оно попадало в папку машины, смонтируйте её в
 `/data/downloads` и отдайте серверу: `sudo chown 65532 /srv/video`; строка для этого есть в `compose.yaml`. В
-Kubernetes увеличьте `storage` в `pvc.yaml`. Вместо папки годится S3: ключи - в секрете, `TSR_S3_SECRET_KEY:
-"@/run/secrets/s3"`, остальное - в `tsr.json`.
+Kubernetes увеличьте `persistence.size`. Вместо папки годится S3: ключи - в секрете, `TSR_S3_SECRET_KEY:
+"@/run/secrets/s3"`, остальное - в `tsr.json`; в Kubernetes секретный ключ передают через `env`.
 
 ## Docker Compose
 
@@ -42,18 +42,36 @@ docker compose up -d
 
 ## Kubernetes
 
-В `kubernetes/kustomization.yaml` укажите свой образ вместо `ghcr.io/OWNER/tsr` и `имя:пароль` в
-`secretGenerator`. Файл с паролем не кладите в git.
+Чарт Helm лежит в `helm`, все значения с пояснениями - в [helm/values.yaml](helm/values.yaml).
+
+```yaml
+# values.yaml; файл с паролем не кладите в git
+auth:
+  accounts: "имя:пароль"
+config:
+  cache: 128
+```
 
 ```sh
-kubectl apply -k deploy/kubernetes
+helm upgrade --install tsr deploy/helm -f values.yaml
 kubectl port-forward service/tsr 8090
 ```
 
-- Телевизору и плеерам нужен адрес снаружи кластера: `type: LoadBalancer` или `NodePort` у Service, либо
-  Ingress с HTTPS.
-- Настройки лежат в ConfigMap и доступны только на чтение. Чтобы менять их в интерфейсе, уберите из
-  `deployment.yaml` переменную `TSR_CONFIG`, том `config` и его монтирование: файл будет на PVC,
-  `/data/config.json`.
-- Вместе с `cache` поднимайте запас памяти: запрос - кэш и ещё 32 МиБ, предел - кэш и ещё 128 МиБ.
+- Телевизору и плеерам нужен адрес снаружи кластера: `service.type: LoadBalancer` или Gateway API.
+- Настройки из `config` доступны только на чтение. Чтобы менять их в интерфейсе, задайте `config: null`: файл
+  будет на томе, `/data/config.json`.
+- Память считается от `config.cache`: запрос - кэш и ещё 32 МиБ, предел - кэш и ещё 128 МиБ. При
+  `config: null` задайте `resources` сами.
 - Реплика одна: две не могут делить `/data`.
+- `helm uninstall` не удаляет том с раздачами: `kubectl delete pvc tsr`.
+
+Маршрут к готовому Gateway:
+
+```yaml
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: my-gateway
+      sectionName: https
+  hostnames: [tsr.example.com]
+```
