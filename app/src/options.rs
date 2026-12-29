@@ -26,8 +26,8 @@ Usage: tsr [OPTIONS]
                              what was watched, for a step back; 75 by default
   --by-time true|false       keep the seconds of a film the next two say, and no more memory than
                              that takes, up to --cache; by default no
-  --seconds-ahead SECONDS    for how long it is to go on without peers, 10 to 600, 45 by default
-  --seconds-behind SECONDS   how much of what was watched is kept, up to 600, 15 by default
+  --seconds-ahead SECONDS    for how long it is to go on without peers, 1 to 3600, 45 by default
+  --seconds-behind SECONDS   how much of what was watched is kept, up to 3600, 15 by default
   --preload MIB              how much to fetch before a player asks; half of the memory
                              for pieces by default, all of it at most
   --connections NUMBER       peers of one torrent, 5 to 200, 50 by default

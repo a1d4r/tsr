@@ -20,8 +20,8 @@ const MAX_CACHE: u64 = (usize::MAX >> 20) as u64;
 const MAX_KIB: u64 = u64::MAX >> 10;
 /// As in TorrServer.
 const AHEAD: (u64, u64) = (5, 100);
-const SECONDS_AHEAD: (u64, u64) = (10, 600);
-const SECONDS_BEHIND: (u64, u64) = (0, 600);
+const SECONDS_AHEAD: (u64, u64) = (1, 3600);
+const SECONDS_BEHIND: (u64, u64) = (0, 3600);
 const CONNECTIONS: (u64, u64) = (5, 200);
 const DISCONNECT: (u64, u64) = (5, 3600);
 
