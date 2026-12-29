@@ -11,7 +11,7 @@ labels:
 images:
   - name: tsr
     newName: ghcr.io/OWNER/tsr
-    newTag: 0.1.0
+    newTag: 0.2.0
 # The names get a hash of the content, so a change restarts the server.
 configMapGenerator:
   - name: tsr-config
