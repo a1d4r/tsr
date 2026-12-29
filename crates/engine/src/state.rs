@@ -73,7 +73,7 @@ pub struct Shared {
     pub peer_id: [u8; 20],
     pub loopback: bool,
     /// Trackers to ask about torrents that are not private.
-    trackers: Vec<String>,
+    trackers: RefCell<Vec<String>>,
     pub announces: Semaphore,
     pub dht: Dht,
     pub udp: Rc<Udp>,
@@ -238,7 +238,7 @@ impl Shared {
             scratch: RefCell::new(vec![0; peer::SCRATCH].into_boxed_slice()),
             peer_id,
             loopback: config.allow_loopback,
-            trackers: config.trackers,
+            trackers: RefCell::new(config.trackers),
             announces: Semaphore::new(MAX_ANNOUNCES),
             dht: Dht::over(Rc::clone(&udp)),
             udp,
@@ -339,6 +339,34 @@ impl Shared {
             let task = announce::search(Rc::clone(self), id, torrent.hash);
             torrent.search = Some(spawn_local(task).abort_handle());
         }
+    }
+
+    pub fn set_trackers(self: &Rc<Shared>, trackers: Vec<String>) {
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        for (&id, torrent) in &mut state.torrents {
+            if torrent.is_private() {
+                continue;
+            }
+            let announce = torrent.announce(self, &state.cache, id);
+            let gone = |tracker: &mut Tracker| {
+                tracker.source == Source::Retracker && !trackers.contains(&tracker.url)
+            };
+            for mut tracker in torrent.trackers.extract_if(.., gone) {
+                tracker.stop(self, announce);
+            }
+            for url in &trackers {
+                if torrent.trackers.iter().any(|tracker| tracker.url == *url) {
+                    continue;
+                }
+                let mut tracker = Tracker::new(url, Source::Retracker);
+                if torrent.open {
+                    tracker.start(self, id);
+                }
+                torrent.trackers.push(tracker);
+            }
+        }
+        self.trackers.replace(trackers);
     }
 
     /// Runs the clock while a torrent is open.
@@ -736,7 +764,8 @@ impl State {
         let mut own: Vec<_> = tiers.iter().flatten().cloned().collect();
         own.sort_unstable();
         own.dedup();
-        let others = shared.trackers.iter();
+        let others = shared.trackers.borrow();
+        let others = others.iter();
         let others = others.filter(|url| !private && !own.contains(url));
         let others = others.map(|url| Tracker::new(url, Source::Retracker));
         let trackers = own.iter().map(|url| Tracker::new(url, Source::Tracker));
@@ -1363,7 +1392,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_dht_comes_and_goes() {
+    async fn the_dht_and_trackers_come_and_go() {
         let test = async {
             let (shared, id) = torrent();
             let mut shared = Rc::into_inner(shared).unwrap();
@@ -1378,6 +1407,17 @@ mod tests {
             for dht in [false, true, false] {
                 shared.configure(limits(dht));
                 assert_eq!(shared.state.borrow().torrents[&id].search.is_some(), dht);
+            }
+            for urls in [&["udp://a:1", "udp://b:1"][..], &["udp://b:1"], &[]] {
+                shared.set_trackers(urls.iter().map(ToString::to_string).collect());
+                let state = shared.state.borrow();
+                let trackers = state.torrents[&id].trackers.iter();
+                assert!(trackers.clone().all(|tracker| tracker.task.is_some()));
+                assert!(
+                    trackers
+                        .map(|tracker| &tracker.url[..])
+                        .eq(urls.iter().copied())
+                );
             }
             shared.close(&mut shared.state.borrow_mut(), id);
         };

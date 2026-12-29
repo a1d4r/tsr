@@ -182,6 +182,11 @@ impl Engine {
         self.shared.configure(limits);
     }
 
+    /// Changes the trackers asked about every torrent that is not private, besides its own.
+    pub fn set_trackers(&self, trackers: Vec<String>) {
+        self.shared.set_trackers(trackers);
+    }
+
     /// Adds a torrent and connects to its peers. One known already is kept as it is, and opened.
     pub fn add(&self, source: Source<'_>) -> Result<InfoHash, String> {
         match source {
