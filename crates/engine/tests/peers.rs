@@ -8,6 +8,7 @@ use std::io::{self, IoSlice, IoSliceMut};
 use std::net::SocketAddr;
 use std::ops::Range;
 use std::panic;
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Once;
 use std::time::Duration;
@@ -1366,6 +1367,34 @@ fn a_block_begun_is_sent_to_the_end() {
             assert_eq!([given, refused].concat(), blocks);
             assert_eq!(lost, 32);
         }
+    });
+}
+
+#[test]
+fn peers_wait_while_a_reader_does() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+        let manner = Manner {
+            lacks: Some(2),
+            ..Manner::default()
+        };
+        engine.add_peers(&hash, [seed(&film, manner).await.0]);
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        read(&mut reader, &film, 0, 2 * PIECE).await.unwrap();
+        let mut leech = Leech::meet(&engine, hash, None, 1 << 20).await;
+        leech.say(&[Message::Interested]);
+        while leech.told(&film).await != Told::Unchoke {}
+        // The engine looks at its readers ten times a second.
+        sleep(Duration::from_millis(200)).await;
+        let block = leech.ask(3, 0, 16384);
+        let given = async { while leech.told(&film).await != Told::Block(block) {} };
+        let mut given = pin!(given);
+        let early = timeout(Duration::from_millis(500), &mut given).await;
+        assert!(early.is_err(), "a block was given while the reader waits");
+        drop(reader);
+        given.await;
     });
 }
 

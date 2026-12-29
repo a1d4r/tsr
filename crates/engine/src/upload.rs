@@ -52,12 +52,19 @@ pub struct Quota {
     limit: Option<u64>,
     /// Below zero after a block that was larger than what was left.
     left: i64,
+    /// Nothing is given for now: on a narrow line our requests would stand in one queue with it.
+    paused: bool,
 }
 
 impl Quota {
     pub fn new(limit: Option<u64>) -> Quota {
         let left = limit.map_or(i64::MAX, |_| 0);
-        Quota { limit, left }
+        let paused = false;
+        Quota {
+            limit,
+            left,
+            paused,
+        }
     }
 
     /// Whether anything is given at all.
@@ -88,7 +95,7 @@ impl State {
             return false;
         }
         for _ in 0..TURN {
-            if self.quota.left <= 0 {
+            if self.quota.left <= 0 || self.quota.paused {
                 return true;
             }
             let Some(block) = link.upload.queue.pop_front() else {
@@ -115,10 +122,13 @@ impl State {
         link.upload.queue.is_empty()
     }
 
-    /// Lets the peers that wait for the limit go on, those that were given least first.
+    /// Lets the peers that wait for the limit or the readers go on, those that were given least
+    /// first.
     pub fn refill(&mut self) {
         self.quota.refill();
-        if self.quota.limit.is_none() {
+        let hungry = self.cache.hungry().next().is_some();
+        let waited = std::mem::replace(&mut self.quota.paused, hungry);
+        if hungry || self.quota.limit.is_none() && !waited {
             return;
         }
         let links = self.torrents.values().flat_map(|t| t.links.values());

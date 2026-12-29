@@ -1044,6 +1044,27 @@ impl Cache {
                 .any(|(_, piece)| piece.open && piece.missing > 0)
     }
 
+    /// The torrents with readers that wait or soon may: something they come to is still on its way.
+    pub fn hungry(&self) -> impl Iterator<Item = TorrentId> {
+        let hungry = |reader: &&Reader| {
+            let length = self.piece_length(reader.torrent);
+            let end = reader.pos + reader.covers(ZONE);
+            let end = end.min(reader.window.end).max(reader.pos + 1);
+            let pieces = (reader.pos / length) as u32..end.div_ceil(length) as u32;
+            let mut open = self.range(reader.torrent, pieces);
+            open.any(|(&key, piece)| {
+                let blocks = (0..).zip(&piece.blocks);
+                piece.open
+                    && blocks
+                        .filter(|(_, slot)| !matches!(slot.state, State::Here | State::Verified))
+                        .map(|(block, _)| self.span(key).start + block * u64::from(BLOCK))
+                        .any(|at| at < end && reader.pos < at + u64::from(BLOCK))
+            })
+        };
+        let open = self.readers.iter().filter(|reader| reader.is_open());
+        open.filter(hungry).map(|reader| reader.torrent)
+    }
+
     /// The blocks waited for that readers come to within a time, if that is soon, the nearest
     /// first.
     pub fn urgent(&self, torrent: TorrentId, within: Duration) -> Vec<(Duration, Want)> {
