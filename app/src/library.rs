@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio::task::{spawn_blocking, spawn_local};
 use tokio::time::timeout;
 use tsr_engine::fetch::{self, Fetched};
@@ -362,6 +362,11 @@ impl Library {
         self.engine.remove(hash);
         self.entries.borrow_mut().remove(hash);
         self.store(hash).await
+    }
+
+    /// Waits for the files being changed, and lets no more change until what it gives is dropped.
+    pub async fn settle(&self) -> MutexGuard<'_, ()> {
+        self.writing.lock().await
     }
 
     /// Makes the file of a torrent what it should be, or not be.

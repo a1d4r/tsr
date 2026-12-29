@@ -31,7 +31,7 @@ pub const WRONG: Duration = Duration::from_secs(1);
 const VERSION: &str = concat!("MatriX.153 TSR/", env!("CARGO_PKG_VERSION"));
 
 pub struct App {
-    library: Rc<Library>,
+    pub library: Rc<Library>,
     accounts: Accounts,
     /// The limit of the cache in bytes.
     cache: u64,

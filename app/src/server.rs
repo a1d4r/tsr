@@ -14,6 +14,7 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use socket2::{SockRef, TcpKeepalive};
 use tokio::net::{TcpListener, TcpSocket};
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
@@ -58,10 +59,22 @@ const TRACKERS: [&str; 10] = [
     "http://tracker.opentrackr.org:1337/announce",
     "http://retracker.local/announce",
 ];
+/// How long the trackers have to hear that we leave.
+const FAREWELL: Duration = Duration::from_secs(2);
 /// After so many bytes without a pause others get their turn.
 const TURN: usize = 4 << 20;
 
+/// Serves until the system or a user asks it to stop.
 pub async fn serve(options: &Options, accounts: Accounts) -> Result<(), String> {
+    let signal = |kind| signal(kind).map_err(|error| format!("cannot wait for signals: {error}"));
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut stop = async || {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    };
     let listener = listen(options.listen)?;
     let secret = match &options.tls {
         Some(tls) => Some((listen(tls.listen)?, acceptor(&tls.certificate, &tls.key)?)),
@@ -94,12 +107,42 @@ pub async fn serve(options: &Options, accounts: Accounts) -> Result<(), String> 
         env!("CARGO_PKG_VERSION"),
         options.listen
     );
-    if let (Some((listener, acceptor)), Some(tls)) = (secret, &options.tls) {
+    if let Some(tls) = &options.tls {
         eprintln!("and https://{}", tls.listen);
-        let app = Rc::clone(&app);
-        tokio::task::spawn_local(async move { accept(listener, Some(acceptor), app).await });
     }
-    accept(listener, None, app).await
+    let secret = secret.map(|(listener, acceptor)| {
+        let app = Rc::clone(&app);
+        tokio::task::spawn_local(async move { accept(listener, Some(acceptor), app).await })
+    });
+    tokio::select! {
+        never = accept(listener, None, Rc::clone(&app)) => never,
+        () = stop() => {}
+    }
+    if let Some(secret) = secret {
+        secret.abort();
+    }
+    eprintln!("stopping");
+    tokio::select! {
+        () = finish(&app) => {}
+        // Whoever asks twice does not want to wait.
+        () = stop() => {}
+    }
+    Ok(())
+}
+
+/// Ends all work in good order: what was to be saved is, and the trackers know that we are gone.
+async fn finish(app: &App) {
+    let _settled = app.library.settle().await;
+    // Else those who ask for a torrent again and again would open it anew.
+    app.connections.borrow_mut().close();
+    let engine = &app.library.engine;
+    let torrents = engine.list();
+    for torrent in &torrents {
+        engine.remove(&torrent.hash);
+    }
+    if torrents.iter().any(|torrent| torrent.open) {
+        sleep(FAREWELL).await;
+    }
 }
 
 pub fn listen(address: SocketAddr) -> Result<TcpListener, String> {
@@ -190,6 +233,12 @@ pub struct Connections {
 }
 
 impl Connections {
+    fn close(&mut self) {
+        for (_, task) in self.open.values() {
+            task.abort();
+        }
+    }
+
     /// Sees to it that there may be one more. The one that has asked for nothing the longest makes
     /// way for it: else whoever can connect could keep all others out by saying nothing.
     fn make_room(&mut self) -> Result<(), ()> {
@@ -854,6 +903,46 @@ mod tests {
             assert!(start.elapsed() < api::WRONG);
             assert!(guesser.head().await.starts_with("HTTP/1.1 401 "));
             assert!(start.elapsed() >= api::WRONG);
+        });
+    }
+
+    #[test]
+    fn the_end_is_told_to_trackers_and_clients() {
+        run(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let tracker = format!("http://{}/a", listener.local_addr().unwrap());
+            let (told, mut events) = tokio::sync::mpsc::unbounded_channel();
+            tokio::task::spawn_local(async move {
+                loop {
+                    let mut client = Client::over(listener.accept().await.unwrap().0);
+                    told.send(client.head().await).unwrap();
+                    let answer = "d8:intervali1800e5:peers0:e";
+                    client
+                        .send(format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{answer}",
+                            answer.len()
+                        ))
+                        .await;
+                }
+            });
+            let server = Server::new(Directory::new(), None);
+            let magnet = format!("magnet:?xt=urn:btih:{}&tr={tracker}", "0".repeat(40));
+            let mut client = Client::new(server.address).await;
+            client
+                .send(format!(
+                    "GET /stream?link={}&stat HTTP/1.1\r\n\r\n",
+                    magnet.replace('&', "%26")
+                ))
+                .await;
+            let first = events.recv().await.unwrap();
+            assert!(first.contains("event=started"), "{first}");
+            // The answer is on its way to the engine.
+            sleep(Duration::from_millis(50)).await;
+            finish(&server.app).await;
+            let last = events.try_recv().unwrap();
+            assert!(last.contains("event=stopped"), "{last}");
+            assert!(client.is_closed().await);
+            assert!(server.engine.list().is_empty());
         });
     }
 

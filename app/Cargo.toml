@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 rustls.workspace = true
 socket2 = "0.6"
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 tokio-rustls.workspace = true
 tsr-engine.workspace = true
 tsr-wire.workspace = true
