@@ -816,7 +816,7 @@ impl Shared {
         let rules = Rules {
             private: false,
             loopback: self.loopback,
-            v4_only: false,
+            v4_only: peer.is_ipv6() && !self.udp.v6(),
         };
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
@@ -1306,8 +1306,10 @@ pub fn random() -> u64 {
 #[cfg(test)]
 mod tests {
     use tokio::task::LocalSet;
+    use tsr_wire::peer::Handshake;
 
     use super::*;
+    use crate::transport::Stream;
 
     const PEERS: usize = 50;
     const IDLE: Duration = Duration::from_secs(30);
@@ -1543,6 +1545,22 @@ mod tests {
                 assert_eq!(known(), found);
             }
             assert!(shared.utp(true).is_err() && shared.utp(false).is_ok());
+
+            // One that was about to be let in when it was turned off.
+            shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stream = tokio::net::TcpStream::connect(listener.local_addr().unwrap());
+            let met = Met {
+                transport: Transport::new(Stream::Tcp(stream.await.unwrap())),
+                theirs: Handshake::new([0; 20], [7; 20]),
+                rest: Vec::new(),
+                way: Way {
+                    utp: true,
+                    encrypted: false,
+                },
+            };
+            shared.admit(id, peers[1], met, Instant::now());
+            assert_eq!(known(), 1);
         };
         LocalSet::new().run_until(test).await;
     }
