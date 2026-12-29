@@ -129,13 +129,45 @@ textarea.input {
 }
 
 .slider {
+  --way: right;
+  --passed: var(--accent);
+  appearance: none;
+  display: block;
   width: 100%;
   min-width: 0;
-  height: 2.5rem;
+  height: 2.75rem;
   margin: 0;
   border-radius: var(--radius);
   outline-offset: 0;
-  accent-color: var(--accent);
+  background: linear-gradient(to var(--way), var(--passed) calc(0.8rem + (100% - 1.6rem) * var(--at)), var(--sunk) 0) center / 100% 0.5rem
+    no-repeat;
+  cursor: pointer;
+}
+.slider.leftward {
+  --way: left;
+  --passed: var(--edge);
+  direction: rtl;
+}
+.slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 1.6rem;
+  height: 1.6rem;
+  border: 3px solid var(--surface);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--edge);
+}
+.slider::-moz-range-thumb {
+  width: 1.6rem;
+  height: 1.6rem;
+  border: 3px solid var(--surface);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--edge);
+}
+.slider:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .switch {
@@ -213,6 +245,16 @@ textarea.input {
   height: 0.4rem;
   border-radius: 50%;
   background: var(--edge);
+}
+.choices.worded button {
+  width: auto;
+  padding: 0 0.9rem;
+}
+.choices.worded button[aria-checked="false"] {
+  color: var(--ink);
+}
+.choices.worded button[aria-checked="false"]::before {
+  content: none;
 }
 .choices button:disabled {
   opacity: 0.5;

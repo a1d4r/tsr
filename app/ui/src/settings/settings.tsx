@@ -11,6 +11,7 @@ import { Icon } from "../ui/icons.tsx";
 import { notify } from "../ui/notice.tsx";
 import { ErrorNote, Loaded } from "../ui/status.tsx";
 import { About } from "./about.tsx";
+import { Buffer } from "./buffer.tsx";
 import { createForm, discard, edits, setErrors, settle } from "./form.ts";
 import { HiddenRow, HostsRow, Line, ModeRow, NumberRow, SwitchRow, TextRow, TrackersRow } from "./rows.tsx";
 import { dangers, mistakes } from "./rules.ts";
@@ -189,14 +190,9 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
       <div class="panel" role="tabpanel" aria-label={t()[tab()]} ref={panel}>
         <Switch>
           <Match when={tab() === "playback"}>
-            <SwitchRow form={form} name="by_time" />
+            <Buffer form={form} />
             <Show when={form.now("by_time")}>
-              <NumberRow form={form} name="seconds_ahead" />
-              <NumberRow form={form} name="seconds_behind" />
-            </Show>
-            <NumberRow form={form} name="cache" />
-            <Show when={!form.now("by_time")}>
-              <NumberRow form={form} name="read_ahead" />
+              <NumberRow form={form} name="cache" />
             </Show>
             <NumberRow form={form} name="preload" />
             <NumberRow form={form} name="disconnect_timeout" />

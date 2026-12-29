@@ -32,11 +32,11 @@ export function mistakes(now: Read): Mistakes {
   if (now("read_ahead") < 5 || now("read_ahead") > 100) {
     found.read_ahead = t().between(5, 100);
   }
-  if (now("seconds_ahead") < 10 || now("seconds_ahead") > 600) {
-    found.seconds_ahead = t().between(10, 600);
+  if (now("seconds_ahead") < 1 || now("seconds_ahead") > 3600) {
+    found.seconds_ahead = t().between(1, 3600);
   }
-  if (now("seconds_behind") > 600) {
-    found.seconds_behind = t().between(0, 600);
+  if (now("seconds_behind") > 3600) {
+    found.seconds_behind = t().between(0, 3600);
   }
   if (now("download_limit") === 0) {
     found.download_limit = t().stopsLoading;

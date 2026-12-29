@@ -69,8 +69,6 @@ type NumberFieldProps = FieldProps & {
   onValue: (value: number | null) => void;
   /** Shown before the number, so that all numbers end at one line. */
   unit?: string;
-  /** Another way to set it, shown before. */
-  slider?: JSX.Element;
 };
 
 // Not type="number": there the arrows of a remote would change the number instead of leaving it.
@@ -79,7 +77,6 @@ export function NumberField(props: NumberFieldProps): JSX.Element {
   return (
     <Frame id={id} label={props.label} bare={props.bare} hint={props.hint} error={props.error}>
       <span class="number">
-        {props.slider}
         <Show when={props.unit}>
           <span class="unit">{props.unit}</span>
         </Show>
@@ -113,13 +110,16 @@ type SliderProps = Pick<FieldProps, "label" | "disabled"> & {
   last: number;
   /** What this place stands for. */
   text: string;
+  /** It grows to the left. */
+  back?: boolean;
   onValue: (value: number) => void;
 };
 
 export function Slider(props: SliderProps): JSX.Element {
   return (
     <input
-      class="slider"
+      class={["slider", { leftward: props.back }]}
+      style={{ "--at": String(props.value / props.last) }}
       type="range"
       min={0}
       max={props.last}
@@ -196,13 +196,15 @@ type ChoicesProps<T> = {
   value: T;
   options: ReadonlyArray<{ value: T; label: string }>;
   disabled?: boolean;
+  /** All of them say what they are. */
+  worded?: boolean;
   onValue: (value: T) => void;
 };
 
-/** One of a few, all in sight. Only the chosen one says what it is. */
+/** One of a few, all in sight. Otherwise only the chosen one says what it is. */
 export function Choices<T extends string | boolean>(props: ChoicesProps<T>): JSX.Element {
   return (
-    <div class="choices" role="radiogroup" aria-label={props.label}>
+    <div class={["choices", { worded: props.worded }]} role="radiogroup" aria-label={props.label}>
       <For each={props.options} keyed={(option) => option.value}>
         {(option) => (
           <button
@@ -218,7 +220,7 @@ export function Choices<T extends string | boolean>(props: ChoicesProps<T>): JSX
               }
             }}
           >
-            <Show when={option().value === props.value}>{option().label}</Show>
+            <Show when={props.worded || option().value === props.value}>{option().label}</Show>
           </button>
         )}
       </For>

@@ -2,25 +2,15 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, createUniqueId, flush, Show } from "solid-js";
 import type { Mode, SettingKey } from "../types.ts";
 import { IconButton } from "../ui/button.tsx";
-import { Choices, NumberField, Slider, TextArea, TextField } from "../ui/field.tsx";
+import { Choices, NumberField, TextArea, TextField } from "../ui/field.tsx";
 import { focusable } from "../ui/focus.ts";
 import { Icon } from "../ui/icons.tsx";
 import type { Form } from "./form.ts";
 import { errors } from "./form.ts";
-import { placeOf, sizes } from "./scale.ts";
 import { t } from "./text.ts";
 
-type NumberKey =
-  | "cache"
-  | "read_ahead"
-  | "seconds_ahead"
-  | "seconds_behind"
-  | "preload"
-  | "connections"
-  | "disconnect_timeout"
-  | "download_limit"
-  | "upload_limit";
-type SwitchKey = "no_auth" | "by_time" | "dht" | "pex" | "utp";
+type NumberKey = "cache" | "preload" | "connections" | "disconnect_timeout" | "download_limit" | "upload_limit";
+type SwitchKey = "no_auth" | "dht" | "pex" | "utp";
 type ModeKey = "encryption" | "ipv6";
 type TextKey =
   | "listen"
@@ -48,9 +38,6 @@ const modes = (): ReadonlyArray<{ value: Mode; label: string }> => [
 const unitOf = (name: SettingKey): string | undefined =>
   ({
     cache: t().mib,
-    read_ahead: "%",
-    seconds_ahead: t().seconds,
-    seconds_behind: t().seconds,
     preload: t().mib,
     disconnect_timeout: t().seconds,
     download_limit: t().kib,
@@ -77,9 +64,20 @@ function defaultText(form: Form, name: SettingKey): string {
   return [value, unitOf(name)].filter(Boolean).join(" ");
 }
 
-const isFixed = (form: Form, name: SettingKey): boolean => ["flag", "env"].includes(form.document().settings[name].source);
+export const isFixed = (form: Form, name: SettingKey): boolean => ["flag", "env"].includes(form.document().settings[name].source);
 
-const isLocked = (form: Form, name: SettingKey): boolean => !form.document().writable || isFixed(form, name);
+export const isLocked = (form: Form, name: SettingKey): boolean => !form.document().writable || isFixed(form, name);
+
+/** Where a setting was fixed at the start. */
+export const originOf = (form: Form, name: SettingKey): string =>
+  form.document().settings[name].source === "flag"
+    ? t().byFlag(`--${name.replaceAll("_", "-")}`)
+    : t().byVariable(`TSR_${name.toUpperCase()}`);
+
+export function canReset(form: Form, name: SettingKey): boolean {
+  const edit = form.edits()[name];
+  return !isLocked(form, name) && (edit === undefined ? form.document().settings[name].source === "file" : edit !== null);
+}
 
 type LineProps = {
   label: string;
@@ -157,20 +155,15 @@ function Row(props: {
   onReset?: () => void;
   children: JSX.Element;
 }): JSX.Element {
-  const setting = () => props.form.document().settings[props.name];
-  const edit = () => props.form.edits()[props.name];
-  const canReset = () => !isLocked(props.form, props.name) && (edit() === undefined ? setting().source === "file" : edit() !== null);
-  const origin = (): string =>
-    setting().source === "flag" ? t().byFlag(`--${props.name.replaceAll("_", "-")}`) : t().byVariable(`TSR_${props.name.toUpperCase()}`);
   return (
     <Line
       label={props.label}
-      hint={isFixed(props.form, props.name) ? `${origin()} ${props.hint}` : props.hint}
+      hint={isFixed(props.form, props.name) ? `${originOf(props.form, props.name)} ${props.hint}` : props.hint}
       error={errors()[props.name]}
       fixed={isFixed(props.form, props.name)}
-      edited={edit() !== undefined}
+      edited={props.form.edits()[props.name] !== undefined}
       long={props.long}
-      reset={canReset() ? t().resetTo(defaultText(props.form, props.name)) : undefined}
+      reset={canReset(props.form, props.name) ? t().resetTo(defaultText(props.form, props.name)) : undefined}
       onReset={() => {
         props.form.change(props.name, null);
         props.onReset?.();
@@ -179,31 +172,6 @@ function Row(props: {
       {props.children}
     </Line>
   );
-}
-
-const SHARES = Array.from({ length: 20 }, (_, at) => (at + 1) * 5);
-const SECONDS_AHEAD = [10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600];
-const SECONDS_BEHIND = [0, 5, 10, ...SECONDS_AHEAD.slice(1)];
-
-// Where it is not known how much memory there is; more can still be typed.
-const ENOUGH_MEMORY = 4096;
-
-/** What the slider of a setting goes over, if it has one. */
-function sizesOf(form: Form, name: NumberKey): Array<number> | undefined {
-  if (name === "seconds_ahead") {
-    return SECONDS_AHEAD;
-  }
-  if (name === "seconds_behind") {
-    return SECONDS_BEHIND;
-  }
-  if (name === "cache") {
-    // By time it is only a bound.
-    return form.now("by_time") ? undefined : sizes(64, form.document().memory ?? ENOUGH_MEMORY);
-  }
-  if (name === "read_ahead") {
-    return SHARES;
-  }
-  return name === "preload" ? sizes(0, form.now("cache")) : undefined;
 }
 
 export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
@@ -218,37 +186,11 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
     const most = props.name === "preload" ? props.form.now("cache") : Infinity;
     props.form.change(props.name, next === null ? null : Math.min(next, most));
   };
-  const label = (): string => (props.name === "cache" && props.form.now("by_time") ? t().most : t()[props.name]);
-  const hint = (): string => {
-    if (props.name === "cache" && props.form.now("by_time")) {
-      return t().mostHint;
-    }
-    if (props.name !== "read_ahead") {
-      return t()[`${props.name}Hint`];
-    }
-    const all = props.form.now("cache");
-    const ahead = Math.round((all * Math.min(props.form.now("read_ahead"), 100)) / 100);
-    return t().read_aheadHint(ahead, all - ahead);
-  };
   return (
-    <Row form={props.form} name={props.name} label={label()} hint={hint()} onReset={() => setEmptied(false)}>
+    <Row form={props.form} name={props.name} label={t()[props.name]} hint={t()[`${props.name}Hint`]} onReset={() => setEmptied(false)}>
       <NumberField
         bare
-        slider={
-          <Show when={sizesOf(props.form, props.name)}>
-            {(all) => (
-              <Slider
-                label={label()}
-                last={all().length - 1}
-                value={placeOf(props.form.now(props.name) ?? 0, all())}
-                text={`${props.form.now(props.name)} ${unitOf(props.name)}`}
-                disabled={isLocked(props.form, props.name)}
-                onValue={(at) => change(all()[at] ?? null)}
-              />
-            )}
-          </Show>
-        }
-        label={label()}
+        label={t()[props.name]}
         disabled={isLocked(props.form, props.name)}
         unit={unitOf(props.name)}
         placeholder={props.form.defaultOf(props.name)?.toString() ?? "∞"}

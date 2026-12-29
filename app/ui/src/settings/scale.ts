@@ -1,10 +1,23 @@
-/** Sizes in MiB for a slider: four steps for every doubling, but none under 4. */
-export function sizes(least: number, most: number): Array<number> {
-  const found: Array<number> = [];
-  for (let size = least; size < most; size += Math.max(4, 2 ** Math.floor(Math.log2(size)) / 4)) {
-    found.push(size);
+const numberIn = (text: string): number | null => {
+  const found = /\d+(?:[.,]\d+)?/.exec(text);
+  return found ? Number(found[0].replace(",", ".")) : null;
+};
+
+/** Reads `45`, `1:30`, `2 мин` or `1.5 min 10 s`. */
+export function readSeconds(text: string): number | null {
+  const clock = /^\s*(\d+)\s*:\s*(\d{1,2})\s*$/.exec(text);
+  if (clock) {
+    return Number(clock[1]) * 60 + Number(clock[2]);
   }
-  return [...found, most];
+  const parts = /^(.*?\d)\s*[мm]\D*(.*)$/i.exec(text);
+  const seconds = parts ? (numberIn(parts[1] ?? "") ?? 0) * 60 + (numberIn(parts[2] ?? "") ?? 0) : numberIn(text);
+  return seconds === null ? null : Math.round(seconds);
+}
+
+/** Reads `512`, `512 МБ` or `1.5 GB`. */
+export function readMib(text: string): number | null {
+  const size = numberIn(text);
+  return size === null ? null : Math.round(size * (/[гg]/i.test(text) ? 1024 : 1));
 }
 
 /** Where the size nearest to this one is. */

@@ -1,6 +1,6 @@
 .dialog.settings {
   width: min(48rem, calc(100vw - 1.5rem));
-  height: min(38rem, calc(100vh - 1.5rem));
+  height: min(44rem, calc(100vh - 1.5rem));
   overflow: hidden;
 }
 .settings .sheet {
@@ -124,10 +124,6 @@
 .setting.long .input {
   width: 15.7rem;
 }
-.setting .slider {
-  width: 8.7rem;
-  height: 2.25rem;
-}
 .setting .unit {
   min-width: 2.2rem;
   text-align: right;
@@ -150,6 +146,164 @@
 .setting .wrong {
   grid-column: 1 / -1;
   margin-bottom: 0.45rem;
+}
+
+.setting:has(+ .buffer) {
+  border-bottom: 0;
+}
+.buffer {
+  display: grid;
+  gap: 0.9rem;
+  padding: 0.3rem 0.5rem 0.9rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.buffer .total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+.buffer .total strong {
+  font-size: 1.2rem;
+}
+/* What was watched, now, what comes. */
+.buffer .tape {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) 4px minmax(0, 3.4fr);
+}
+.buffer .amount {
+  width: min(10rem, 100% - 0.8rem);
+  margin-left: 0.8rem;
+}
+.buffer .amount.next {
+  grid-column: 3;
+  margin: 0 0.8rem 0 auto;
+}
+.buffer .amount input {
+  width: 100%;
+  padding: 0.1rem 0.5rem;
+  border: 1px dashed var(--edge);
+  border-radius: var(--radius);
+  color: var(--ink);
+  background: var(--sunk);
+  font-size: 1.6rem;
+  font-weight: 650;
+}
+.buffer .amount.next input {
+  color: var(--accent);
+  text-align: right;
+}
+.buffer .amount input:hover:enabled,
+.buffer .amount input:focus {
+  border: 1px solid var(--accent);
+}
+.buffer .amount input:disabled {
+  border-color: var(--line);
+  color: var(--muted);
+}
+.buffer .amount label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  font-size: 0.87rem;
+  color: var(--muted);
+}
+.buffer .amount .icon {
+  width: 1rem;
+  height: 1rem;
+}
+.buffer .now {
+  align-self: center;
+  height: 2.4rem;
+  border-radius: 2px;
+  background: var(--ink);
+}
+.buffer .marks {
+  position: relative;
+  height: 1.2rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.buffer .marks span {
+  position: absolute;
+  left: calc(0.8rem + (100% - 1.6rem) * var(--at));
+  transform: translateX(-50%);
+}
+.buffer .marks span:last-child {
+  right: 0;
+  left: auto;
+  transform: none;
+}
+.buffer .marks.leftward span {
+  right: calc(0.8rem + (100% - 1.6rem) * var(--at));
+  left: auto;
+  transform: translateX(50%);
+}
+.buffer .marks.leftward span:last-child {
+  right: auto;
+  left: 0;
+  transform: none;
+}
+.buffer .here {
+  justify-self: center;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.buffer table {
+  border-collapse: separate;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-large);
+  border-spacing: 0;
+}
+.buffer th,
+.buffer td {
+  padding: 0.5rem 0.8rem;
+  border-top: 1px solid var(--line);
+  text-align: right;
+}
+.buffer td,
+.buffer th small {
+  white-space: nowrap;
+}
+.buffer thead th::first-letter {
+  text-transform: uppercase;
+}
+.buffer thead th {
+  padding-block: 0.35rem;
+  border-top: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.buffer tr > :first-child,
+.buffer .takes {
+  text-align: left;
+}
+.buffer tbody th {
+  font-weight: 500;
+}
+.buffer th small,
+.buffer .enough {
+  font-size: 0.87rem;
+  color: var(--muted);
+}
+.buffer td.short {
+  white-space: normal;
+  font-size: 0.87rem;
+  color: var(--warn);
+}
+.buffer .meter {
+  height: 4px;
+  margin-top: 0.25rem;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) calc(100% * var(--at)), var(--sunk) 0);
+}
+.buffer .meter.full {
+  background: var(--warn);
 }
 
 .settings footer {
@@ -235,8 +389,14 @@
     width: 2.3rem;
     min-height: 2.3rem;
   }
-  .setting .slider {
+  .buffer .minor {
     display: none;
+  }
+  .setting.long .choices {
+    width: 100%;
+  }
+  .setting.long .choices button {
+    flex: 1;
   }
   .setting .input {
     min-height: 2.65rem;
