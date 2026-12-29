@@ -1119,6 +1119,25 @@ fn peers_connect_to_the_port_trackers_are_told() {
     });
 }
 
+#[test]
+fn a_peer_waits_for_those_that_say_nothing() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let (hash, us) = at_tracker(&engine, &film).await;
+        let (peer, _) = seed(&film, Manner::default()).await;
+        let silent = Endpoint::new(UdpSocket::bind("127.0.0.1:0").await.unwrap(), 1 << 20);
+        let mut streams = Vec::new();
+        for _ in 0..16 {
+            streams.push(silent.connect(us).await.unwrap());
+        }
+        fronts::calls(us, peer, hash, false).await;
+        while engine.status(&hash).unwrap().peers.connected == 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    });
+}
+
 /// Two sockets that datagrams between `one` and `other` go through, as behind two routers: at the
 /// first `one` sees the other, at the second `other` sees the first.
 async fn relay(one: SocketAddr, other: SocketAddr, delay: Duration) -> [SocketAddr; 2] {

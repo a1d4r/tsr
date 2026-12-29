@@ -19,7 +19,8 @@ pub async fn run(shared: Rc<Shared>, mut incoming: Receiver<Stream>) {
     while let Some(stream) = incoming.recv().await {
         while strangers.try_join_next().is_some() {}
         if strangers.len() == STRANGERS {
-            continue;
+            // Those that come meanwhile call again when nobody answers.
+            strangers.join_next().await;
         }
         let shared = Rc::clone(&shared);
         strangers.spawn_local(async move {
