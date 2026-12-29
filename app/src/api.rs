@@ -325,11 +325,8 @@ async fn settings(app: &App, request: &Request, body: &Value) -> Outcome<Option<
     if action == "get" {
         return Ok(Some(now));
     }
-    // Any page can send such a request, and without a password nothing else would stop it.
-    if matches!(action.as_str(), "set" | "def")
-        && !app.accounts.required()
-        && access::is_foreign(request)
-    {
+    // Any page can send such a request, and a browser that knows the password adds it by itself.
+    if matches!(action.as_str(), "set" | "def") && access::is_foreign(request) {
         return refuse(403, "a page of another site may not change settings");
     }
     let changes = match action.as_str() {
@@ -1506,6 +1503,9 @@ mod tests {
                     "{request}{head}"
                 );
             }
+            let known = "\r\nAuthorization: Basic bWU6eA==\r\nOrigin: http://a\r\n\r\n";
+            let stranger = post("/settings", r#"{"action":"def"}"#).replace("\r\n\r\n", known);
+            assert!(server.ask(stranger).await.0.starts_with("HTTP/1.1 403"));
             server.app.stopping.set(true);
             let ready = "GET /readyz HTTP/1.1\r\n\r\n";
             assert!(server.ask(ready).await.0.starts_with("HTTP/1.1 503"));
