@@ -1138,6 +1138,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_torrent_nobody_wants_is_closed() {
+        let test = async {
+            let (shared, id) = torrent();
+            let now = Instant::now();
+            let mut state = shared.state.borrow_mut();
+            shared.open(&mut state, id, now);
+            let reader = state.cache.open(id, 0..1, 1);
+            drop(state);
+            let is_open = || shared.state.borrow().torrents[&id].open;
+            shared.tick(now + UNUSED * 2);
+            assert!(is_open(), "somebody reads it");
+            shared.state.borrow_mut().cache.close(reader);
+            shared.tick(now + UNUSED * 3);
+            assert!(is_open());
+            shared.tick(now + UNUSED * 3 + TICK);
+            assert!(!is_open());
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
     async fn a_torrent_opened_again_calls_its_peers_at_once() {
         let test = async {
             let (shared, id) = torrent();

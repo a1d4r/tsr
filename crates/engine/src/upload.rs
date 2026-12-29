@@ -405,6 +405,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_is_cancelled_is_not_sent() {
+        let (shared, id) = torrent();
+        let peer = join(&shared, id, 1).await[0];
+        let mut state = shared.state.borrow_mut();
+        let torrent = state.torrents.get_mut(&id).unwrap();
+        torrent.interested(peer);
+        let link = torrent.links.get_mut(&peer).unwrap();
+        link.upload.fast = true;
+        let blocks = [0, 1].map(|index| Block {
+            index,
+            begin: 0,
+            length: BLOCK,
+        });
+        blocks.iter().for_each(|&block| link.asked(block));
+        link.out.clear();
+        link.cancelled(blocks[0]);
+        assert_eq!(link.upload.queue, [blocks[1]]);
+        let mut refusal = Vec::new();
+        Message::Reject(blocks[0]).encode(&mut refusal);
+        assert_eq!(link.out, refusal);
+    }
+
+    #[tokio::test]
     async fn peers_that_are_given_blocks_stay() {
         let (shared, id) = torrent();
         let ids = join(&shared, id, 2).await;
