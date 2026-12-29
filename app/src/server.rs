@@ -14,7 +14,6 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use socket2::{SockRef, TcpKeepalive};
 use tokio::net::{TcpListener, TcpSocket};
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
@@ -66,15 +65,7 @@ const TURN: usize = 4 << 20;
 
 /// Serves until the system or a user asks it to stop.
 pub async fn serve(options: &Options, accounts: Accounts) -> Result<(), String> {
-    let signal = |kind| signal(kind).map_err(|error| format!("cannot wait for signals: {error}"));
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut stop = async || {
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
-        }
-    };
+    let mut stop = signals().map_err(|error| format!("cannot wait for signals: {error}"))?;
     let listener = listen(options.listen)?;
     let secret = match &options.tls {
         Some(tls) => Some((listen(tls.listen)?, acceptor(&tls.certificate, &tls.key)?)),
@@ -136,6 +127,34 @@ pub async fn serve(options: &Options, accounts: Accounts) -> Result<(), String> 
     Ok(())
 }
 
+/// What waits for the next request to stop.
+#[cfg(unix)]
+fn signals() -> io::Result<impl AsyncFnMut()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move || {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+}
+
+/// What waits for the next request to stop. Once its window is closed the program has five seconds.
+#[cfg(windows)]
+fn signals() -> io::Result<impl AsyncFnMut()> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+    let (mut interrupt, mut terminate, mut close) = (ctrl_c()?, ctrl_break()?, ctrl_close()?);
+    Ok(async move || {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+            _ = close.recv() => {}
+        }
+    })
+}
+
 /// Ends all work in good order: what was to be saved is, and the trackers know that we are gone.
 async fn finish(app: &App) {
     let _settled = app.library.settle().await;
@@ -157,7 +176,12 @@ pub fn listen(address: SocketAddr) -> Result<TcpListener, String> {
             SocketAddr::V4(_) => TcpSocket::new_v4()?,
             SocketAddr::V6(_) => TcpSocket::new_v6()?,
         };
-        socket.set_reuseaddr(true)?;
+        // On Windows this would let another program take the port over, and restarts do not need it.
+        socket.set_reuseaddr(cfg!(unix))?;
+        if address.is_ipv6() {
+            // Windows, unlike Linux, would leave IPv4 out of `[::]`.
+            SockRef::from(&socket).set_only_v6(false)?;
+        }
         // Connections have it from here.
         let probe = TcpKeepalive::new()
             .with_time(PROBE.0)

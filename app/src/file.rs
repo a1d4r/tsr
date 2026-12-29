@@ -1,9 +1,20 @@
 //! Files that outlive a crash.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
+
+/// Makes a directory that is private, and those above it. On Windows both it and its files are as
+/// private as what they are made in.
+pub fn create_directory(path: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(path)
+}
 
 /// Writes `bytes` to a file next to `path`, then puts it in place, so a crash leaves the old file
 /// or the new one whole. A file already at `path` passes its permissions on; a new one is private.
@@ -11,18 +22,19 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
     let temporary = Path::new(&temporary);
-    let parent = path
-        .parent()
-        .filter(|directory| !directory.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let directory = File::open(parent)?;
+    // Windows neither opens a directory as a file nor needs it: NTFS logs a rename by itself.
+    #[cfg(unix)]
+    let directory = fs::File::open(
+        path.parent()
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(".")),
+    )?;
     let previous = fs::metadata(path).ok();
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .mode(0o600)
-        .truncate(true)
-        .open(temporary)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(temporary)?;
     let written = (|| {
         if let Some(previous) = &previous {
             file.set_permissions(previous.permissions())?;
@@ -35,10 +47,12 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(temporary);
         return Err(error);
     }
-    directory.sync_all()
+    #[cfg(unix)]
+    directory.sync_all()?;
+    Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
