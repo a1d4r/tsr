@@ -79,7 +79,6 @@ impl Pool {
         self.slabs.iter().flatten().map(taken).sum()
     }
 
-    #[cfg(test)]
     pub fn slabs(&self) -> usize {
         self.slabs.iter().flatten().count()
     }

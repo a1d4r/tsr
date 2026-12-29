@@ -540,6 +540,10 @@ impl Cache {
 
     /// Notes how fast the readers go. To be called once in every second.
     pub fn measure(&mut self) {
+        // After a change of the limit slabs with a few blocks left in them empty one by one.
+        if self.pool.slabs() > (self.limit as usize).div_ceil(64) {
+            self.pool.trim();
+        }
         for reader in &mut self.readers {
             reader.rate = (reader.rate + reader.pos - reader.measured) / 2;
             reader.measured = reader.pos;
@@ -1803,6 +1807,26 @@ mod tests {
         cache.open(2, 0..1, 1);
         cache.plan(Instant::now());
         assert!(cache.hungry(2) && !cache.hungry(TORRENT));
+    }
+
+    #[test]
+    fn memory_goes_back_once_a_smaller_limit_lets_it() {
+        let mut cache = cache(128, 256);
+        open(&mut cache, 0);
+        // Pieces next to each other are in different slabs.
+        for piece in (0..32).flat_map(|first| (first..128).step_by(32)) {
+            for block in 0..2 {
+                fill(&mut cache, piece, block);
+            }
+        }
+        cache.resize(64 * SLOT);
+        assert_eq!((cache.pool.slabs(), cache.reserved), (4, 64));
+        for piece in 8..32 {
+            let torrent = TORRENT;
+            cache.evict(Key { torrent, piece });
+        }
+        cache.measure();
+        assert_eq!((cache.pool.slabs(), cache.reserved), (1, 16));
     }
 
     #[test]
