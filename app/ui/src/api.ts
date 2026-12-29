@@ -36,6 +36,8 @@ type Options = {
   json?: JsonBody;
   form?: FormData;
   slow?: boolean;
+  /** Waits as long as it takes. */
+  patient?: boolean;
 };
 
 async function request(path: string, options: Options = {}): Promise<string> {
@@ -48,7 +50,7 @@ async function request(path: string, options: Options = {}): Promise<string> {
     headers["Content-Type"] = "application/json";
   }
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), options.slow ? SLOW_MS : TIMEOUT_MS);
+  const timer = options.patient ? undefined : setTimeout(() => abort.abort(), options.slow ? SLOW_MS : TIMEOUT_MS);
   let response: Response;
   let text: string;
   try {
@@ -152,6 +154,11 @@ export async function removeTorrent(hash: string): Promise<void> {
 /** Disconnects from the peers and frees the cache; the torrent stays in the list. */
 export async function dropTorrent(hash: string): Promise<void> {
   await command("/torrents", { action: "drop", hash });
+}
+
+/** Fetches the start of a file ahead of playing. Answered when it is there; meanwhile the torrent tells how far it is. */
+export async function preloadFile(hash: string, file: number): Promise<void> {
+  await request(`/stream?link=${hash}&index=${file}&preload`, { method: "GET", patient: true });
 }
 
 export const getCache = (hash: string): Promise<Cache> => ask("/cache", { json: { action: "get", hash } });
