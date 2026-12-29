@@ -1077,6 +1077,32 @@ mod tests {
     }
 
     #[test]
+    fn few_links_are_fetched_at_a_time() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = site.local_addr().unwrap();
+            for at in 0..20 {
+                let mut client = crate::stand::Client::new(server.address).await;
+                let link = format!("link=http://{address}/{at}&preload");
+                client
+                    .send(format!("GET /stream?{link} HTTP/1.1\r\n\r\n"))
+                    .await;
+                // The client hangs up, and the preload goes on.
+                sleep(Duration::from_millis(5)).await;
+            }
+            let mut asked = Vec::new();
+            let wait = Duration::from_millis(300);
+            while let Ok(stream) = tokio::time::timeout(wait, site.accept()).await {
+                asked.push(stream.unwrap());
+            }
+            assert_eq!(asked.len(), 4);
+            asked.clear();
+            assert!(site.accept().await.is_ok(), "the next has its turn");
+        });
+    }
+
+    #[test]
     fn descriptions_have_a_limit() {
         run(async {
             let server = Server::new(Directory::new(), None);

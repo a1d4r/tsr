@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, Semaphore};
 use tokio::task::{spawn_blocking, spawn_local};
 use tokio::time::timeout;
 use tsr_engine::fetch::{self, Fetched};
@@ -28,6 +28,8 @@ use crate::preload::Preload;
 const METADATA: Duration = Duration::from_secs(90);
 /// How long a site may take to give a torrent file.
 const FETCH: Duration = Duration::from_secs(60);
+/// Torrent files fetched at a time: each takes up to 10 MiB of memory.
+const MAX_FETCHES: usize = 4;
 /// What clients may say of one torrent, and of all: it stays in memory.
 const MAX_DETAILS: usize = 256 << 10;
 const MAX_ALL_DETAILS: usize = 64 << 20;
@@ -85,6 +87,7 @@ pub struct Library {
     /// Links given by users may lead to these addresses.
     rules: Rules,
     entries: RefCell<BTreeMap<InfoHash, Entry>>,
+    fetches: Semaphore,
     /// Files are changed one at a time, each to what its torrent is by then.
     writing: Mutex<()>,
 }
@@ -117,6 +120,7 @@ impl Library {
             directory: directory.to_path_buf(),
             rules,
             entries: RefCell::new(entries),
+            fetches: Semaphore::new(MAX_FETCHES),
             writing: Mutex::new(()),
         })
     }
@@ -225,6 +229,13 @@ impl Library {
         save: bool,
     ) -> Result<InfoHash, String> {
         self.check(&details)?;
+        let _turn = match link {
+            Link::Magnet(..) => None,
+            Link::Url(_) => {
+                let turn = timeout(FETCH, self.fetches.acquire()).await;
+                Some(turn.map_err(|_| "error parse link: too many are being fetched")?)
+            }
+        };
         let (mut magnet, mut address) = (None, None);
         let mut file = Vec::new();
         match link {
