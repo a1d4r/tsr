@@ -19,10 +19,11 @@ impl Accounts {
             .lines()
             .map(str::trim_end)
             .filter(|line| !line.is_empty());
-        let account = |line: &str| match line.contains(':') {
-            true => Ok(base64(line.as_bytes())),
+        let account = |line: &str| match line.split_once(':') {
+            Some((_, "")) => Err("an account has no password".to_string()),
+            Some(_) => Ok(base64(line.as_bytes())),
             // The line may be a password: it is not shown.
-            false => Err("an account is not USER:PASSWORD".to_string()),
+            None => Err("an account is not USER:PASSWORD".to_string()),
         };
         let accounts = lines.map(account).collect::<Result<Vec<_>, _>>()?;
         match accounts.is_empty() {
@@ -120,6 +121,14 @@ mod tests {
         assert!(Accounts::default().admit(&request("Host: a")));
         assert!(Accounts::parse("me").is_err());
         assert!(Accounts::parse("\n").is_err());
+    }
+
+    /// `--auth "$NAME:$PASSWORD"` with nothing in the variables would open the server to all.
+    #[test]
+    fn an_account_without_a_password_is_refused() {
+        for account in [":", "me:", "me: ", "me:x\nyou:"] {
+            assert!(Accounts::parse(account).is_err(), "{account}");
+        }
     }
 
     #[test]
