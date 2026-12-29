@@ -573,6 +573,9 @@ impl Shared {
         if let Some(keeper) = torrent.keeper.take() {
             keeper.abort();
         }
+        if let Some(storage) = &torrent.storage {
+            storage.rest();
+        }
         state.cache.remove(id);
         self.leave_swarm(state, id);
     }

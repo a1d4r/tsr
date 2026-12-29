@@ -71,7 +71,7 @@ async fn store(
     }
     let mut noted = Instant::now();
     while shared.state.borrow().cache.pursues(id) {
-        if noted.elapsed() >= SNAPSHOT {
+        if noted.elapsed() >= SNAPSHOT && storage.has_news() {
             storage.snapshot().await?;
             noted = Instant::now();
         }

@@ -372,6 +372,16 @@ impl Storage {
         self.layout.borrow().clone()
     }
 
+    /// Forgets what is only of use while the torrent is open.
+    pub fn rest(&self) {
+        self.layout.take();
+    }
+
+    /// Whether something was stored since the last [`Storage::snapshot`].
+    pub fn has_news(&self) -> bool {
+        !self.record.borrow().fresh.is_empty()
+    }
+
     /// Does something that blocks, as one of a few.
     async fn block<T: Send + 'static>(
         &self,
