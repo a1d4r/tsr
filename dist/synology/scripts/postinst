@@ -1,0 +1,22 @@
+#!/bin/sh
+# DSM keeps var through upgrades, and the settings in it are the user's by then.
+[ "$SYNOPKG_PKG_STATUS" = INSTALL ] || exit 0
+
+set -e
+umask 077
+cd "$SYNOPKG_PKGVAR"
+rm -f accounts
+printf '%s:%s\n' "$wizard_username" "$wizard_password" >accounts
+# Settings left by a removed package may name another password than the one just given.
+if [ -e config.json ] && ! grep -q '"auth".*accounts' config.json; then
+	mv -f config.json config.json.old
+fi
+if [ ! -e config.json ]; then
+	# This path stays when the package moves to another volume.
+	cat >config.json <<-END
+		{
+		  "listen": "0.0.0.0:8090",
+		  "auth": "@/var/packages/$SYNOPKG_PKGNAME/var/accounts"
+		}
+	END
+fi

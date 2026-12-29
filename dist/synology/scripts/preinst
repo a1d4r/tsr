@@ -1,0 +1,15 @@
+#!/bin/sh
+# An installation from the command line has no wizard to check these.
+[ "$SYNOPKG_PKG_STATUS" = INSTALL ] || exit 0
+
+refuse() {
+	echo "$1" >"$SYNOPKG_TEMP_LOGFILE"
+	exit 1
+}
+
+case $wizard_username in
+'' | *:* | *[[:cntrl:]]*) refuse "TSR needs a name without a colon: wizard_username" ;;
+esac
+case $wizard_password in
+'' | *[[:space:]] | *[[:cntrl:]]*) refuse "TSR needs a password that does not end with a space: wizard_password" ;;
+esac

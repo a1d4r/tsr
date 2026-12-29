@@ -1,0 +1,16 @@
+[{
+    "step_title": "Remove TSR",
+    "items": [{
+        "type": "singleselect",
+        "desc": "The saved torrents, the settings and the password:",
+        "subitems": [{
+            "key": "wizard_keep_data",
+            "desc": "Keep them for a later installation",
+            "defaultValue": true
+        }, {
+            "key": "wizard_delete_data",
+            "desc": "Delete them",
+            "defaultValue": false
+        }]
+    }]
+}]

@@ -1,0 +1,32 @@
+[{
+    "step_title": "Вход в TSR",
+    "invalid_next_disabled": true,
+    "items": [{
+        "type": "textfield",
+        "desc": "Эти имя и пароль TSR спросит в веб-интерфейсе и в Lampa или TorrServe. С учётной записью DSM они не связаны.",
+        "subitems": [{
+            "key": "wizard_username",
+            "desc": "Имя",
+            "validator": {
+                "allowBlank": false,
+                "regex": {
+                    "expr": "/^[^:]+$/",
+                    "errorText": "В имени не должно быть двоеточия."
+                }
+            }
+        }]
+    }, {
+        "type": "password",
+        "subitems": [{
+            "key": "wizard_password",
+            "desc": "Пароль",
+            "validator": {
+                "allowBlank": false,
+                "regex": {
+                    "expr": "/\\S$/",
+                    "errorText": "Пароль не должен кончаться пробелом."
+                }
+            }
+        }]
+    }]
+}]
