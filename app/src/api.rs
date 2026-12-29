@@ -1424,7 +1424,7 @@ mod tests {
             assert_eq!(field(setting(&document, "cache"), "source"), "flag");
             assert_eq!(number(setting(&document, "preload"), "value"), 8);
 
-            let change = r#"{"upload_limit":5,"listen":"127.0.0.1:1","auth":"me:x","dht":null}"#;
+            let change = r#"{"upload_limit":5,"listen":"127.0.0.1:4001","auth":"me:x","dht":null}"#;
             let (head, body) = server.ask(put(change)).await;
             assert!(head.starts_with("HTTP/1.1 200"), "{head}");
             let document = json::parse(&body).unwrap();
@@ -1433,7 +1433,7 @@ mod tests {
             assert_eq!(field(setting(&document, "dht"), "source"), "default");
             assert_eq!(document.get("restart_needed"), Some(&Value::Bool(true)));
             let file = server.directory.0.join("config.json");
-            let saved = "{\n  \"auth\": \"me:x\",\n  \"listen\": \"127.0.0.1:1\",\n  \
+            let saved = "{\n  \"auth\": \"me:x\",\n  \"listen\": \"127.0.0.1:4001\",\n  \
                          \"upload_limit\": 5\n}\n";
             assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
 
@@ -1442,10 +1442,18 @@ mod tests {
                 (r#"{"upload_limit":6,"cahce":1}"#, 400, "cahce"),
                 (r#"{"listen":"0.0.0.0:1","auth":null}"#, 400, "auth"),
                 (
-                    r#"{"listen_tls":"[::1]:1","cert":"no","key":"no"}"#,
+                    r#"{"listen_tls":"[::1]:1","cert":"/dev/zero","key":"no"}"#,
                     400,
                     "cert",
                 ),
+                (
+                    r#"{"listen_tls":"0.0.0.0:4001","cert":"no","key":"no"}"#,
+                    400,
+                    "listen_tls",
+                ),
+                (r#"{"auth":"@/dev/zero"}"#, 400, "auth"),
+                (r#"{"listen":"192.0.2.1:4001"}"#, 400, "listen"),
+                (r#"{"download_limit":0}"#, 400, "download_limit"),
                 (r#"{"cache":32}"#, 409, "cache"),
             ] {
                 let (head, body) = server.ask(put(change)).await;

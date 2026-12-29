@@ -284,6 +284,16 @@ impl Settings {
                 return Err(Invalid::new("listen_tls", text));
             }
         };
+        if let Some(tls) = &tls
+            && tls.listen.port() == listen.port()
+            && listen.port() != 0
+            && (tls.listen.ip() == listen.ip()
+                || tls.listen.ip().is_unspecified()
+                || listen.ip().is_unspecified())
+        {
+            let text = format!("--listen-tls takes the port of --listen {listen}");
+            return Err(Invalid::new("listen_tls", text));
+        }
         let auth = text("auth").map(str::to_string);
         if is("no_auth") && auth.is_some() {
             let text = "--auth and --no-auth contradict each other";

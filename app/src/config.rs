@@ -160,6 +160,20 @@ impl Config {
             server::acceptor(&tls.certificate, &tls.key)
                 .map_err(|error| Invalid::new("cert", error))?;
         }
+        let addresses = [
+            ("listen", Some(settings.listen)),
+            ("listen_tls", settings.tls.as_ref().map(|tls| tls.listen)),
+        ];
+        for (name, address) in addresses {
+            if let Some(address) = address
+                && changed(name)
+                && let Err(error) = server::listen(address)
+                // It may be us who use it.
+                && error.kind() != ErrorKind::AddrInUse
+            {
+                return Err(Invalid::new(name, error.to_string()).into());
+            }
+        }
         let (path, new) = (self.path.clone(), encode(&file));
         let written = spawn_blocking(move || write(&path, &old, &new)).await;
         written

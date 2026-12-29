@@ -68,9 +68,10 @@ const TURN: usize = 4 << 20;
 pub async fn serve(directory: &Path, config: Config, accounts: Accounts) -> Result<(), String> {
     let mut stop = signals().map_err(|error| format!("cannot wait for signals: {error}"))?;
     let settings = config.settings();
-    let listener = listen(settings.listen)?;
+    let open = |address| listen(address).map_err(|error| error.to_string());
+    let listener = open(settings.listen)?;
     let secret = match &settings.tls {
-        Some(tls) => Some((listen(tls.listen)?, acceptor(&tls.certificate, &tls.key)?)),
+        Some(tls) => Some((open(tls.listen)?, acceptor(&tls.certificate, &tls.key)?)),
         None => None,
     };
     let engine = Engine::new(tsr_engine::Config {
@@ -168,7 +169,7 @@ async fn finish(app: &App) {
     }
 }
 
-pub fn listen(address: SocketAddr) -> Result<TcpListener, String> {
+pub fn listen(address: SocketAddr) -> io::Result<TcpListener> {
     let listen = || {
         let socket = match address {
             SocketAddr::V4(_) => TcpSocket::new_v4()?,
@@ -188,7 +189,9 @@ pub fn listen(address: SocketAddr) -> Result<TcpListener, String> {
         socket.bind(address)?;
         socket.listen(1024)
     };
-    listen().map_err(|error: io::Error| format!("cannot listen on {address}: {error}"))
+    listen().map_err(|error: io::Error| {
+        io::Error::new(error.kind(), format!("cannot listen on {address}: {error}"))
+    })
 }
 
 /// Reads a certificate, with those that vouch for it, and its key, all in PEM.
