@@ -45,6 +45,9 @@ const LINGER: Duration = Duration::from_secs(1);
 /// A client that has said nothing for so long is asked by the system whether it is still there,
 /// and then so often. One that waits for data would otherwise be waited on forever.
 const PROBE: (Duration, Duration) = (Duration::from_secs(60), Duration::from_secs(10));
+/// What may wait in a socket besides what is on its way.
+#[cfg(target_os = "linux")]
+const UNSENT: u32 = 128 << 10;
 /// Asked about every torrent that is not private: the public trackers that answered at the end of
 /// 2026, and the one some providers run for their own networks.
 const TRACKERS: [&str; 10] = [
@@ -249,6 +252,9 @@ pub async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, app: Rc<App
         let (served, tls) = (Rc::clone(&app), tls.clone());
         let task = tokio::task::spawn_local(async move {
             let _ = stream.set_nodelay(true);
+            // The kernel would copy megabytes for a player that takes its time.
+            #[cfg(target_os = "linux")]
+            let _ = SockRef::from(&stream).set_tcp_notsent_lowat(UNSENT);
             let socket = match tls {
                 None => Socket::plain(stream),
                 Some(tls) => match timeout(HEAD, tls.accept(stream)).await {
