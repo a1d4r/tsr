@@ -1,10 +1,7 @@
-.details {
-  display: grid;
-  gap: 1.25rem;
-  justify-items: start;
-}
-.details > :not(.button, .dialog) {
-  width: 100%;
+/* Its icon, not its unseen frame, is in line with the rest. */
+.details > .button {
+  justify-self: start;
+  margin-left: -0.75rem;
 }
 .details .head {
   display: grid;
@@ -15,10 +12,8 @@
 .details .poster {
   grid-row: span 4;
   width: 11rem;
-  max-height: 20rem;
-  object-fit: cover;
+  aspect-ratio: 2 / 3;
   border-radius: var(--radius-large);
-  background: var(--sunk);
 }
 .details .head > :not(.poster) {
   grid-column: 2;
@@ -70,8 +65,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.2rem 0.8rem;
-  min-height: 2.5rem;
-  margin-bottom: 0.5rem;
 }
 .details .bar .button {
   margin-left: auto;
@@ -165,8 +158,6 @@
   --part: #5fa27d;
   --window: #b4d3bd;
   --reader: #d4570a;
-  display: grid;
-  gap: 0.5rem;
 }
 :root[data-theme="dark"] .details .cache {
   --whole: #7fd49b;

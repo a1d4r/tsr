@@ -5,23 +5,14 @@ import type { Lang } from "../i18n.ts";
 import { lang, LANGS, setLang } from "../i18n.ts";
 import { setTheme, theme, THEMES } from "../theme.ts";
 import { Button } from "../ui/button.tsx";
-import { copyText } from "../ui/copy.ts";
+import { CopyButton } from "../ui/copy-button.tsx";
 import { Select } from "../ui/field.tsx";
-import { notify, notifyError } from "../ui/notice.tsx";
 import { discard } from "./form.ts";
 import { t } from "./text.ts";
 
 const NAMES: Record<Lang, string> = { ru: "Русский", en: "English" };
 
 const isHere = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
-
-async function copyAddress(): Promise<void> {
-  if (await copyText(location.origin)) {
-    notify(t().copied);
-  } else {
-    notifyError(t().copyFailed);
-  }
-}
 
 export function About(props: { version: string | undefined }): JSX.Element {
   return (
@@ -32,9 +23,7 @@ export function About(props: { version: string | undefined }): JSX.Element {
           <h3>{t().address}</h3>
           <div class="address">
             <code>{location.origin}</code>
-            <Button icon="copy" onClick={() => void copyAddress()}>
-              {t().copy}
-            </Button>
+            <CopyButton text={location.origin}>{t().copy}</CopyButton>
           </div>
           <p class="note">{isHere ? t().addressLocal : t().addressHint}</p>
         </div>

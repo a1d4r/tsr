@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal } from "solid-js";
-import { Button } from "../ui/button.tsx";
-import { copyText } from "../ui/copy.ts";
+import { Button } from "./button.tsx";
+import { copyText } from "./copy.ts";
 import { t } from "./text.ts";
 
 const SHOWN_MS = 2500;

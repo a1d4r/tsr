@@ -8,7 +8,7 @@ import { confirm } from "../ui/dialog.tsx";
 import { focusable } from "../ui/focus.ts";
 import { Icon } from "../ui/icons.tsx";
 import { notify } from "../ui/notice.tsx";
-import { ErrorNote, Spinner } from "../ui/status.tsx";
+import { ErrorNote, Loaded } from "../ui/status.tsx";
 import { About } from "./about.tsx";
 import { createForm, discard, edits, setErrors, settle } from "./form.ts";
 import { AccountRow, HostsRow, NumberRow, SwitchRow, TextRow, TrackersRow } from "./rows.tsx";
@@ -153,26 +153,19 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
 
 export function Settings(): JSX.Element {
   // Seldom: only a restart or another window changes them.
-  const { data, error, refresh } = createPoll(getSettings, { every: 10_000 });
+  const poll = createPoll(getSettings, { every: 10_000 });
   return (
-    <div class="settings">
+    <div class="page settings">
       <h1>{t().title}</h1>
-      <Show
-        when={data()}
-        fallback={
-          <Show when={error()} fallback={<Spinner />}>
-            <ErrorNote text={error()} onRetry={() => void refresh()} />
-          </Show>
-        }
-      >
+      <Loaded poll={poll}>
         {(document) => (
           <>
             <Banners document={document()} />
-            <Editor document={document()} refresh={refresh} />
+            <Editor document={document()} refresh={poll.refresh} />
           </>
         )}
-      </Show>
-      <About version={data()?.version} />
+      </Loaded>
+      <About version={poll.data()?.version} />
     </div>
   );
 }

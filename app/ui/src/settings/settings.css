@@ -1,28 +1,14 @@
 .settings {
-  display: grid;
-  gap: 1.5rem;
   max-width: 52rem;
 }
 .settings .editor {
   display: grid;
-  gap: 1.5rem;
+  gap: 1.25rem;
 }
 .settings .groups {
   display: grid;
   gap: 2.5rem;
   min-width: 0;
-}
-.settings .editor + section {
-  margin-top: 1rem;
-}
-.settings section {
-  display: grid;
-  gap: 1rem;
-  min-width: 0;
-}
-.settings section > h2 {
-  padding-bottom: 0.5rem;
-  border-bottom: 1px solid var(--line);
 }
 .settings .rows {
   display: grid;
@@ -47,29 +33,29 @@
     -0.6rem 0 var(--bg),
     -0.8rem 0 var(--accent);
 }
-.facts {
+.setting .facts {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0 0.9rem;
 }
-.facts strong {
+.setting .facts strong {
   color: var(--accent);
 }
-.facts .tag {
+.setting .facts .tag {
   color: var(--warn);
 }
-.facts .origin {
+.setting .facts .origin {
   display: flex;
   align-items: center;
   gap: 0.35rem;
   min-width: 0;
 }
-.facts .icon {
+.setting .facts .icon {
   width: 1rem;
   height: 1rem;
 }
-.facts .button {
+.setting .facts .button {
   min-height: 2rem;
   padding: 0 0.5rem;
   color: var(--accent);

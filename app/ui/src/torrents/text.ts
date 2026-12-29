@@ -9,7 +9,7 @@ export const t = dictionary(
     actions: (name: string) => `Действия: ${name}`,
 
     emptyTitle: "Раздач пока нет",
-    emptyText: "Вставьте магнит-ссылку, адрес или хеш - или перетащите файл .torrent на эту страницу.",
+    emptyText: "Вставьте магнит-ссылку, адрес или хеш — или перетащите файл .torrent на эту страницу.",
     emptyAction: "Добавить первую раздачу",
     nothingTitle: "Ничего не нашлось",
     showAll: "Показать все",
@@ -29,16 +29,10 @@ export const t = dictionary(
     grid: "Плитка",
     rows: "Плотный список",
 
-    metadata: "Ищет файлы",
-    preload: (share: string) => `Предзагрузка ${share}`,
-    working: "Работает",
-    closed: "Не активна",
-    down: "Приём",
-    up: "Отдача",
     peers: "Пиры: подключено из известных",
 
     links: "Магниты, ссылки или хеши",
-    linksHint: "Несколько - каждая с новой строки.",
+    linksHint: "По одной в строке.",
     chooseFiles: "Выбрать файлы .torrent",
     orDrop: "или перетащите их сюда",
     dropHere: "Отпустите, чтобы добавить",
@@ -59,9 +53,6 @@ export const t = dictionary(
     already: "Эта раздача уже есть в списке",
     failedCount: (count: number) => `Не ${plural(count, "добавлена", "добавлены", "добавлено")}: ${count}`,
 
-    copyMagnet: "Копировать магнит",
-    copied: "Магнит скопирован",
-    notCopied: "Не удалось скопировать",
     edit: "Изменить",
     editTitle: "Изменить раздачу",
     saveChanges: "Сохранить",
@@ -84,7 +75,7 @@ export const t = dictionary(
     actions: (name: string) => `Actions: ${name}`,
 
     emptyTitle: "No torrents yet",
-    emptyText: "Paste a magnet link, an address or a hash - or drop a .torrent file on this page.",
+    emptyText: "Paste a magnet link, an address or a hash, or drop a .torrent file on this page.",
     emptyAction: "Add the first torrent",
     nothingTitle: "Nothing found",
     showAll: "Show all",
@@ -104,16 +95,10 @@ export const t = dictionary(
     grid: "Tiles",
     rows: "Compact list",
 
-    metadata: "Looking for files",
-    preload: (share: string) => `Preloading ${share}`,
-    working: "Active",
-    closed: "Not active",
-    down: "Download",
-    up: "Upload",
     peers: "Peers: connected of known",
 
     links: "Magnets, links or hashes",
-    linksHint: "Put each on its own line.",
+    linksHint: "One per line.",
     chooseFiles: "Choose .torrent files",
     orDrop: "or drop them here",
     dropHere: "Drop to add",
@@ -133,9 +118,6 @@ export const t = dictionary(
     already: "This torrent is already in the list",
     failedCount: (count: number) => `Not added: ${count}`,
 
-    copyMagnet: "Copy magnet",
-    copied: "Magnet copied",
-    notCopied: "Could not copy",
     edit: "Edit",
     editTitle: "Edit torrent",
     saveChanges: "Save",

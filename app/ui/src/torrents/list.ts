@@ -1,4 +1,5 @@
 import { lang } from "../i18n.ts";
+import { nameOf } from "../torrent.ts";
 import type { Torrent } from "../types.ts";
 
 export const SORTS = ["added", "name", "size"] as const;
@@ -10,8 +11,6 @@ export type Filter = {
   category: string | undefined;
   sort: Sort;
 };
-
-export const nameOf = (torrent: Torrent): string => torrent.title || torrent.name || torrent.hash;
 
 /** Has every word looked for and is of the category, in the order chosen. */
 export function pick(torrents: ReadonlyArray<Torrent>, { search, category, sort }: Filter): Array<Torrent> {

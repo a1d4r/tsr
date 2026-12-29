@@ -14,6 +14,14 @@ export const t = dictionary(
     password: "Пароль",
     remember: "Запомнить на этом устройстве",
     wrong: "Имя или пароль не подходят",
+
+    metadata: "Ищет файлы",
+    preloading: (share: string) => `Предзагрузка ${share}`,
+    working: "Работает",
+    closed: "Не активна",
+    down: "Загрузка",
+    up: "Отдача",
+    copyMagnet: "Скопировать магнит",
   },
   {
     sections: "Sections",
@@ -28,5 +36,13 @@ export const t = dictionary(
     password: "Password",
     remember: "Remember on this device",
     wrong: "Wrong name or password",
+
+    metadata: "Looking for files",
+    preloading: (share: string) => `Preloading ${share}`,
+    working: "Active",
+    closed: "Not active",
+    down: "Download",
+    up: "Upload",
+    copyMagnet: "Copy magnet",
   },
 );

@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
-import { Icon } from "../ui/icons.tsx";
+import { Icon } from "./icons.tsx";
 
 /** A picture from anywhere on the web, or an icon in its place. */
 export function Poster(props: { src: string; category: string }): JSX.Element {

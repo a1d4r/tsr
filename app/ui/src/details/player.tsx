@@ -1,13 +1,13 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { baseName, playlistUrl, streamUrl } from "../api.ts";
-import { percent } from "../format.ts";
+import { stateOf } from "../torrent.ts";
 import type { Torrent, TorrentFile } from "../types.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
+import { CopyButton } from "../ui/copy-button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import { focusable } from "../ui/focus.ts";
 import { ErrorNote } from "../ui/status.tsx";
-import { CopyButton } from "./copy-button.tsx";
 import { extension, kind, players, playsHere } from "./media.ts";
 import { t } from "./text.ts";
 
@@ -133,13 +133,10 @@ export function FileDialog(props: FileDialogProps): JSX.Element {
             {t().fromHere}
           </LinkButton>
           <Button icon="download" busy={preloading()} onClick={() => props.onPreload()}>
-            {preloading() ? `${t().preloading} ${percent(preloaded(props.torrent))}` : t().preload}
+            {preloading() ? stateOf(props.torrent) : t().preload}
           </Button>
         </Show>
       </div>
     </Dialog>
   );
 }
-
-/** How much of what is asked for is there, from 0 to 1. */
-export const preloaded = (torrent: Torrent): number => Math.min(1, (torrent.preloaded_bytes ?? 0) / (torrent.preload_size || 1));

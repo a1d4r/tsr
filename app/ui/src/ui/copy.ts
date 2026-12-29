@@ -1,4 +1,6 @@
 import { focusOn } from "./focus.ts";
+import { notify, notifyError } from "./notice.tsx";
+import { t } from "./text.ts";
 
 /** Copies a text and tells whether it worked. */
 export async function copyText(text: string): Promise<boolean> {
@@ -22,4 +24,13 @@ export async function copyText(text: string): Promise<boolean> {
   area.remove();
   focusOn(before);
   return copied;
+}
+
+/** Copies a text and says so. */
+export async function copyAndTell(text: string): Promise<void> {
+  if (await copyText(text)) {
+    notify(t().copied);
+  } else {
+    notifyError(`${t().notCopied}: ${text}`);
+  }
 }

@@ -1,40 +1,20 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { dropTorrent, errorMessage, magnetUrl, removeTorrent } from "../api.ts";
-import { percent, size, speed } from "../format.ts";
+import { size, speed } from "../format.ts";
 import { torrentHref } from "../nav.ts";
+import { t as common } from "../text.ts";
+import { nameOf, stateOf } from "../torrent.ts";
 import type { Torrent } from "../types.ts";
-import { copyText } from "../ui/copy.ts";
+import { copyAndTell } from "../ui/copy.ts";
 import { confirm } from "../ui/dialog.tsx";
 import { Icon } from "../ui/icons.tsx";
 import { Menu } from "../ui/menu.tsx";
-import { notify, notifyError } from "../ui/notice.tsx";
-import { nameOf } from "./list.ts";
-import { Poster } from "./poster.tsx";
+import { notifyError } from "../ui/notice.tsx";
+import { Poster } from "../ui/poster.tsx";
 import { categoryName, t } from "./text.ts";
 
 type CardProps = { torrent: Torrent; onEdit: () => void; onChanged: () => void };
-
-function stateOf(torrent: Torrent): string {
-  switch (torrent.stat) {
-    case 1:
-      return t().metadata;
-    case 2:
-      return t().preload(percent(Math.min(1, (torrent.preloaded_bytes ?? 0) / (torrent.preload_size || 1))));
-    case 3:
-      return t().working;
-    default:
-      return t().closed;
-  }
-}
-
-async function copyMagnet(torrent: Torrent): Promise<void> {
-  if (await copyText(magnetUrl(torrent.hash, nameOf(torrent)))) {
-    notify(t().copied);
-  } else {
-    notifyError(t().notCopied);
-  }
-}
 
 export function Card(props: CardProps): JSX.Element {
   const name = (): string => nameOf(props.torrent);
@@ -77,14 +57,14 @@ export function Card(props: CardProps): JSX.Element {
             <span class="unseen">{t().peers}</span>
             {props.torrent.active_peers ?? 0}/{props.torrent.total_peers ?? 0}
           </span>
-          <span class="count" title={t().down}>
+          <span class="count" title={common().down}>
             <Icon name="download" />
-            <span class="unseen">{t().down}</span>
+            <span class="unseen">{common().down}</span>
             {speed(props.torrent.download_speed ?? 0)}
           </span>
-          <span class="count" title={t().up}>
+          <span class="count" title={common().up}>
             <Icon name="upload" />
-            <span class="unseen">{t().up}</span>
+            <span class="unseen">{common().up}</span>
             {speed(props.torrent.upload_speed ?? 0)}
           </span>
         </Show>
@@ -93,7 +73,7 @@ export function Card(props: CardProps): JSX.Element {
         label={t().actions(name())}
         items={[
           { label: t().edit, icon: "edit", onSelect: () => props.onEdit() },
-          { label: t().copyMagnet, icon: "link", onSelect: () => void copyMagnet(props.torrent) },
+          { label: common().copyMagnet, icon: "link", onSelect: () => void copyAndTell(magnetUrl(props.torrent.hash, name())) },
           { label: t().drop, icon: "stop", disabled: !open(), onSelect: () => void drop() },
           { label: t().remove, icon: "trash", danger: true, onSelect: () => void remove() },
         ]}

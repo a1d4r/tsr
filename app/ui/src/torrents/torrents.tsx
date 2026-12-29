@@ -9,7 +9,7 @@ import { confirm } from "../ui/dialog.tsx";
 import { Select, TextField } from "../ui/field.tsx";
 import { Menu } from "../ui/menu.tsx";
 import { notify, notifyError } from "../ui/notice.tsx";
-import { Empty, ErrorNote, Progress, Spinner } from "../ui/status.tsx";
+import { Empty, Loaded, Progress } from "../ui/status.tsx";
 import { AddDialog } from "./add.tsx";
 import { Card } from "./card.tsx";
 import { EditDialog } from "./edit.tsx";
@@ -51,7 +51,8 @@ function showAll(): void {
 const hasFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes("Files") ?? false;
 
 export function Torrents(): JSX.Element {
-  const { data, error, refresh } = createPoll(load, { initial: last });
+  const poll = createPoll(load, { initial: last });
+  const { data, refresh } = poll;
   const [adding, setAdding] = createSignal(false);
   const [files, setFiles] = createSignal<ReadonlyArray<File>>([]);
   const [editing, setEditing] = createSignal<Torrent | undefined>();
@@ -125,7 +126,7 @@ export function Torrents(): JSX.Element {
   };
 
   return (
-    <div class="torrents">
+    <div class="page torrents">
       <header class="head">
         <h1>
           {t().title}
@@ -144,63 +145,64 @@ export function Torrents(): JSX.Element {
           />
         </Show>
       </header>
-      <ErrorNote text={error()} onRetry={() => void refresh()} />
       <Show when={removed() !== undefined}>
         <Progress value={removed() ?? 0} label={t().removing} />
       </Show>
-      <Show when={data()} fallback={<Show when={!error()}>{<Spinner />}</Show>}>
-        <Show
-          when={all().length > 0}
-          fallback={
-            <Empty icon="film" title={t().emptyTitle}>
-              <p>{t().emptyText}</p>
-              <Button kind="primary" icon="add" onClick={() => setAdding(true)}>
-                {t().emptyAction}
-              </Button>
-            </Empty>
-          }
-        >
-          <div class="tools">
-            <TextField label={t().search} bare type="search" placeholder={t().search} value={search()} onValue={setSearch} />
-            <div class="views">
-              <IconButton icon="film" label={t().grid} pressed={!rows()} onClick={() => chooseView("grid")} />
-              <IconButton icon="list" label={t().rows} pressed={rows()} onClick={() => chooseView("rows")} />
-            </div>
-            <Select
-              label={t().category}
-              bare
-              // Marked, since a category may have any name or none.
-              value={chosen() === undefined ? "any" : `=${chosen()}`}
-              options={[
-                { value: "any", label: t().anyCategory },
-                ...categories().map((known) => ({ value: `=${known}`, label: categoryName(known) })),
-              ]}
-              onValue={(value) => setCategory(value === "any" ? undefined : value.slice(1))}
-            />
-            <Select
-              label={t().sort}
-              bare
-              value={sort()}
-              options={SORTS.map((value) => ({ value, label: t()[value] }))}
-              onValue={chooseSort}
-            />
-          </div>
+      <Loaded poll={poll}>
+        {() => (
           <Show
-            when={found().length > 0}
+            when={all().length > 0}
             fallback={
-              <Empty icon="search" title={t().nothingTitle}>
-                <Button onClick={showAll}>{t().showAll}</Button>
+              <Empty icon="film" title={t().emptyTitle}>
+                <p>{t().emptyText}</p>
+                <Button kind="primary" icon="add" onClick={() => setAdding(true)}>
+                  {t().emptyAction}
+                </Button>
               </Empty>
             }
           >
-            <ul class={rows() ? "cards rows" : "cards grid"}>
-              <For each={found()} keyed={(torrent) => torrent.hash}>
-                {(torrent) => <Card torrent={torrent()} onEdit={() => setEditing(torrent())} onChanged={() => void refresh()} />}
-              </For>
-            </ul>
+            <div class="tools">
+              <TextField label={t().search} bare type="search" placeholder={t().search} value={search()} onValue={setSearch} />
+              <div class="views">
+                <IconButton icon="film" label={t().grid} pressed={!rows()} onClick={() => chooseView("grid")} />
+                <IconButton icon="list" label={t().rows} pressed={rows()} onClick={() => chooseView("rows")} />
+              </div>
+              <Select
+                label={t().category}
+                bare
+                // Marked, since a category may have any name or none.
+                value={chosen() === undefined ? "any" : `=${chosen()}`}
+                options={[
+                  { value: "any", label: t().anyCategory },
+                  ...categories().map((known) => ({ value: `=${known}`, label: categoryName(known) })),
+                ]}
+                onValue={(value) => setCategory(value === "any" ? undefined : value.slice(1))}
+              />
+              <Select
+                label={t().sort}
+                bare
+                value={sort()}
+                options={SORTS.map((value) => ({ value, label: t()[value] }))}
+                onValue={chooseSort}
+              />
+            </div>
+            <Show
+              when={found().length > 0}
+              fallback={
+                <Empty icon="search" title={t().nothingTitle}>
+                  <Button onClick={showAll}>{t().showAll}</Button>
+                </Empty>
+              }
+            >
+              <ul class={rows() ? "cards rows" : "cards grid"}>
+                <For each={found()} keyed={(torrent) => torrent.hash}>
+                  {(torrent) => <Card torrent={torrent()} onEdit={() => setEditing(torrent())} onChanged={() => void refresh()} />}
+                </For>
+              </ul>
+            </Show>
           </Show>
-        </Show>
-      </Show>
+        )}
+      </Loaded>
       <Show when={adding()}>
         <AddDialog
           files={files()}

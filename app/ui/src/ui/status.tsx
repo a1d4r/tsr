@@ -1,5 +1,7 @@
 import type { JSX } from "@solidjs/web";
+import type { Accessor } from "solid-js";
 import { Show } from "solid-js";
+import type { Poll } from "../state.ts";
 import { Button } from "./button.tsx";
 import type { IconName } from "./icons.tsx";
 import { Icon } from "./icons.tsx";
@@ -49,5 +51,17 @@ export function ErrorNote(props: { text: string; onRetry?: () => void }): JSX.El
         </Show>
       </div>
     </Show>
+  );
+}
+
+/** What a poll brought, or that it is on its way. An error stands over the last answer. */
+export function Loaded<T extends object>(props: { poll: Poll<T>; children: (data: Accessor<T>) => JSX.Element }): JSX.Element {
+  return (
+    <>
+      <ErrorNote text={props.poll.error()} onRetry={() => void props.poll.refresh()} />
+      <Show when={props.poll.data()} fallback={<Show when={!props.poll.error()}>{<Spinner />}</Show>}>
+        {(data) => props.children(data)}
+      </Show>
+    </>
   );
 }

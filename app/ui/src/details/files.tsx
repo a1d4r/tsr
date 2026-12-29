@@ -4,10 +4,9 @@ import { baseName, streamUrl } from "../api.ts";
 import { size } from "../format.ts";
 import type { TorrentFile } from "../types.ts";
 import { Button, IconButton } from "../ui/button.tsx";
-import { copyText } from "../ui/copy.ts";
+import { copyAndTell } from "../ui/copy.ts";
 import { focusable } from "../ui/focus.ts";
 import { Icon } from "../ui/icons.tsx";
-import { notify, notifyError } from "../ui/notice.tsx";
 import type { Folder } from "./media.ts";
 import { kind, playsHere } from "./media.ts";
 import { t } from "./text.ts";
@@ -40,14 +39,6 @@ function Parts<T>(props: { items: ReadonlyArray<T>; children: (item: T) => JSX.E
       </Show>
     </>
   );
-}
-
-export async function copyLink(text: string): Promise<void> {
-  if (await copyText(text)) {
-    notify(t().copied);
-  } else {
-    notifyError(`${t().notCopied}: ${text}`);
-  }
 }
 
 type FilesProps = {
@@ -83,7 +74,7 @@ function Row(props: { file: TorrentFile; list: FilesProps }): JSX.Element {
         <IconButton icon="play" label={t().watchHere} onClick={() => props.list.onOpen(props.file, true)} />
       </Show>
       <span class="copy">
-        <IconButton icon="copy" label={t().copyLink} onClick={() => void copyLink(streamUrl(props.list.hash, props.file))} />
+        <IconButton icon="copy" label={t().copyLink} onClick={() => void copyAndTell(streamUrl(props.list.hash, props.file))} />
       </span>
     </div>
   );

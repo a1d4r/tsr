@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import type { Details as Description } from "../types.ts";
 import { Select, TextField } from "../ui/field.tsx";
-import { Poster } from "./poster.tsx";
+import { Poster } from "../ui/poster.tsx";
 import { categoryOptions, t } from "./text.ts";
 
 type FieldsProps = {
