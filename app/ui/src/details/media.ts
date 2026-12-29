@@ -1,0 +1,132 @@
+import { baseName } from "../api.ts";
+import type { TorrentFile } from "../types.ts";
+
+// The types the server puts into playlists.
+const VIDEO = new Set(
+  "3g2 3gp aaf asf avchd avi drc dv flv iso m2ts m2v m4p m4v mkv mng mov mp2 mp4 mpe mpeg mpg mpv mts mxf nsv ogv qt rm rmvb roq svi ts vob webm wmv yuv".split(
+    " ",
+  ),
+);
+const AUDIO = new Set(
+  "aac ac3 aiff ape au dff dsf flac gsm it m4a mid mka mod mp3 mpa mpga oga ogg opus ra s3m sid spx wav weba wma wv wvc xm".split(" "),
+);
+/** What to ask a browser about. Some play MKV and MOV, yet deny it when asked, so they are asked of the nearest kin. */
+const TYPES: Record<string, string> = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/mp4",
+  webm: "video/webm",
+  mkv: "video/webm",
+  ogv: "video/ogg",
+  ts: "video/mp2t",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  flac: "audio/flac",
+  oga: "audio/ogg",
+  ogg: "audio/ogg",
+  opus: "audio/ogg",
+  wav: "audio/wav",
+  weba: "audio/webm",
+};
+
+/** In small letters, without the dot. */
+export const extension = (path: string): string => /\.([^./]+)$/.exec(path)?.[1]?.toLowerCase() ?? "";
+
+export type Kind = "video" | "audio" | "other";
+
+export function kind(path: string): Kind {
+  const type = extension(path);
+  return VIDEO.has(type) ? "video" : AUDIO.has(type) ? "audio" : "other";
+}
+
+let probe: HTMLVideoElement | undefined;
+
+/** Whether it is worth trying in this browser. The codecs inside may still be unknown to it. */
+export function playsHere(path: string): boolean {
+  const type = TYPES[extension(path)];
+  probe ??= document.createElement("video");
+  return type !== undefined && probe.canPlayType(type) !== "";
+}
+
+export type Folder = {
+  /** From the folder that holds everything; empty for that one. */
+  path: string;
+  files: Array<TorrentFile>;
+};
+
+const names = new Intl.Collator("ru", { numeric: true });
+const folderOf = (path: string): string => path.slice(0, path.lastIndexOf("/") + 1);
+
+/** The files by folders, all as a person would sort them: 2 before 10. */
+export function folders(files: ReadonlyArray<TorrentFile>): Array<Folder> {
+  const found = new Map<string, Array<TorrentFile>>();
+  for (const file of files) {
+    const path = folderOf(file.path);
+    const others = found.get(path);
+    if (others) {
+      others.push(file);
+    } else {
+      found.set(path, [file]);
+    }
+  }
+  const paths = [...found.keys()];
+  let common = paths[0] ?? "";
+  while (!paths.every((path) => path.startsWith(common))) {
+    common = folderOf(common.slice(0, -1));
+  }
+  return [...found]
+    .map(([path, inside]) => ({
+      path: path.slice(common.length, -1),
+      files: inside.sort((a, b) => names.compare(baseName(a.path), baseName(b.path))),
+    }))
+    .sort((a, b) => names.compare(a.path, b.path));
+}
+
+/** What to watch, in order: sound beside a film only goes with it. */
+export function episodes(all: ReadonlyArray<Folder>): Array<TorrentFile> {
+  const files = all.flatMap((folder) => folder.files);
+  const films = files.filter((file) => kind(file.path) === "video");
+  return films.length > 0 ? films : files.filter((file) => kind(file.path) === "audio");
+}
+
+/** The one after the last that was watched; none when that was the end. */
+export function upNext(list: ReadonlyArray<TorrentFile>, viewed: ReadonlySet<number>): TorrentFile | undefined {
+  return list[list.map((file) => viewed.has(file.id)).lastIndexOf(true) + 1];
+}
+
+export type Player = { name: "VLC" | "PotPlayer" | "app"; href: string };
+
+/** Links that open an address in a player of this device; `app` lets Android ask which. */
+export function players(url: string, path: string, agent: string): Array<Player> {
+  const type = kind(path);
+  if (type === "other" || /Tizen|Web0S/.test(agent)) {
+    return [];
+  }
+  if (agent.includes("Android")) {
+    const { protocol, host, pathname, search } = new URL(url);
+    const title = encodeURIComponent(baseName(path));
+    const intent = `scheme=${protocol.slice(0, -1)};action=android.intent.action.VIEW;type=${type}/*;S.title=${title};end`;
+    return [{ name: "app", href: `intent://${host}${pathname}${search}#Intent;${intent}` }];
+  }
+  const vlc: Player = { name: "VLC", href: `vlc://${url}` };
+  return agent.includes("Windows") ? [vlc, { name: "PotPlayer", href: `potplayer://${url}` }] : [vlc];
+}
+
+export type Grid = { cell: number; columns: number; rows: number; /** Pieces in a cell. */ share: number };
+
+const TALLEST = 240;
+const SMALLEST = 4;
+const LARGEST = 16;
+
+/** Cells for all pieces, as large as fit; too many pieces share cells. */
+export function grid(width: number, pieces: number): Grid {
+  for (let cell = LARGEST; ; cell -= 1) {
+    const columns = Math.max(1, Math.floor(width / cell));
+    const share = cell > SMALLEST ? 1 : Math.max(1, Math.ceil(pieces / (columns * Math.floor(TALLEST / cell))));
+    const rows = Math.ceil(pieces / share / columns);
+    if (cell === SMALLEST || rows * cell <= TALLEST) {
+      return { cell, columns, rows, share };
+    }
+  }
+}
