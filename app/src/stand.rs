@@ -1,11 +1,13 @@
 //! What the tests share: a small torrent, a peer that has it, a server and a client.
 
+use std::cell::Cell;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
-use std::{fs, io};
+use std::{fs, io, panic};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -29,13 +31,27 @@ pub const LENGTH: usize = 300_000;
 const PIECE: usize = 16384 * 8;
 pub const CACHE: usize = 16 << 20;
 
+thread_local! {
+    static PANICKED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs a test. A panic in any of its tasks fails it, though the runtime hides those.
 pub fn run(test: impl Future<Output = ()>) {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let shown = panic::take_hook();
+        panic::set_hook(Box::new(move |panic| {
+            PANICKED.set(true);
+            shown(panic);
+        }));
+    });
     let runtime = Builder::new_current_thread()
         .enable_all()
         .build_local(LocalOptions::default())
         .unwrap();
     let test = async { timeout(Duration::from_secs(20), test).await };
     runtime.block_on(test).expect("the test hangs");
+    assert!(!PANICKED.get(), "a task has panicked");
 }
 
 pub fn film() -> Vec<u8> {
