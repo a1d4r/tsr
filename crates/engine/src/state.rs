@@ -75,7 +75,7 @@ pub struct Shared {
     pub peer_id: [u8; 20],
     pub loopback: bool,
     /// Trackers to ask about torrents that are not private.
-    trackers: Vec<String>,
+    pub trackers: RefCell<Vec<String>>,
     pub announces: Semaphore,
     pub dht: Dht,
     pub udp: Rc<Udp>,
@@ -235,7 +235,7 @@ impl Shared {
             scratch: RefCell::new(vec![0; peer::SCRATCH].into_boxed_slice()),
             peer_id,
             loopback: config.allow_loopback,
-            trackers: config.trackers,
+            trackers: RefCell::new(config.trackers),
             announces: Semaphore::new(MAX_ANNOUNCES),
             dht: Dht::over(Rc::clone(&udp)),
             udp,
@@ -659,7 +659,8 @@ impl State {
             told: false,
             task: None,
         };
-        let others = shared.trackers.iter();
+        let others = shared.trackers.borrow();
+        let others = others.iter();
         let others = others.filter(|url| !private && !own.contains(url));
         let others = others.map(|url| tracker(url, Source::Retracker));
         let trackers = own.iter().map(|url| tracker(url, Source::Tracker));

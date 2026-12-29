@@ -141,6 +141,11 @@ impl Engine {
         Engine { shared }
     }
 
+    /// Torrents added from now on have these trackers besides their own.
+    pub fn set_trackers(&self, trackers: Vec<String>) {
+        self.shared.trackers.replace(trackers);
+    }
+
     /// Adds a torrent and connects to its peers. One known already is kept as it is, and opened.
     pub fn add(&self, source: Source<'_>) -> Result<InfoHash, String> {
         match source {
