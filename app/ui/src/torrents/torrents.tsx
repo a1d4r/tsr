@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, flush, For, Show } from "solid-
 import { errorMessage, removeTorrent } from "../api.ts";
 import { createPoll } from "../state.ts";
 import { keep, recall } from "../storage.ts";
+import { isHalfInS3 } from "../torrent.ts";
 import type { Torrent } from "../types.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { confirm } from "../ui/dialog.tsx";
@@ -17,6 +18,7 @@ import { EditDialog } from "./edit.tsx";
 import type { Sort } from "./list.ts";
 import { pick, SORTS } from "./list.ts";
 import { additions, dismiss, lastList, loadList } from "./listed.ts";
+import { RemoveFiles } from "./remove-files.tsx";
 import { categoryName, t } from "./text.ts";
 import "./torrents.css";
 
@@ -76,7 +78,23 @@ export function Torrents(): JSX.Element {
 
   const removeAll = async (): Promise<void> => {
     const hashes = all().map((torrent) => torrent.hash);
-    const question = { title: t().removeAllTitle(hashes.length), text: t().removeAllText, action: t().removeAll, danger: true };
+    const halves = new Set(
+      all()
+        .filter(isHalfInS3)
+        .map((torrent) => torrent.hash),
+    );
+    const [files, setFiles] = createSignal(true);
+    const more =
+      halves.size > 0
+        ? () => <RemoveFiles label={t().removeHalves(halves.size)} hint={t().removeHalvesHint} half checked={files()} onChange={setFiles} />
+        : undefined;
+    const question = {
+      title: t().removeAllTitle(hashes.length),
+      text: t().removeAllText(halves.size > 0),
+      action: t().removeAll,
+      danger: true,
+      more,
+    };
     if (!(await confirm(question))) {
       return;
     }
@@ -84,7 +102,7 @@ export function Torrents(): JSX.Element {
       for (const [at, hash] of hashes.entries()) {
         setRemoved(at / hashes.length);
         dismiss(hash);
-        await removeTorrent(hash);
+        await removeTorrent(hash, files() && halves.has(hash));
       }
       notify(t().removedAll);
     } catch (error) {

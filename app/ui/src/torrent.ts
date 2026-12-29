@@ -15,6 +15,9 @@ export const isStored = (torrent: Torrent): boolean => torrent.storage !== undef
 /** Whether the server has more of it to store. */
 export const isDownload = (torrent: Torrent): boolean => torrent.storage !== undefined && !isStored(torrent);
 
+/** Whether S3 has parts of files that are not whole yet. Nobody sees them there, but they are paid for. */
+export const isHalfInS3 = (torrent: Torrent): boolean => torrent.storage === "s3" && isDownload(torrent) && (torrent.stored_size ?? 0) > 0;
+
 export function stateOf(torrent: Torrent): string {
   // Until its files are known there is nothing to store.
   if (isDownload(torrent) && torrent.torrent_size) {

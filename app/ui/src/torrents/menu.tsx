@@ -2,14 +2,14 @@ import type { JSX } from "@solidjs/web";
 import { createSignal } from "solid-js";
 import { dropTorrent, errorMessage, magnetUrl, removeTorrent } from "../api.ts";
 import { t as common } from "../text.ts";
-import { isDownload, nameOf } from "../torrent.ts";
+import { isDownload, isHalfInS3, nameOf } from "../torrent.ts";
 import type { Torrent } from "../types.ts";
 import { copyAndTell } from "../ui/copy.ts";
 import { confirm } from "../ui/dialog.tsx";
-import { Switch } from "../ui/field.tsx";
 import { Menu } from "../ui/menu.tsx";
 import { notifyError } from "../ui/notice.tsx";
 import { dismiss } from "./listed.ts";
+import { RemoveFiles } from "./remove-files.tsx";
 import { t } from "./text.ts";
 
 type TorrentMenuProps = {
@@ -38,9 +38,21 @@ export function TorrentMenu(props: TorrentMenuProps): JSX.Element {
     }
   };
   const remove = async (): Promise<void> => {
-    const [files, setFiles] = createSignal(false);
+    // As it is now: it may be done while the question is asked.
+    const half = isHalfInS3(props.torrent);
+    const [files, setFiles] = createSignal(half);
     const path = props.torrent.stored_size ? props.torrent.storage_path : undefined;
-    const more = path ? () => <Switch label={t().removeFiles} hint={path} checked={files()} onChange={setFiles} /> : undefined;
+    const more = path
+      ? () => (
+          <RemoveFiles
+            label={half ? t().removeHalf : t().removeFiles}
+            hint={half && files() ? t().removeHalfHint(path) : path}
+            half={half}
+            checked={files()}
+            onChange={setFiles}
+          />
+        )
+      : undefined;
     if (await confirm({ title: t().removeTitle, text: name(), action: t().remove, danger: true, more })) {
       await act((hash) => removeTorrent(hash, files()));
     }

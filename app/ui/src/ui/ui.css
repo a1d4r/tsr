@@ -359,7 +359,8 @@ textarea.input {
   background: var(--accent);
 }
 
-.error {
+.error,
+.caution {
   display: flex;
   align-items: center;
   gap: 0.6rem;
@@ -370,7 +371,12 @@ textarea.input {
   background: var(--bad-soft);
   overflow-wrap: anywhere;
 }
-.error span {
+.caution {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+.error span,
+.caution span {
   flex: 1;
 }
 
