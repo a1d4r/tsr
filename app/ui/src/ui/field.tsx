@@ -1,0 +1,190 @@
+import type { JSX } from "@solidjs/web";
+import { createUniqueId, Show } from "solid-js";
+import { Menu } from "./menu.tsx";
+
+type FieldProps = {
+  label: string;
+  /** Keeps the label for screen readers only. */
+  bare?: boolean;
+  hint?: string;
+  error?: string;
+  disabled?: boolean;
+  placeholder?: string;
+  autofocus?: boolean;
+};
+
+type FrameProps = Pick<FieldProps, "label" | "bare" | "hint" | "error"> & { id: string; children: JSX.Element };
+
+function Frame(props: FrameProps): JSX.Element {
+  return (
+    <div class="field">
+      <label for={props.id} class={{ unseen: props.bare }}>
+        {props.label}
+      </label>
+      {props.children}
+      <Show when={props.error || props.hint}>
+        <p id={`${props.id}-note`} class={["note", { bad: Boolean(props.error) }]}>
+          {props.error || props.hint}
+        </p>
+      </Show>
+    </div>
+  );
+}
+
+const noteOf = (id: string, props: FieldProps): string | undefined => (props.error || props.hint ? `${id}-note` : undefined);
+
+type TextFieldProps = FieldProps & {
+  value: string;
+  onValue: (value: string) => void;
+  type?: "text" | "search" | "password" | "url";
+  /** What browsers may fill in, such as `username`. */
+  autocomplete?: "off" | "username" | "current-password";
+};
+
+export function TextField(props: TextFieldProps): JSX.Element {
+  const id = createUniqueId();
+  return (
+    <Frame id={id} label={props.label} bare={props.bare} hint={props.hint} error={props.error}>
+      <input
+        id={id}
+        class="input"
+        type={props.type ?? "text"}
+        value={props.value}
+        placeholder={props.placeholder}
+        disabled={props.disabled}
+        autofocus={props.autofocus}
+        autocomplete={props.autocomplete ?? "off"}
+        spellcheck={false}
+        aria-invalid={props.error ? "true" : undefined}
+        aria-describedby={noteOf(id, props)}
+        onInput={(event) => props.onValue(event.currentTarget.value)}
+      />
+    </Frame>
+  );
+}
+
+type NumberFieldProps = FieldProps & {
+  /** Whole and not negative; `null` is an empty field. */
+  value: number | null;
+  onValue: (value: number | null) => void;
+  /** Shown after the number. */
+  unit?: string;
+};
+
+// Not type="number": there the arrows of a remote would change the number instead of leaving it.
+export function NumberField(props: NumberFieldProps): JSX.Element {
+  const id = createUniqueId();
+  return (
+    <Frame id={id} label={props.label} bare={props.bare} hint={props.hint} error={props.error}>
+      <span class="number">
+        <input
+          id={id}
+          class="input"
+          inputmode="numeric"
+          maxlength={12}
+          value={props.value ?? ""}
+          placeholder={props.placeholder}
+          disabled={props.disabled}
+          autofocus={props.autofocus}
+          autocomplete="off"
+          aria-invalid={props.error ? "true" : undefined}
+          aria-describedby={noteOf(id, props)}
+          onInput={(event) => {
+            const digits = event.currentTarget.value.replaceAll(/\D/g, "");
+            event.currentTarget.value = digits;
+            props.onValue(digits === "" ? null : Number(digits));
+          }}
+        />
+        <Show when={props.unit}>
+          <span class="unit">{props.unit}</span>
+        </Show>
+      </span>
+    </Frame>
+  );
+}
+
+type TextAreaProps = FieldProps & {
+  value: string;
+  onValue: (value: string) => void;
+  rows?: number;
+};
+
+export function TextArea(props: TextAreaProps): JSX.Element {
+  const id = createUniqueId();
+  return (
+    <Frame id={id} label={props.label} bare={props.bare} hint={props.hint} error={props.error}>
+      <textarea
+        id={id}
+        class="input"
+        rows={props.rows ?? 3}
+        value={props.value}
+        placeholder={props.placeholder}
+        disabled={props.disabled}
+        autofocus={props.autofocus}
+        spellcheck={false}
+        aria-invalid={props.error ? "true" : undefined}
+        aria-describedby={noteOf(id, props)}
+        onInput={(event) => props.onValue(event.currentTarget.value)}
+      />
+    </Frame>
+  );
+}
+
+type SwitchProps = {
+  label: string;
+  hint?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+};
+
+export function Switch(props: SwitchProps): JSX.Element {
+  const id = createUniqueId();
+  return (
+    <div class="field">
+      <label class="switch">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={props.checked}
+          disabled={props.disabled}
+          aria-describedby={props.hint ? `${id}-note` : undefined}
+          onChange={(event) => props.onChange(event.currentTarget.checked)}
+        />
+        <span>{props.label}</span>
+      </label>
+      <Show when={props.hint}>
+        <p id={`${id}-note`} class="note">
+          {props.hint}
+        </p>
+      </Show>
+    </div>
+  );
+}
+
+type SelectProps<T extends string> = Pick<FieldProps, "label" | "bare" | "hint" | "disabled"> & {
+  value: T;
+  options: ReadonlyArray<{ value: T; label: string }>;
+  onValue: (value: T) => void;
+};
+
+// Not <select>: there the arrows of a remote would change the value instead of leaving it.
+export function Select<T extends string>(props: SelectProps<T>): JSX.Element {
+  const id = createUniqueId();
+  const chosen = (): string => props.options.find((option) => option.value === props.value)?.label ?? props.value;
+  return (
+    <Frame id={id} label={props.label} bare={props.bare} hint={props.hint}>
+      <Menu
+        id={id}
+        label={`${props.label}: ${chosen()}`}
+        text={chosen()}
+        disabled={props.disabled}
+        items={props.options.map((option) => ({
+          label: option.label,
+          checked: option.value === props.value,
+          onSelect: () => props.onValue(option.value),
+        }))}
+      />
+    </Frame>
+  );
+}

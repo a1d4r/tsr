@@ -1,0 +1,121 @@
+import type { JSX } from "@solidjs/web";
+import { createSignal, createUniqueId, onSettled, Show } from "solid-js";
+import { Button, IconButton } from "./button.tsx";
+import { focusable, focusOn } from "./focus.ts";
+import { t } from "./text.ts";
+
+type DialogProps = {
+  title: string;
+  onClose: () => void;
+  /** Buttons under the content. */
+  actions?: JSX.Element;
+  children?: JSX.Element;
+};
+
+/**
+ * Shown while it is mounted. Esc, the backdrop and the cross call `onClose`, and the parent then
+ * takes the dialog away. The focus goes to `autofocus` or to the first field, and back afterwards.
+ */
+export function Dialog(props: DialogProps): JSX.Element {
+  const id = createUniqueId();
+  const opener = document.activeElement;
+  let dialog: HTMLDialogElement | undefined;
+  let body: HTMLDivElement | undefined;
+  let pressedOutside = false;
+  onSettled(() => {
+    if (!dialog || !body) {
+      return undefined;
+    }
+    const shown = dialog;
+    shown.showModal();
+    const first = shown.querySelector<HTMLElement>("[autofocus]") ?? focusable(body)[0];
+    first?.focus();
+    return () => {
+      // The page takes no focus while the dialog is open.
+      shown.close();
+      focusOn(opener);
+    };
+  });
+  return (
+    <dialog
+      ref={dialog}
+      class="dialog"
+      aria-labelledby={id}
+      onCancel={(event) => {
+        event.preventDefault();
+        props.onClose();
+      }}
+      onPointerDown={(event) => {
+        pressedOutside = event.target === dialog;
+      }}
+      onClick={(event) => {
+        // Selecting a text may end outside.
+        if (pressedOutside && event.target === dialog) {
+          props.onClose();
+        }
+      }}
+    >
+      <div class="sheet">
+        <header>
+          <h2 id={id}>{props.title}</h2>
+          <IconButton icon="close" label={t().close} onClick={() => props.onClose()} />
+        </header>
+        <div class="content" ref={body}>
+          {props.children}
+        </div>
+        <Show when={props.actions}>
+          <footer>{props.actions}</footer>
+        </Show>
+      </div>
+    </dialog>
+  );
+}
+
+export type Question = {
+  title: string;
+  text?: string;
+  /** What the button that agrees says. */
+  action: string;
+  danger?: boolean;
+};
+
+type Asked = Question & { answer: (yes: boolean) => void };
+
+const [asked, setAsked] = createSignal<Asked | undefined>();
+
+/** Asks to confirm. Whatever closes the question means no. */
+export const confirm = (question: Question): Promise<boolean> =>
+  new Promise((resolve) => {
+    setAsked({
+      ...question,
+      answer: (yes) => {
+        setAsked(undefined);
+        resolve(yes);
+      },
+    });
+  });
+
+export function ConfirmHost(): JSX.Element {
+  return (
+    <Show when={asked()} keyed>
+      {(question) => (
+        <Dialog
+          title={question.title}
+          onClose={() => question.answer(false)}
+          actions={
+            <>
+              <Button autofocus onClick={() => question.answer(false)}>
+                {t().cancel}
+              </Button>
+              <Button kind={question.danger ? "danger" : "primary"} onClick={() => question.answer(true)}>
+                {question.action}
+              </Button>
+            </>
+          }
+        >
+          {question.text}
+        </Dialog>
+      )}
+    </Show>
+  );
+}

@@ -1,0 +1,183 @@
+import { createSignal } from "solid-js";
+import { forget, keep, recall } from "./storage.ts";
+import { t } from "./text.ts";
+import type { Cache, Details, SettingsChange, SettingsDocument, Torrent, Viewed } from "./types.ts";
+
+const KEY = "tsr-auth";
+const TIMEOUT_MS = 15_000;
+// For a link the server first asks another one, and files take a while to send.
+const SLOW_MS = 120_000;
+
+export type ApiError = Error & {
+  /** Of HTTP; none when there was no answer. */
+  readonly status?: number;
+  /** The setting that was refused. */
+  readonly key?: string;
+};
+
+export const isApiError = (error: unknown): error is ApiError => error instanceof Error && "status" in error;
+
+export const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** Whether the last request got an answer. */
+export const [online, setOnline] = createSignal(true);
+/** Whether the server wants a password we do not have. */
+export const [locked, setLocked] = createSignal(false);
+
+// Not a signal: a request right after signing in must see the new one.
+let authorization = recall(KEY);
+
+/** Whether there is a password to forget. */
+export const signedIn = (): boolean => authorization !== null;
+
+type JsonBody = SettingsChange | Record<string, string | number | boolean>;
+type Options = {
+  method?: "GET" | "PUT";
+  json?: JsonBody;
+  form?: FormData;
+  slow?: boolean;
+};
+
+async function request(path: string, options: Options = {}): Promise<string> {
+  const used = authorization;
+  const headers: Record<string, string> = { "X-Requested-With": "tsr" };
+  if (used !== null) {
+    headers.Authorization = used;
+  }
+  if (options.json) {
+    headers["Content-Type"] = "application/json";
+  }
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), options.slow ? SLOW_MS : TIMEOUT_MS);
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(path, {
+      method: options.method ?? "POST",
+      headers,
+      body: options.form ?? (options.json && JSON.stringify(options.json)),
+      signal: abort.signal,
+    });
+    text = await response.text();
+  } catch {
+    setOnline(false);
+    throw new Error(t().unreachable);
+  } finally {
+    clearTimeout(timer);
+  }
+  setOnline(true);
+  if (response.ok) {
+    return text;
+  }
+  // An answer to a password that was replaced meanwhile says nothing of the new one.
+  if (response.status === 401 && used === authorization) {
+    setLocked(true);
+  }
+  throw refusal(response.status, text);
+}
+
+function refusal(status: number, text: string): ApiError {
+  let told: { error?: string; key?: string } = {};
+  try {
+    told = parse(text);
+  } catch {
+    told.error = text.trim();
+  }
+  const fallback = status === 401 ? t().needSignIn : `HTTP ${status}`;
+  return Object.assign(new Error(told.error || fallback), { status, key: told.key });
+}
+
+function parse<T>(text: string): T {
+  // oxlint-disable-next-line typescript/no-unsafe-return
+  return JSON.parse(text);
+}
+
+async function ask<T>(path: string, options?: Options): Promise<T> {
+  return parse<T>(await request(path, options));
+}
+
+const command = (path: string, json: Record<string, string | number | boolean>): Promise<string> => request(path, { json });
+
+/** Tries a name and a password; keeps them if they fit, past the closing of the page if asked to. */
+export async function signIn(name: string, password: string, remember: boolean): Promise<void> {
+  const before = authorization;
+  const bytes = new TextEncoder().encode(`${name}:${password}`);
+  authorization = `Basic ${btoa(String.fromCodePoint(...bytes))}`;
+  try {
+    await listTorrents();
+  } catch (error) {
+    authorization = before;
+    throw isApiError(error) && error.status === 401 ? new Error(t().wrong) : error;
+  }
+  if (remember) {
+    keep(KEY, authorization);
+  }
+  setLocked(false);
+}
+
+export function signOut(): void {
+  authorization = null;
+  forget(KEY);
+  setLocked(true);
+}
+
+export const listTorrents = (): Promise<Array<Torrent>> => ask("/torrents", { json: { action: "list" } });
+
+/** Everything about a torrent, with its files. Opens it, and keeps it open while asked again. */
+export const getTorrent = (hash: string): Promise<Torrent> => ask("/torrents", { json: { action: "get", hash } });
+
+/** Adds by a magnet link, the address of a torrent file or a hash. */
+export const addTorrent = (link: string, details: Details): Promise<Torrent> =>
+  ask("/torrents", { json: { action: "add", link, save_to_db: true, ...details }, slow: true });
+
+export function uploadTorrent(file: File, details: Details): Promise<Torrent> {
+  const form = new FormData();
+  for (const [name, value] of Object.entries(details)) {
+    form.append(name, value);
+  }
+  form.append("save", "true");
+  form.append("file", file);
+  return ask("/torrent/upload", { form, slow: true });
+}
+
+/** Replaces all the details: what is empty gets empty. */
+export async function editTorrent(hash: string, details: Details): Promise<void> {
+  await command("/torrents", { action: "set", hash, ...details });
+}
+
+export async function removeTorrent(hash: string): Promise<void> {
+  await command("/torrents", { action: "rem", hash });
+}
+
+/** Disconnects from the peers and frees the cache; the torrent stays in the list. */
+export async function dropTorrent(hash: string): Promise<void> {
+  await command("/torrents", { action: "drop", hash });
+}
+
+export const getCache = (hash: string): Promise<Cache> => ask("/cache", { json: { action: "get", hash } });
+
+/** What was watched of a torrent, or of all. */
+export const listViewed = (hash = ""): Promise<Array<Viewed>> => ask("/viewed", { json: { action: "list", hash } });
+
+export async function setViewed(hash: string, file: number, viewed: boolean): Promise<void> {
+  await command("/viewed", { action: viewed ? "set" : "rem", hash, file_index: file });
+}
+
+export const getSettings = (): Promise<SettingsDocument> => ask("/api/settings", { method: "GET" });
+
+export const saveSettings = (change: SettingsChange): Promise<SettingsDocument> => ask("/api/settings", { method: "PUT", json: change });
+
+const absolute = (path: string): string => new URL(path, location.origin).href;
+
+/** The last part of a path. */
+export const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+
+/** The address of a file for a player; it needs no password. */
+export const streamUrl = (hash: string, file: { id: number; path: string }): string =>
+  absolute(`/stream/${encodeURIComponent(baseName(file.path))}?link=${hash}&index=${file.id}&play`);
+
+/** The address of a playlist of all files, or of those from one on; it needs no password. */
+export const playlistUrl = (hash: string, name: string, from?: number): string =>
+  absolute(`/playlist/${encodeURIComponent(name)}.m3u?hash=${hash}${from === undefined ? "" : `&index=${from}`}`);
+
+export const magnetUrl = (hash: string, name: string): string => `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(name)}`;

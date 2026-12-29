@@ -1,0 +1,42 @@
+import { lang } from "./i18n.ts";
+
+const UNITS = { ru: ["Б", "КБ", "МБ", "ГБ", "ТБ"], en: ["B", "KB", "MB", "GB", "TB"] };
+const TIMES = { ru: ["ч", "мин", "с"], en: ["h", "min", "s"] };
+
+const number = (value: number, digits: number): string => value.toLocaleString(lang(), { maximumFractionDigits: digits });
+
+/** Bytes, in units of 1024. */
+export function size(bytes: number): string {
+  let unit = 0;
+  let value = bytes;
+  // What rounds to 1024 goes to the next unit.
+  while (value >= 1023.5 && unit < 4) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${number(value, unit > 0 && value < 99.95 ? 1 : 0)} ${UNITS[lang()][unit]}`;
+}
+
+/** Bytes per second. */
+export const speed = (bytes: number): string => `${size(bytes)}/${TIMES[lang()][2]}`;
+
+/** Seconds, in the two largest units. */
+export function duration(seconds: number): string {
+  const whole = Math.max(0, Math.round(seconds));
+  const parts = [Math.floor(whole / 3600), Math.floor((whole % 3600) / 60), whole % 60];
+  const first = Math.max(
+    0,
+    parts.findIndex((part) => part > 0),
+  );
+  const shown = parts
+    .map((part, at) => (part > 0 ? `${part} ${TIMES[lang()][at]}` : ""))
+    .slice(whole > 0 ? first : 2, first + 2)
+    .filter(Boolean);
+  return shown.join(" ") || `0 ${TIMES[lang()][2]}`;
+}
+
+/** The day of a Unix time in seconds. */
+export const date = (seconds: number): string => new Date(seconds * 1000).toLocaleDateString(lang(), { dateStyle: "medium" });
+
+/** A share from 0 to 1. */
+export const percent = (share: number): string => share.toLocaleString(lang(), { style: "percent" });
