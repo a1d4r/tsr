@@ -3,7 +3,6 @@ mod api;
 mod file;
 mod files;
 mod library;
-mod link;
 mod options;
 mod playlist;
 mod preload;
@@ -60,5 +59,8 @@ fn run(options: &Options) -> Result<(), String> {
         .enable_all()
         .build_local(LocalOptions::default())
         .map_err(|error| format!("cannot start: {error}"))?;
-    runtime.block_on(server::serve(options, accounts))
+    let served = runtime.block_on(server::serve(options, accounts));
+    // A name being looked up would hold up the end.
+    runtime.shutdown_background();
+    served
 }

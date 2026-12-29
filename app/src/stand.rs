@@ -1,11 +1,13 @@
 //! What the tests share: a small torrent, a peer that has it, a server and a client.
 
+use std::cell::Cell;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
-use std::{fs, io};
+use std::{fs, io, panic};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -14,6 +16,7 @@ use tokio::task::spawn_local;
 use tokio::time::timeout;
 use tsr_engine::{Config, Engine, Rules};
 use tsr_wire::extension::{self, UT_METADATA};
+use tsr_wire::link::hex;
 use tsr_wire::metadata::Message as Metadata;
 use tsr_wire::peer::{Frame, Handshake, Message, parse, piece_header};
 use tsr_wire::torrent::{Torrent, info_hash};
@@ -21,7 +24,6 @@ use tsr_wire::torrent::{Torrent, info_hash};
 use crate::access::Accounts;
 use crate::api::App;
 use crate::library::Library;
-use crate::link::hex;
 use crate::server::{accept, listen};
 
 pub const LENGTH: usize = 300_000;
@@ -29,13 +31,27 @@ pub const LENGTH: usize = 300_000;
 const PIECE: usize = 16384 * 8;
 pub const CACHE: usize = 16 << 20;
 
+thread_local! {
+    static PANICKED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs a test. A panic in any of its tasks fails it, though the runtime hides those.
 pub fn run(test: impl Future<Output = ()>) {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let shown = panic::take_hook();
+        panic::set_hook(Box::new(move |panic| {
+            PANICKED.set(true);
+            shown(panic);
+        }));
+    });
     let runtime = Builder::new_current_thread()
         .enable_all()
         .build_local(LocalOptions::default())
         .unwrap();
     let test = async { timeout(Duration::from_secs(20), test).await };
     runtime.block_on(test).expect("the test hangs");
+    assert!(!PANICKED.get(), "a task has panicked");
 }
 
 pub fn film() -> Vec<u8> {

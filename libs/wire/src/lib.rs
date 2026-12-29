@@ -9,6 +9,7 @@ pub mod head;
 pub mod holepunch;
 pub mod json;
 pub mod krpc;
+pub mod link;
 pub mod magnet;
 pub mod metadata;
 pub mod mse;

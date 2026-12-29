@@ -10,18 +10,18 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio::task::{spawn_blocking, spawn_local};
 use tokio::time::timeout;
 use tsr_engine::fetch::{self, Fetched};
 use tsr_engine::{Engine, InfoHash, Rules, Source, Status};
 use tsr_wire::bencode::{self, put_bytes, put_int};
 use tsr_wire::json::Value;
+use tsr_wire::link::{Link, hex};
 use tsr_wire::torrent::{Info, MAX_SIZE, Torrent};
 
 use crate::file;
 use crate::files::Files;
-use crate::link::{Link, hex};
 use crate::preload::Preload;
 
 /// How long peers may take to give the files of a magnet link, as in TorrServer.
@@ -362,6 +362,11 @@ impl Library {
         self.engine.remove(hash);
         self.entries.borrow_mut().remove(hash);
         self.store(hash).await
+    }
+
+    /// Waits for the files being changed, and lets no more change until what it gives is dropped.
+    pub async fn settle(&self) -> MutexGuard<'_, ()> {
+        self.writing.lock().await
     }
 
     /// Makes the file of a torrent what it should be, or not be.

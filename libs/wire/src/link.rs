@@ -2,12 +2,12 @@
 
 use std::borrow::Cow;
 
-use tsr_engine::InfoHash;
+use crate::magnet::{Magnet, parse_hash};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Link {
     /// A magnet link, or a hash made into one.
-    Magnet(InfoHash, String),
+    Magnet([u8; 20], String),
     /// The address of a torrent file.
     Url(String),
 }
@@ -15,7 +15,7 @@ pub enum Link {
 impl Link {
     pub fn parse(text: &str) -> Result<Link, String> {
         let text = text.trim();
-        if let Some(hash) = hash(text) {
+        if let Some(hash) = parse_hash(text) {
             return Ok(Link::Magnet(
                 hash,
                 format!("magnet:?xt=urn:btih:{}", hex(&hash)),
@@ -24,59 +24,16 @@ impl Link {
         let scheme = text.split_once(':').map(|(scheme, _)| scheme);
         match scheme.map(str::to_ascii_lowercase).as_deref() {
             Some("http" | "https") => Ok(Link::Url(text.to_string())),
-            Some("magnet") => btih(text)
-                .map(|hash| Link::Magnet(hash, text.to_string()))
-                .ok_or("error parse link: magnet without a hash".to_string()),
+            Some("magnet") => Magnet::parse(text)
+                .map(|magnet| Link::Magnet(magnet.info_hash, text.to_string()))
+                .map_err(|error| format!("error parse link: {error}")),
             Some(scheme) => Err(format!("error parse link: unknown scheme {scheme:?}")),
             None => Err("error parse link: neither a hash nor an address".to_string()),
         }
     }
 }
 
-/// The hash of the torrent in a magnet link (BEP 9).
-fn btih(magnet: &str) -> Option<InfoHash> {
-    let (_, query) = magnet.split_once('?')?;
-    query.split('&').find_map(|pair| {
-        let (key, value) = pair.split_once('=')?;
-        if key != "xt" && !key.starts_with("xt.") {
-            return None;
-        }
-        let value = decode(value);
-        let topic = value.get(..9)?;
-        topic
-            .eq_ignore_ascii_case("urn:btih:")
-            .then(|| hash(&value[9..]))?
-    })
-}
-
-/// A hash in hexadecimal or, as old links have it, in base32.
-pub fn hash(text: &str) -> Option<InfoHash> {
-    let bits = match text.len() {
-        40 => 4,
-        32 => 5,
-        _ => return None,
-    };
-    let mut hash = [0; 20];
-    let (mut value, mut have, mut at) = (0u32, 0, 0);
-    for byte in text.bytes() {
-        let digit = match (bits, byte.to_ascii_lowercase()) {
-            (4, digit) => char::from(digit).to_digit(16)?,
-            (_, letter @ b'a'..=b'z') => u32::from(letter - b'a'),
-            (_, digit @ b'2'..=b'7') => u32::from(digit - b'2') + 26,
-            _ => return None,
-        };
-        value = value << bits | digit;
-        have += bits;
-        if have >= 8 {
-            have -= 8;
-            hash[at] = (value >> have) as u8;
-            at += 1;
-        }
-    }
-    Some(hash)
-}
-
-pub fn hex(hash: &InfoHash) -> String {
+pub fn hex(hash: &[u8; 20]) -> String {
     hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -113,7 +70,7 @@ mod tests {
 
     #[test]
     fn torrents_are_named_in_many_ways() {
-        let hash = hash(HEX).unwrap();
+        let hash = parse_hash(HEX).unwrap();
         assert_eq!(hex(&hash), HEX);
         let bare = Link::Magnet(hash, format!("magnet:?xt=urn:btih:{HEX}"));
         for text in [
