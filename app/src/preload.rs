@@ -13,6 +13,7 @@ use crate::library::Library;
 use crate::settings::Settings;
 
 /// The cache keeps no more of the end of a file than this, nor than a sixteenth of itself.
+/// The start of a file comes first: the end has at most half of what is fetched.
 const INDEX: u64 = 4 << 20;
 
 pub struct Preload {
@@ -25,7 +26,7 @@ pub struct Preload {
 fn parts(length: u64, piece: u64, cache: u64, wanted: u64) -> [Range<u64>; 2] {
     let all = length.min(wanted);
     let index = match all < length && piece * 2 <= cache {
-        true => INDEX.min(cache / 16).min(all),
+        true => INDEX.min(cache / 16).min(all / 2),
         false => 0,
     };
     [0..all - index, length - index..length]
@@ -97,6 +98,7 @@ mod tests {
             (32 * MIB, MIB, half, [0..32 * MIB, 32 * MIB..32 * MIB]),
             (100 * MIB, MIB, half, [0..28 * MIB, 96 * MIB..100 * MIB]),
             (100 * MIB, cache, half, [0..32 * MIB, 100 * MIB..100 * MIB]),
+            (100 * MIB, MIB, 4 * MIB, [0..2 * MIB, 98 * MIB..100 * MIB]),
             (100 * MIB, MIB, 0, [0..0, 100 * MIB..100 * MIB]),
         ] {
             let actual = parts(length, piece, cache, wanted);
