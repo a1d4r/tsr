@@ -5,7 +5,8 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use tsr_wire::extension::{self, MAX_REQUESTS, UT_METADATA, UT_PEX};
+use tsr_wire::extension::{self, MAX_REQUESTS, UT_HOLEPUNCH, UT_METADATA, UT_PEX};
+use tsr_wire::holepunch;
 use tsr_wire::metadata::Message as MetadataMessage;
 use tsr_wire::peer::{Block, Frame, Handshake, Message, PIECE_HEADER, bitfield_fits, parse};
 use tsr_wire::pex;
@@ -72,17 +73,36 @@ pub async fn run(
         attempt,
         peer: None,
     };
-    // Why a peer left is of no use to anyone: another takes its place.
-    let _ = talk(&shared, &mut member, way).await;
-}
-
-async fn talk(shared: &Rc<Shared>, member: &mut Member, way: Option<Way>) -> io::Result<()> {
-    let hash = match shared.state.borrow().torrents.get(&member.torrent) {
+    let hash = match shared.state.borrow().torrents.get(&torrent) {
         Some(torrent) => torrent.hash,
-        None => return Ok(()),
+        None => return,
     };
     let ours = Handshake::new(hash, shared.peer_id);
-    let met = meet(shared, member.address, &ours, way).await?;
+    if let Ok(met) = meet(&shared, address, &ours, way).await {
+        // Why a peer left is of no use to anyone: another takes its place.
+        let _ = talk(&shared, &mut member, met).await;
+    }
+}
+
+/// Goes on with a peer that has connected to us.
+pub async fn welcome(
+    shared: Rc<Shared>,
+    torrent: TorrentId,
+    address: SocketAddr,
+    met: Met,
+    attempt: u64,
+) {
+    let mut member = Member {
+        shared: Rc::clone(&shared),
+        torrent,
+        address,
+        attempt,
+        peer: None,
+    };
+    let _ = talk(&shared, &mut member, met).await;
+}
+
+async fn talk(shared: &Rc<Shared>, member: &mut Member, met: Met) -> io::Result<()> {
     let Met { theirs, rest, .. } = met;
     let transport = Rc::new(met.transport);
     let mut connection = {
@@ -100,12 +120,13 @@ async fn talk(shared: &Rc<Shared>, member: &mut Member, way: Option<Way>) -> io:
             rest,
             early: Vec::new(),
             exchanged: Vec::new(),
+            called: None,
             block: None,
             fed: false,
             introduced: false,
             unasked: 0,
         };
-        connection.greet(&mut state, &theirs);
+        connection.greet(&mut state, &theirs, shared.udp.port(false));
         connection
     };
     connection.converse(shared, &transport).await
@@ -131,6 +152,8 @@ struct Connection {
     early: Vec<u8>,
     /// Addresses the peer has told of.
     exchanged: Vec<SocketAddr>,
+    /// The peer that is about to call us, and that we are to call now.
+    called: Option<SocketAddr>,
     block: Option<Incoming>,
     /// A block has come since the peer was last asked for more.
     fed: bool,
@@ -141,7 +164,7 @@ struct Connection {
 
 impl Connection {
     /// The first messages.
-    fn greet(&self, state: &mut State, theirs: &Handshake) {
+    fn greet(&self, state: &mut State, theirs: &Handshake, port: Option<u16>) {
         let Some(torrent) = state.torrents.get_mut(&self.torrent) else {
             return;
         };
@@ -167,6 +190,8 @@ impl Connection {
             let ours = extension::Handshake {
                 ut_metadata: torrent.info.is_none().then_some(UT_METADATA),
                 ut_pex: (!private).then_some(UT_PEX),
+                ut_holepunch: (!private).then_some(UT_HOLEPUNCH),
+                port,
                 reqq: Some(MAX_REQUESTS),
                 client: Some(concat!("TSR ", env!("CARGO_PKG_VERSION")).as_bytes()),
                 ..Default::default()
@@ -304,10 +329,13 @@ impl Connection {
             }
             torrent.send();
         }
+        drop(guard);
         if !self.exchanged.is_empty() {
-            drop(guard);
             shared.found(self.torrent, &self.exchanged, Source::Pex, false);
             self.exchanged.clear();
+        }
+        if let Some(peer) = self.called.take() {
+            shared.call(self.torrent, peer);
         }
         Ok(())
     }
@@ -598,6 +626,9 @@ impl Connection {
                 if !self.exchanged.is_empty() {
                     link.told = Some(now);
                 }
+            }
+            UT_HOLEPUNCH if !private => {
+                self.called = holepunch::parse(payload).map_err(invalid)?;
             }
             _ => {}
         }

@@ -17,7 +17,7 @@ use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
 use tsr_engine::{Config, Engine, InfoHash, OpenError, Reader, Source};
-use tsr_wire::extension::{self, UT_METADATA, UT_PEX};
+use tsr_wire::extension::{self, UT_HOLEPUNCH, UT_METADATA, UT_PEX};
 use tsr_wire::metadata::Message as Metadata;
 use tsr_wire::peer::{Block, Frame, Handshake, Message, parse, piece_header};
 use tsr_wire::torrent::Torrent;
@@ -112,6 +112,8 @@ struct Manner {
     lies_of_info: bool,
     /// It tells of this peer.
     knows: Option<SocketAddr>,
+    /// It says that this one is about to call us.
+    announces: Option<SocketAddr>,
     /// Its torrent is private.
     private: bool,
 }
@@ -166,6 +168,12 @@ async fn serve(mut stream: TcpStream, film: &[u8], manner: Manner) -> io::Result
         payload.extend(peer.port().to_be_bytes());
         payload.push(b'e');
         let (id, payload) = (UT_PEX, &payload);
+        Message::Extended { id, payload }.encode(&mut out);
+    }
+    if let Some(SocketAddr::V4(peer)) = manner.announces {
+        let port = peer.port().to_be_bytes();
+        let payload = &[&[1, 0], &peer.ip().octets()[..], &port].concat();
+        let id = UT_HOLEPUNCH;
         Message::Extended { id, payload }.encode(&mut out);
     }
     match manner.lacks {
@@ -908,6 +916,57 @@ fn peers_tell_of_others() {
             };
             swarm(&film, &engine, &hash, &[manner]).await;
             assert_eq!(connections.get(), usize::from(!private));
+        }
+    });
+}
+
+#[test]
+fn a_peer_about_to_call_us_is_called() {
+    run(async {
+        let film = film();
+        for private in [false, true] {
+            let engine = engine(8 * PIECE);
+            let file = torrent_of(&film, "", private);
+            let hash = engine.add(Source::File(&file)).unwrap();
+            let (other, connections) = seed(&film, Manner::default()).await;
+            let manner = Manner {
+                announces: Some(fronts::utp(other).await),
+                private,
+                ..Manner::default()
+            };
+            swarm(&film, &engine, &hash, &[manner]).await;
+            assert_eq!(connections.get(), usize::from(!private));
+        }
+    });
+}
+
+#[test]
+fn peers_connect_to_the_port_trackers_are_told() {
+    run(async {
+        let film = film();
+        for encrypted in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let tracker = format!("http://{}/a", listener.local_addr().unwrap());
+            let engine = engine(8 * PIECE);
+            let file = torrent(&film, &tracker);
+            let hash = engine.add(Source::File(&file)).unwrap();
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_buf(&mut request).await.unwrap();
+            }
+            let request = String::from_utf8(request).unwrap();
+            let port = request.split("&port=").nth(1).unwrap();
+            let port: u16 = port.split('&').next().unwrap().parse().unwrap();
+            let (peer, _) = seed(&film, Manner::default()).await;
+            let us = SocketAddr::from(([127, 0, 0, 1], port));
+            // What it sends for a torrent we have not must not count.
+            fronts::calls(us, peer, [1; 20], encrypted).await;
+            fronts::calls(us, peer, hash, encrypted).await;
+            let mut reader = open(&engine, &hash, 0..LENGTH).await;
+            read(&mut reader, &film, 0, LENGTH).await.unwrap();
+            assert_eq!(engine.status(&hash).unwrap().peers.connected, 1);
+            engine.close(&hash);
         }
     });
 }

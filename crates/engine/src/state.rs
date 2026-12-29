@@ -4,11 +4,10 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio::task::{AbortHandle, spawn_local};
 use tsr_utp::Endpoint;
@@ -19,14 +18,14 @@ use tsr_wire::tracker::Announce;
 
 use crate::address::Rules;
 use crate::cache::{Cache, PeerId, Shift, TorrentId};
-use crate::connect::Way;
-use crate::dht::Dht;
+use crate::connect::{Met, Way};
+use crate::dht::{Dht, Udp};
 use crate::metadata::Metadata;
 use crate::queue::{Ports, Source};
 use crate::schedule::{MAX_SPARE, Order, Peer, Peers, Swarm};
 use crate::transport::Transport;
 use crate::upload::{Quota, TERM, Upload};
-use crate::{Config, InfoHash, announce, peer};
+use crate::{Config, InfoHash, announce, incoming, peer};
 
 /// Connections to peers for one torrent, those being made included.
 const MAX_PEERS: usize = 50;
@@ -48,8 +47,6 @@ const REST: Duration = Duration::from_secs(60);
 const CHOKED: Duration = Duration::from_secs(60);
 /// A torrent nobody reads or asks about is closed after this long.
 const UNUSED: Duration = Duration::from_secs(30);
-/// What the connections of a uTP socket may hold together.
-const UTP_MEMORY: usize = 4 << 20;
 /// What a buffer of messages keeps when it is empty: most of them have held no block.
 const SPARE: usize = 4 << 10;
 const TICK: Duration = Duration::from_millis(100);
@@ -65,9 +62,8 @@ pub struct Shared {
     /// Trackers to ask about torrents that are not private.
     trackers: Vec<String>,
     pub dht: Dht,
-    /// The port told to trackers. Nothing listens there yet.
-    pub port: u16,
-    /// The uTP sockets for IPv4 and IPv6, while a torrent is open.
+    pub udp: Rc<Udp>,
+    /// Its sockets for IPv4 and IPv6, while a torrent is open.
     utp: RefCell<[Option<Rc<Endpoint>>; 2]>,
     /// A torrent was opened: the clock has to run.
     opened: Notify,
@@ -197,6 +193,7 @@ impl Shared {
             *byte = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-."
                 [random() as usize % 64];
         }
+        let udp = Rc::<Udp>::default();
         Rc::new(Shared {
             state: RefCell::new(State {
                 cache: Cache::new(config.cache),
@@ -211,8 +208,8 @@ impl Shared {
             peer_id,
             loopback: config.allow_loopback,
             trackers: config.trackers,
-            port: 49152 + (random() % 16384) as u16,
-            dht: Dht::new(),
+            dht: Dht::over(Rc::clone(&udp)),
+            udp,
             utp: RefCell::default(),
             opened: Notify::new(),
         })
@@ -225,13 +222,7 @@ impl Shared {
         if let Some(socket) = socket {
             return Ok(Rc::clone(socket));
         }
-        let any: IpAddr = match v6 {
-            true => Ipv6Addr::UNSPECIFIED.into(),
-            false => Ipv4Addr::UNSPECIFIED.into(),
-        };
-        let bound = std::net::UdpSocket::bind((any, 0))?;
-        bound.set_nonblocking(true)?;
-        let endpoint = Rc::new(Endpoint::new(UdpSocket::from_std(bound)?, UTP_MEMORY));
+        let endpoint = self.udp.open(v6)?;
         *socket = Some(Rc::clone(&endpoint));
         Ok(endpoint)
     }
@@ -315,6 +306,13 @@ impl Shared {
         torrent.used = now;
         if std::mem::replace(&mut torrent.open, true) {
             return;
+        }
+        for v6 in [false, true] {
+            if let Ok(socket) = self.utp(v6)
+                && !socket.is_listening()
+            {
+                spawn_local(incoming::run(Rc::clone(self), socket.listen()));
+            }
         }
         if let Some(info) = &torrent.info {
             state.cache.insert(id, Rc::clone(info));
@@ -483,6 +481,72 @@ impl Shared {
             let task = peer::run(Rc::clone(self), id, peer, address.way, *attempts);
             address.task = Some(spawn_local(task).abort_handle());
         }
+    }
+}
+
+impl Shared {
+    /// Calls a peer that is about to call us: only so do both get through their routers.
+    pub fn call(self: &Rc<Shared>, id: TorrentId, peer: SocketAddr) {
+        self.found(id, &[peer], Source::Pex, false);
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        let Some(torrent) = state.torrents.get_mut(&id).filter(|torrent| torrent.open) else {
+            return;
+        };
+        let full = torrent.links.len() >= MAX_PEERS;
+        let Some(address) = torrent.addresses.get_mut(&peer) else {
+            return;
+        };
+        if full || address.task.is_some() || address.banned {
+            return;
+        }
+        state.last_attempt += 1;
+        address.attempt = state.last_attempt;
+        let way = Some(Way {
+            utp: true,
+            encrypted: false,
+        });
+        let task = peer::run(Rc::clone(self), id, peer, way, address.attempt);
+        address.task = Some(spawn_local(task).abort_handle());
+    }
+
+    /// Takes in a peer that has connected to us.
+    pub fn admit(self: &Rc<Shared>, id: TorrentId, peer: SocketAddr, met: Met, now: Instant) {
+        let rules = Rules {
+            private: false,
+            loopback: self.loopback,
+        };
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        let Some(torrent) = state.torrents.get_mut(&id).filter(|torrent| torrent.open) else {
+            return;
+        };
+        // It has shown that it is alive, so it does not wait for those that are being called.
+        if !rules.allow(peer.ip()) || torrent.links.len() >= MAX_PEERS {
+            return;
+        }
+        if !torrent.addresses.contains_key(&peer) {
+            let ports = Ports::of(torrent.addresses.keys());
+            if !torrent.has_room_for(&peer, Source::Pex, &ports) {
+                return;
+            }
+            state.last_peer = state.last_peer.wrapping_add(1);
+            let address = Address::new(state.last_peer, Source::Pex, now);
+            torrent.addresses.insert(peer, address);
+        }
+        let Some(address) = torrent.addresses.get_mut(&peer) else {
+            return;
+        };
+        if address.banned || torrent.links.contains_key(&address.id) {
+            return;
+        }
+        if let Some(task) = address.task.take() {
+            task.abort();
+        }
+        state.last_attempt += 1;
+        address.attempt = state.last_attempt;
+        let task = peer::welcome(Rc::clone(self), id, peer, met, address.attempt);
+        address.task = Some(spawn_local(task).abort_handle());
     }
 }
 

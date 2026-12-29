@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use tokio::net::TcpSocket;
 use tokio::time::timeout;
-use tsr_wire::mse::{self, KEY, MAX_CHOICE, MAX_PAD};
+use tsr_wire::mse::{self, KEY, MAX_CHOICE, MAX_OFFER, MAX_PAD};
 use tsr_wire::peer::Handshake;
 
-use crate::state::{Shared, random};
+use crate::cache::TorrentId;
+use crate::state::{Shared, Torrent, random};
 use crate::transport::{Stream, Transport};
 
 /// Most addresses are dead, and one that is not answers sooner.
@@ -129,15 +130,106 @@ async fn shake_hands(mut transport: Transport, ours: &Handshake, way: Way) -> io
     })
 }
 
+/// Shakes hands with a peer that has connected to us, and tells which torrent it is for.
+pub async fn answer(shared: &Shared, stream: tsr_utp::Stream) -> io::Result<(TorrentId, Met)> {
+    timeout(HANDSHAKE, async {
+        let mut transport = Transport::new(Stream::Utp(stream));
+        let mut input = Vec::new();
+        while input.len() < Handshake::LEN {
+            transport.read_more(&mut input, KEY).await?;
+        }
+        let encrypted = !input.starts_with(b"\x13BitTorrent protocol");
+        if encrypted {
+            input = decrypt(shared, &mut transport, input).await?;
+        }
+        while input.len() < Handshake::LEN {
+            transport.read_more(&mut input, Handshake::LEN).await?;
+        }
+        let rest = input.split_off(Handshake::LEN);
+        let theirs = input.first_chunk().map(Handshake::parse);
+        let theirs = theirs.unwrap_or(Err("no handshake")).map_err(invalid)?;
+        let id = {
+            let state = shared.state.borrow();
+            let mut torrents = state.torrents.iter();
+            let ours = |(_, torrent): &(&TorrentId, &Torrent)| {
+                torrent.open && torrent.hash == theirs.info_hash
+            };
+            let torrent = torrents.find(ours);
+            *torrent.ok_or_else(|| invalid("another torrent"))?.0
+        };
+        if theirs.peer_id == shared.peer_id {
+            return Err(invalid("connected to ourselves"));
+        }
+        let mut ours = Handshake::new(theirs.info_hash, shared.peer_id).encode();
+        transport.seal(&mut ours);
+        transport.write_all(&ours).await?;
+        let way = Way {
+            utp: true,
+            encrypted,
+        };
+        let met = Met {
+            transport,
+            theirs,
+            rest,
+            way,
+        };
+        Ok((id, met))
+    })
+    .await?
+}
+
+/// Goes through the encrypted handshake of a peer. Gives what has come of its stream.
+async fn decrypt(
+    shared: &Shared,
+    transport: &mut Transport,
+    mut input: Vec<u8>,
+) -> io::Result<Vec<u8>> {
+    let key = loop {
+        if let Some(key) = input.first_chunk::<KEY>() {
+            break *key;
+        }
+        transport.read_more(&mut input, KEY).await?;
+    };
+    let (accepting, hello) = mse::accept(secret(), &key, &pad());
+    transport.write_all(&hello).await?;
+    input.clear();
+    let pad = pad();
+    let accepted = loop {
+        transport.read_more(&mut input, MAX_OFFER).await?;
+        let hashes: Vec<_> = {
+            let state = shared.state.borrow();
+            let open = state.torrents.values().filter(|torrent| torrent.open);
+            open.map(|torrent| torrent.hash).collect()
+        };
+        if let Some(accepted) = accepting.finish(&input, hashes, &pad).map_err(invalid)? {
+            break accepted;
+        }
+    };
+    transport.write_all(&accepted.reply).await?;
+    let mut stream = input.split_off(accepted.agreed.used);
+    if let Some(mut cipher) = accepted.agreed.cipher {
+        cipher.receive.apply(&mut stream);
+        transport.cipher = Some(Box::new(RefCell::new(cipher)));
+    }
+    Ok([accepted.first, stream].concat())
+}
+
+fn noise(length: usize) -> Vec<u8> {
+    let bytes = iter::repeat_with(random).flat_map(u64::to_ne_bytes);
+    bytes.take(length).collect()
+}
+
+fn pad() -> Vec<u8> {
+    noise(random() as usize % (MAX_PAD + 1))
+}
+
+fn secret() -> [u8; 20] {
+    std::array::from_fn(|_| random() as u8)
+}
+
 /// Sends our handshake encrypted. Gives what has come of the peer's stream after its choice.
 async fn encrypt(transport: &mut Transport, ours: &Handshake) -> io::Result<Vec<u8>> {
-    let noise = |length| -> Vec<u8> {
-        let bytes = iter::repeat_with(random).flat_map(u64::to_ne_bytes);
-        bytes.take(length).collect()
-    };
-    let pad = || noise(random() as usize % (MAX_PAD + 1));
-    let secret = std::array::from_fn(|_| random() as u8);
-    let (begun, hello) = mse::begin(secret, &pad());
+    let (begun, hello) = mse::begin(secret(), &pad());
     transport.write_all(&hello).await?;
     let mut input = Vec::new();
     let key = loop {

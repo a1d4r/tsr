@@ -10,6 +10,7 @@ mod connect;
 pub mod dht;
 pub mod fetch;
 pub mod http1;
+mod incoming;
 mod metadata;
 mod peer;
 mod pool;

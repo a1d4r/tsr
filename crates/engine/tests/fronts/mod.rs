@@ -11,8 +11,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 use tokio::task::spawn_local;
-use tsr_utp::{connection::Connection, packet};
-use tsr_wire::mse::{KEY, Rc4};
+use tsr_utp::{Endpoint, connection::Connection, packet};
+use tsr_wire::mse::{self, KEY, Rc4};
 use tsr_wire::peer::Handshake;
 
 pub const PLAIN: u8 = 1;
@@ -194,6 +194,106 @@ async fn carry(
                 unsent.extend(&buffer[..count]);
             }
             () = tokio::time::sleep(Duration::from_millis(5)) => {}
+        }
+    }
+}
+
+/// Has a peer connect to `us` over uTP.
+pub async fn calls(us: SocketAddr, peer: SocketAddr, hash: [u8; 20], encrypted: bool) {
+    let mut to = TcpStream::connect(peer).await.unwrap();
+    let hello = Handshake::new(hash, [8; 20]);
+    // The seed takes the first word for itself, and what it says then is what we say here.
+    to.write_all(&hello.encode()).await.unwrap();
+    to.read_exact(&mut [0; Handshake::LEN]).await.unwrap();
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = Endpoint::new(socket, 1 << 20);
+    let stream = endpoint.connect(us).await.unwrap();
+    spawn_local(async move {
+        let mut input = Vec::new();
+        let mut cipher = None;
+        if encrypted {
+            let (begun, first) = mse::begin([5; 20], &[1; 100]);
+            write(&stream, &first).await?;
+            while input.len() < KEY {
+                read(&stream, &mut input).await?;
+            }
+            let rest = input.split_off(KEY);
+            let key = input.first_chunk().unwrap();
+            let (offered, mut offer) = begun.answer(key, &hello, &[]);
+            // Asks for RC4 and nothing else.
+            offer[40 + 8 + 3] ^= PLAIN;
+            write(&stream, &offer).await?;
+            input = rest;
+            let agreed = loop {
+                if let Some(agreed) = offered.finish(&input).unwrap() {
+                    break agreed;
+                }
+                read(&stream, &mut input).await?;
+            };
+            input.drain(..agreed.used);
+            cipher = agreed.cipher;
+            assert!(cipher.is_some());
+            if let Some(cipher) = &mut cipher {
+                cipher.receive.apply(&mut input);
+            }
+        } else {
+            write(&stream, &hello.encode()).await?;
+        }
+        let mut skip = Handshake::LEN;
+        let mut buffer = vec![0; 1 << 14];
+        loop {
+            if input.len() > skip {
+                to.write_all(&input[skip..]).await?;
+                input.clear();
+                skip = 0;
+            }
+            tokio::select! {
+                count = to.read(&mut buffer) => {
+                    let bytes = &mut buffer[..count?];
+                    if let Some(cipher) = &mut cipher {
+                        cipher.send.apply(bytes);
+                    }
+                    write(&stream, bytes).await?;
+                }
+                ready = stream.readable() => {
+                    ready?;
+                    let from = input.len();
+                    read(&stream, &mut input).await?;
+                    if let Some(cipher) = &mut cipher {
+                        cipher.receive.apply(&mut input[from..]);
+                    }
+                }
+            }
+        }
+        #[allow(unreachable_code, reason = "names the error of the block")]
+        Ok::<_, io::Error>(())
+    });
+}
+
+async fn write(stream: &tsr_utp::Stream, mut bytes: &[u8]) -> io::Result<()> {
+    while !bytes.is_empty() {
+        stream.writable().await?;
+        match stream.try_write_vectored(&[IoSlice::new(bytes)]) {
+            Ok(count) => bytes = &bytes[count..],
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+async fn read(stream: &tsr_utp::Stream, input: &mut Vec<u8>) -> io::Result<()> {
+    let mut buffer = [0; 1 << 14];
+    loop {
+        stream.readable().await?;
+        match stream.try_read_vectored(&mut [IoSliceMut::new(&mut buffer)]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(count) => {
+                input.extend(&buffer[..count]);
+                return Ok(());
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
         }
     }
 }

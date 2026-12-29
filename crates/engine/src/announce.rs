@@ -49,7 +49,7 @@ impl Torrent {
         Announce {
             info_hash: self.hash,
             peer_id: shared.peer_id,
-            port: shared.port,
+            port: shared.udp.port(false).unwrap_or(1),
             uploaded: self.uploaded,
             downloaded: self.downloaded,
             left,
@@ -97,10 +97,11 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
                 INTERVAL.0 << (failures - 1).min(5)
             }
         };
-        sleep(Duration::from_secs(
-            wait.clamp(INTERVAL.0, INTERVAL.1).into(),
-        ))
-        .await;
+        tokio::select! {
+            () = sleep(Duration::from_secs(wait.clamp(INTERVAL.0, INTERVAL.1).into())) => {}
+            // The DHT has shown at which port others see us.
+            () = shared.udp.moved(false, announce.port) => {}
+        }
     }
 }
 
