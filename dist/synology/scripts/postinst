@@ -16,7 +16,8 @@ if [ ! -e config.json ]; then
 	cat >config.json <<-END
 		{
 		  "listen": "0.0.0.0:8090",
-		  "auth": "@/var/packages/$SYNOPKG_PKGNAME/var/accounts"
+		  "auth": "@/var/packages/$SYNOPKG_PKGNAME/var/accounts",
+		  "downloads": "/var/packages/$SYNOPKG_PKGNAME/var/downloads"
 		}
 	END
 fi

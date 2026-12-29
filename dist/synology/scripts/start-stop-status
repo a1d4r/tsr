@@ -15,7 +15,10 @@ start)
 	# Every peer, tracker and player takes a descriptor.
 	ulimit -n "$(ulimit -Hn)"
 	[ -e "$log" ] && mv -f "$log" "$log.old"
-	"$SYNOPKG_PKGDEST/bin/tsr" --dir "$var" </dev/null >"$log" 2>&1 &
+	# By default they would go into the package, and an upgrade would delete them.
+	set -- --dir "$var"
+	grep -q '"downloads"' "$var/config.json" || set -- "$@" --downloads "$var/downloads"
+	"$SYNOPKG_PKGDEST/bin/tsr" "$@" </dev/null >"$log" 2>&1 &
 	echo $! >"$pid_file"
 	sleep 1
 	running && exit 0

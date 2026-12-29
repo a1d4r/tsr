@@ -6,5 +6,6 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      # Only the list of torrents: video is never written to the disk.
+      # Enough for the list of torrents. What is downloaded goes to /data/downloads: make room for it,
+      # or name an S3 bucket in the settings.
       storage: 1Gi

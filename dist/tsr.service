@@ -1,5 +1,9 @@
 # The binary is /usr/local/bin/tsr. /etc/tsr/accounts holds USER:PASSWORD, one on a line, and only
 # root needs to read it.
+#
+# Downloads go to /var/lib/tsr/downloads, which only the service can read. For a folder of your own
+# run it as the user who owns that: "systemctl edit tsr" with DynamicUser=no, User=, ReadWritePaths=
+# and, if it is below /home, ProtectHome=no, then name it in the settings.
 
 [Unit]
 Description=TSR, a streaming torrent server
@@ -7,7 +11,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/tsr --listen 0.0.0.0:8090 --auth @%d/accounts --dir %S/tsr
+ExecStart=/usr/local/bin/tsr --listen 0.0.0.0:8090 --auth @%d/accounts --dir %S/tsr --downloads %S/tsr/downloads
 LoadCredential=accounts:/etc/tsr/accounts
 DynamicUser=yes
 StateDirectory=tsr

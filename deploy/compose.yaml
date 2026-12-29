@@ -15,6 +15,9 @@ services:
       - accounts
     volumes:
       - data:/data
+      # Downloads go to /data/downloads. To have them in a folder of this machine:
+      # sudo chown 65532 /srv/video
+      # - /srv/video:/data/downloads
       # Read-only: the web interface shows the settings but does not change them. To edit them there,
       # replace "ro" with "rw" and give the file to the server: sudo chown 65532 tsr.json
       - ./tsr.json:/config/tsr.json:ro

@@ -51,7 +51,9 @@ class Package(unittest.TestCase):
                 self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
             self.assertEqual(accounts.read_text(), f"me:{password}\n")
             self.assertEqual([file.stat().st_mode & 0o777 for file in (accounts, config)], [0o600] * 2)
-            self.assertEqual(json.loads(config.read_text())["auth"], "@/var/packages/tsr/var/accounts")
+            settings = json.loads(config.read_text())
+            self.assertEqual(settings["auth"], "@/var/packages/tsr/var/accounts")
+            self.assertEqual(settings["downloads"], "/var/packages/tsr/var/downloads")
 
             changed = '{"cache": 128, "auth": "@/var/packages/tsr/var/accounts"}'
             config.write_text(changed)
