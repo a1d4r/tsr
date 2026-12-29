@@ -1175,6 +1175,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_call_stands_against_another_once_it_got_through() {
+        let test = async {
+            let (shared, id) = torrent();
+            shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+            let ours = shared.udp.port(false).unwrap();
+            let [low, high] = [ours - 1, ours + 1].map(|port| ([8, 8, 8, 8], port).into());
+            shared.found(id, &[low, high], Source::Dht, false);
+            let keeps = |peer: SocketAddr, begin: &[u8], rest: u8| {
+                let mut theirs = [rest; 20];
+                theirs[..begin.len()].copy_from_slice(begin);
+                shared.keeps_own(id, peer, &theirs)
+            };
+            assert!(!keeps(high, b"-qB", 0) && !keeps(high, b"-TS0", 0));
+            shared.reached(&[0; 20], low);
+            shared.reached(&[0; 20], high);
+            // Of two like this one the greater id counts, with others the lower port.
+            for peer in [low, high] {
+                assert!(keeps(peer, b"-TS0", 0) && !keeps(peer, b"-TS0", u8::MAX));
+            }
+            assert!(keeps(high, b"-qB", 0) && !keeps(low, b"-qB", 0));
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
     async fn we_call_ourselves_only_once() {
         let test = async {
             let (shared, id) = torrent();
