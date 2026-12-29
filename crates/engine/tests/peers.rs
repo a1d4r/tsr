@@ -230,19 +230,24 @@ async fn serve(mut stream: TcpStream, film: &[u8], manner: Manner) -> io::Result
     let mut sent = 0;
     loop {
         // Requests are read as they come; one block is sent between two looks at them.
-        let wait = if queue.is_empty() {
-            manner.impatient.unwrap_or(Duration::from_secs(60))
-        } else {
-            Duration::ZERO
+        // Not with a timer of no length: it takes a tick of the clock, 15 ms on Windows.
+        let idle = async {
+            if queue.is_empty() {
+                sleep(manner.impatient.unwrap_or(Duration::from_secs(60))).await;
+            }
         };
-        match timeout(wait, stream.read_buf(&mut input)).await {
-            Ok(count) => {
+        tokio::select! {
+            biased;
+            count = stream.read_buf(&mut input) => {
                 if count? == 0 {
                     return Ok(());
                 }
             }
-            Err(_) if queue.is_empty() => return Ok(()),
-            Err(_) => {}
+            () = idle => {
+                if queue.is_empty() {
+                    return Ok(());
+                }
+            }
         }
         loop {
             let used = match parse(&input).unwrap() {
@@ -279,7 +284,9 @@ async fn serve(mut stream: TcpStream, film: &[u8], manner: Manner) -> io::Result
         let Some(block) = queue.pop_front() else {
             continue;
         };
-        sleep(manner.far).await;
+        if !manner.far.is_zero() {
+            sleep(manner.far).await;
+        }
         sent += 1;
         if let Some((_, pause)) = manner.hiccup.filter(|&(at, _)| at == sent) {
             sleep(pause).await;
