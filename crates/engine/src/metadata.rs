@@ -69,7 +69,8 @@ impl Metadata {
 
     /// Whether some peer is expected to send it.
     pub fn is_coming(&self) -> bool {
-        self.peers.values().any(|peer| !peer.idle)
+        let mut peers = self.peers.values();
+        peers.any(|peer| !peer.idle && self.drafts.contains_key(&peer.size))
     }
 
     /// A peer says it has a dictionary of `size` bytes.
@@ -168,6 +169,13 @@ impl Metadata {
         let held = |drafts: &BTreeMap<u32, Draft>| drafts.keys().sum::<u32>() + size;
         if held(&self.drafts) as usize > MAX_HELD {
             self.drafts.retain(|&size, _| wanted(&self.peers, size));
+        }
+        // Few dictionaries are large, and a large one made up keeps out many others.
+        while held(&self.drafts) as usize > MAX_HELD
+            && let Some(largest) = self.drafts.last_entry()
+            && *largest.key() > size
+        {
+            largest.remove();
         }
         if held(&self.drafts) as usize <= MAX_HELD
             && let Ok(assembler) = Assembler::new(self.hash, size)
@@ -341,5 +349,32 @@ mod tests {
         assert!(!metadata.is_coming());
         metadata.tick(now + REST * 2);
         assert!(metadata.is_coming() && !metadata.orders.is_empty());
+    }
+
+    #[test]
+    fn made_up_sizes_do_not_hold_up_the_real_one() {
+        let (info, mut now) = (info(), Instant::now());
+        let size = info.len() as u32;
+        let mut metadata = Metadata::new(info_hash(&info));
+        for id in 1..=3 {
+            metadata.offer(id, MAX_SIZE as u32 - id, now);
+        }
+        // Slow, but never silent: they always have another piece to send.
+        let mut owed: BTreeMap<_, _> = (1..=3).map(|id| (id, 0)).collect();
+        metadata.orders.clear();
+        metadata.offer(9, size, now);
+        for _ in 0..60 {
+            now += SILENCE / 2;
+            for (&id, piece) in &mut owed {
+                let data = [0; PIECE];
+                metadata.arrived(id, *piece, MAX_SIZE as u32 - id, &data, now);
+                *piece += 1;
+            }
+            metadata.tick(now);
+        }
+        assert!(
+            metadata.orders.iter().any(|&(id, _)| id == 9),
+            "the one that tells the truth was not asked for a minute and a half"
+        );
     }
 }
