@@ -224,9 +224,9 @@ impl Shared {
         let udp = Rc::<Udp>::default();
         Rc::new(Shared {
             state: RefCell::new(State {
-                cache: Cache::new(config.cache),
+                cache: Cache::new(config.limits.cache),
                 torrents: BTreeMap::new(),
-                quota: Quota::new(config.upload_limit),
+                quota: Quota::new(config.limits.upload),
                 last_torrent: 0,
                 last_peer: 0,
                 last_attempt: 0,
@@ -1025,10 +1025,12 @@ mod tests {
             private: false,
         };
         let shared = Shared::new(Config {
-            cache: 1 << 20,
+            limits: crate::Limits {
+                cache: 1 << 20,
+                ..crate::Limits::default()
+            },
             allow_loopback: true,
             trackers: Vec::new(),
-            upload_limit: None,
         });
         let mut state = shared.state.borrow_mut();
         let id = state.add(

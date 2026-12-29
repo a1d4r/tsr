@@ -19,7 +19,7 @@ use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
-use tsr_engine::{Config, Engine, InfoHash, OpenError, Reader, Source};
+use tsr_engine::{Config, Engine, InfoHash, Limits, OpenError, Reader, Source};
 use tsr_utp::Endpoint;
 use tsr_wire::extension::{self, UT_HOLEPUNCH, UT_METADATA, UT_PEX};
 use tsr_wire::metadata::Message as Metadata;
@@ -91,10 +91,12 @@ fn magnet(film: &[u8], private: bool) -> String {
 
 fn engine(cache: usize) -> Engine {
     Engine::new(Config {
-        cache,
+        limits: Limits {
+            cache,
+            ..Limits::default()
+        },
         allow_loopback: true,
         trackers: Vec::new(),
-        upload_limit: None,
     })
 }
 
@@ -1294,10 +1296,12 @@ fn private_torrents_have_only_trackers_of_their_own() {
             ..Manner::default()
         };
         let engine = Engine::new(Config {
-            cache: 8 * PIECE,
+            limits: Limits {
+                cache: 8 * PIECE,
+                ..Limits::default()
+            },
             allow_loopback: true,
             trackers: vec![url.clone()],
-            upload_limit: None,
         });
         let closed = engine.add(Source::File(&torrent_of(&film, "", true)));
         let open = engine.add(Source::File(&torrent(&film, ""))).unwrap();
@@ -1574,10 +1578,13 @@ fn a_limit_holds_for_all_peers_together() {
         let film = film();
         for limit in [0, 160 << 10] {
             let engine = Engine::new(Config {
-                cache: 8 * PIECE,
+                limits: Limits {
+                    cache: 8 * PIECE,
+                    upload: Some(limit),
+                    ..Limits::default()
+                },
                 allow_loopback: true,
                 trackers: Vec::new(),
-                upload_limit: Some(limit),
             });
             let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
             engine.add_peers(&hash, [seed(&film, Manner::default()).await.0]);

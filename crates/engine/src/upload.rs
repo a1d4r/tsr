@@ -269,19 +269,21 @@ mod tests {
     use tsr_wire::torrent::Info;
 
     use super::*;
-    use crate::Config;
     use crate::connect::Way;
     use crate::queue::Source;
     use crate::state::Shared;
     use crate::transport::{Stream, Transport};
+    use crate::{Config, Limits};
 
     /// A torrent of three pieces of zeros, a block each.
     fn torrent() -> (Rc<Shared>, TorrentId) {
         let shared = Shared::new(Config {
-            cache: 1 << 20,
+            limits: Limits {
+                cache: 1 << 20,
+                ..Limits::default()
+            },
             allow_loopback: true,
             trackers: Vec::new(),
-            upload_limit: None,
         });
         let info = Info {
             name: String::new(),

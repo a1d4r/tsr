@@ -49,14 +49,44 @@ const WAITING: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// The most bytes of pieces kept in memory, all torrents together.
-    pub cache: usize,
+    pub limits: Limits,
     /// Peers and trackers may be on this machine, and the DHT is not asked: for test stands.
     pub allow_loopback: bool,
     /// Trackers to ask about every torrent that is not private, besides its own.
     pub trackers: Vec<String>,
-    /// The most bytes per second given to peers, all torrents together. With 0 they get nothing.
-    pub upload_limit: Option<u64>,
+}
+
+/// What can be changed while the engine runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The most bytes of pieces kept in memory, all torrents together.
+    pub cache: usize,
+    /// Peers of one torrent.
+    pub connections: usize,
+    /// How long a torrent nobody uses stays open.
+    pub idle: Duration,
+    /// The most bytes per second taken from peers, all torrents together.
+    pub download: Option<u64>,
+    /// The same of those given to them. With 0 they get nothing.
+    pub upload: Option<u64>,
+    pub dht: bool,
+    pub pex: bool,
+    pub utp: bool,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            cache: 64 << 20,
+            connections: 50,
+            idle: Duration::from_secs(30),
+            download: None,
+            upload: None,
+            dht: true,
+            pex: true,
+            utp: true,
+        }
+    }
 }
 
 /// What a torrent is added by.
@@ -140,6 +170,8 @@ impl Engine {
         tokio::task::spawn_local(Rc::clone(&shared).run());
         Engine { shared }
     }
+
+    pub fn configure(&self, _limits: Limits) {}
 
     /// Torrents added from now on have these trackers besides their own.
     pub fn set_trackers(&self, trackers: Vec<String>) {
