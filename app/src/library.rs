@@ -3,9 +3,8 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::io::{self, ErrorKind, Read};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -95,10 +94,7 @@ pub struct Library {
 impl Library {
     /// Reads the descriptions of the torrents saved in a directory, which is made if need be.
     pub fn open(engine: Engine, directory: &Path, rules: Rules) -> io::Result<Library> {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(directory)?;
+        file::create_directory(directory)?;
         let mut entries = BTreeMap::new();
         for file in fs::read_dir(directory)? {
             let path = file?.path();
