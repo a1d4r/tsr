@@ -1014,6 +1014,18 @@ fn peers_connect_to_the_port_trackers_are_told() {
             let mut reader = open(&engine, &hash, 0..LENGTH).await;
             read(&mut reader, &film, 0, LENGTH).await.unwrap();
             assert_eq!(engine.status(&hash).unwrap().peers.connected, 1);
+            // Those that come for something get it.
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (mut leech, ()) = tokio::join!(
+                async { Leech::greet(listener.accept().await.unwrap().0).await },
+                fronts::calls(us, address, hash, encrypted)
+            );
+            assert!(matches!(leech.told(&film).await, Told::Pieces(_)));
+            leech.say(&[Message::Interested]);
+            assert_eq!(leech.told(&film).await, Told::Unchoke);
+            let block = leech.ask(39, 16000, 16384);
+            assert_eq!(leech.told(&film).await, Told::Block(block));
             engine.close(&hash);
         }
     });
@@ -1136,7 +1148,10 @@ impl Leech {
             address = fronts::encrypted(address, hash, method).0;
         }
         engine.add_peers(&hash, [address]);
-        let (mut stream, _) = listener.accept().await.unwrap();
+        Leech::greet(listener.accept().await.unwrap().0).await
+    }
+
+    async fn greet(mut stream: TcpStream) -> Leech {
         greet(&mut stream).await.unwrap();
         let input = Vec::new();
         let mut leech = Leech { stream, input };
