@@ -221,7 +221,7 @@ impl Address {
 
 impl Shared {
     pub fn new(config: Config) -> Rc<Shared> {
-        let mut peer_id = *b"-TS0300-            ";
+        let mut peer_id = *b"-TS0400-            ";
         for byte in &mut peer_id[8..] {
             *byte = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-."
                 [random() as usize % 64];
