@@ -1,0 +1,378 @@
+.icon {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+  padding: 0.35rem 0.9rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--ink);
+  background: transparent;
+  font-weight: 550;
+  text-align: center;
+  overflow-wrap: normal;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.button.square {
+  width: 2.5rem;
+  padding: 0;
+}
+.button.plain {
+  border-color: var(--edge);
+  background: var(--surface);
+}
+.button.primary {
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+.button.danger {
+  color: var(--bad-ink);
+  background: var(--bad);
+}
+.button.quiet[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.button[aria-busy="true"] {
+  cursor: progress;
+  opacity: 0.7;
+}
+@media (hover: hover) {
+  .button.plain:hover:enabled,
+  .button.quiet:hover:enabled,
+  a.button.plain:hover,
+  a.button.quiet:hover {
+    background: var(--sunk);
+  }
+  .button.primary:hover,
+  .button.danger:hover {
+    filter: brightness(1.12);
+  }
+}
+
+.field {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+.field > label {
+  font-weight: 550;
+}
+.note {
+  font-size: 0.9rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.note.bad {
+  color: var(--bad);
+}
+.input {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.5rem;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+textarea.input {
+  resize: vertical;
+}
+.input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+.input:disabled {
+  color: var(--muted);
+  background: var(--sunk);
+  border-color: var(--line);
+}
+.input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+/* Phones enlarge the page for a field with smaller letters. */
+@media (pointer: coarse) {
+  .input {
+    font-size: max(1rem, 16px);
+  }
+}
+.number {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.number .input {
+  width: 8rem;
+}
+.unit {
+  color: var(--muted);
+}
+
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 2.5rem;
+  cursor: pointer;
+}
+.switch input {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 2.6rem;
+  height: 1.5rem;
+  margin: 0;
+  border: 1px solid var(--edge);
+  border-radius: 1rem;
+  background: var(--sunk);
+  cursor: inherit;
+}
+.switch input::before {
+  content: "";
+  position: absolute;
+  top: calc(50% - 0.5rem);
+  left: 0.2rem;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--edge);
+  transition: transform 0.12s;
+}
+.switch input:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.switch input:checked::before {
+  background: var(--accent-ink);
+  transform: translateX(1.05rem);
+}
+.switch input:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.menu {
+  position: relative;
+  min-width: 0;
+}
+.button.choice {
+  max-width: 100%;
+  font-weight: 400;
+}
+.button.choice span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.popup {
+  position: fixed;
+  z-index: 20;
+  display: grid;
+  max-width: calc(100vw - 8px);
+  padding: 0.3rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-large);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.popup button {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 2.5rem;
+  padding: 0.35rem 0.8rem;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.popup button.bad {
+  color: var(--bad);
+}
+.popup button:focus {
+  background: var(--sunk);
+}
+.popup button:focus-visible {
+  outline-offset: -3px;
+}
+.popup button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.popup [aria-checked="false"] .icon {
+  visibility: hidden;
+}
+@media (hover: hover) {
+  .popup button:hover:enabled {
+    background: var(--sunk);
+  }
+}
+
+.dialog {
+  width: min(34rem, calc(100vw - 1.5rem));
+  max-width: none;
+  max-height: calc(100vh - 1.5rem);
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-large);
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.dialog::backdrop {
+  background: #0009;
+}
+.sheet > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.8rem 0.8rem 0.4rem 1.2rem;
+}
+.sheet > .content {
+  display: grid;
+  gap: 1rem;
+  padding: 0.4rem 1.2rem 1.2rem;
+  overflow-wrap: anywhere;
+}
+.sheet > footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  padding: 0 1.2rem 1.2rem;
+}
+
+.notices {
+  position: fixed;
+  z-index: 30;
+  right: 1rem;
+  bottom: 1rem;
+  left: 1rem;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  max-width: 36rem;
+  padding: 0.35rem 0.4rem 0.35rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-large);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+.notice.bad {
+  border-color: var(--bad);
+}
+
+.empty {
+  display: grid;
+  justify-items: center;
+  gap: 0.8rem;
+  max-width: 30rem;
+  margin: 14vh auto 0;
+  color: var(--muted);
+  text-align: center;
+}
+.empty h2 {
+  color: var(--ink);
+}
+.empty > .icon {
+  width: 2.5rem;
+  height: 2.5rem;
+  stroke-width: 1.5;
+}
+
+.spinner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.7rem;
+  padding: 2rem;
+  color: var(--muted);
+}
+.ring {
+  width: 1.25rem;
+  height: 1.25rem;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: turn 0.9s linear infinite;
+}
+@keyframes turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ring {
+    animation-duration: 4s;
+  }
+}
+
+.progress {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--line);
+}
+.progress span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.error {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 2.5rem;
+  padding: 0.35rem 0.9rem;
+  border-radius: var(--radius);
+  color: var(--bad);
+  background: var(--bad-soft);
+  overflow-wrap: anywhere;
+}
+.error span {
+  flex: 1;
+}
+
+.poster {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--radius);
+  color: var(--muted);
+  background: var(--sunk);
+}
+.poster img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}

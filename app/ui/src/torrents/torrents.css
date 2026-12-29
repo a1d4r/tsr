@@ -1,0 +1,270 @@
+.torrents .head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.torrents h1 {
+  flex: 1;
+}
+.torrents h1 .muted {
+  margin-left: 0.5rem;
+  font-weight: 400;
+}
+.torrents .tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+.torrents .tools > .field:first-child {
+  flex: 1 1 14rem;
+}
+.torrents .views {
+  display: flex;
+}
+
+.cards {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.card {
+  position: relative;
+  min-width: 0;
+  border-radius: var(--radius-large);
+}
+.card .cover {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+/* What lies over the link must let it be pressed, but for the menu. */
+.card > :not(.cover, .menu) {
+  pointer-events: none;
+}
+.card h2 {
+  font-size: 1rem;
+  text-wrap: wrap;
+}
+.card .facts,
+.card .now {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.8rem;
+  font-size: 0.9rem;
+}
+.card .now {
+  color: var(--muted);
+}
+.card.open .state {
+  color: var(--accent);
+  font-weight: 550;
+}
+.card .count {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  white-space: nowrap;
+}
+.card .count .icon {
+  width: 1rem;
+  height: 1rem;
+}
+
+.cards.grid {
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 1rem;
+}
+.grid .card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-bottom: 0.7rem;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.grid .poster {
+  aspect-ratio: 2 / 3;
+  border-radius: calc(var(--radius-large) - 1px) calc(var(--radius-large) - 1px) 0 0;
+}
+.grid .poster > .icon {
+  width: 3rem;
+  height: 3rem;
+  stroke-width: 1.2;
+}
+.grid .about,
+.grid .now {
+  padding: 0 0.7rem;
+}
+.grid .about {
+  flex: 1;
+}
+.grid h2 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+.grid .menu {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.4rem;
+}
+.grid .menu > .button {
+  background: var(--surface);
+}
+
+.cards.rows {
+  border-top: 1px solid var(--line);
+}
+.cards.rows .card {
+  display: grid;
+  grid-template-columns: 2.25rem minmax(0, 1fr) 31rem auto;
+  align-items: center;
+  gap: 0 0.9rem;
+  padding: 0.35rem 0.4rem;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.cards.rows .poster {
+  height: 3.25rem;
+}
+.cards.rows h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cards.rows .now {
+  display: grid;
+  grid-template-columns: 1fr 5.5rem 6.5rem 6.5rem;
+}
+.cards.rows .cover:focus-visible {
+  outline-offset: -3px;
+}
+@media (hover: hover) {
+  .grid .card:hover {
+    border-color: var(--edge);
+  }
+  .cards.rows .card:hover {
+    background: var(--surface);
+  }
+}
+
+.torrent-form,
+.torrent-form .adding {
+  display: grid;
+  gap: 1rem;
+}
+.torrent-form .adding {
+  gap: 0.4rem;
+}
+.torrent-form .buttons {
+  display: flex;
+  justify-content: flex-end;
+}
+.torrent-form .pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.8rem;
+}
+.torrent-form ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.torrent-form .files li {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  border-bottom: 1px solid var(--line);
+}
+.torrent-form .files span:first-child {
+  flex: 1;
+}
+.torrent-form .files .muted {
+  white-space: nowrap;
+}
+.torrent-form .problems {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: var(--radius);
+  background: var(--bad-soft);
+}
+.torrent-form .problems li {
+  display: grid;
+  padding: 0.3rem 0;
+}
+/* A magnet link would take the whole dialog. */
+.torrent-form .source {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.description {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  gap: 0.8rem 1rem;
+}
+.description > * {
+  grid-column: 2;
+}
+.description > .poster {
+  grid-column: 1;
+  grid-row: 1 / span 3;
+  align-self: start;
+  aspect-ratio: 2 / 3;
+}
+.description > .note,
+.description > .note ~ * {
+  grid-column: 1 / -1;
+}
+
+.drop-here {
+  position: fixed;
+  z-index: 15;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border: 3px dashed var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: 1.5rem;
+  font-weight: 650;
+  pointer-events: none;
+}
+
+@media (max-width: 60rem) {
+  .cards.rows .card {
+    grid-template-columns: 2.25rem minmax(0, 1fr) auto;
+  }
+  .cards.rows .poster {
+    grid-row: 1 / span 2;
+  }
+  .cards.rows .now {
+    display: flex;
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .cards.rows .menu {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+}
+@media (max-width: 480px) {
+  .cards.grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.7rem;
+  }
+  .description {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .description > * {
+    grid-column: 1;
+  }
+  .description > .poster {
+    display: none;
+  }
+}

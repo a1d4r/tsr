@@ -1,0 +1,228 @@
+/* Its icon, not its unseen frame, is in line with the rest. */
+.details > .button {
+  justify-self: start;
+  margin-left: -0.75rem;
+}
+.details .head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 1rem 1.5rem;
+  align-items: start;
+}
+.details .poster {
+  grid-row: span 4;
+  width: 11rem;
+  aspect-ratio: 2 / 3;
+  border-radius: var(--radius-large);
+}
+.details .head > :not(.poster) {
+  grid-column: 2;
+}
+.details .head > :first-child:not(.poster),
+.details .head > :first-child:not(.poster) ~ * {
+  grid-column: 1 / -1;
+}
+.details .about {
+  display: grid;
+  gap: 0.4rem;
+}
+.details .facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  gap: 0.75rem 1.25rem;
+  margin: 0;
+}
+.details dt {
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+.details dd {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+.details .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+.details .actions .button {
+  max-width: 100%;
+}
+.details .cut {
+  overflow: hidden;
+  max-width: 26rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.details .hash {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.details .bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.8rem;
+}
+.details .bar .button {
+  margin-left: auto;
+}
+
+.details .files {
+  display: grid;
+  gap: 0.6rem;
+}
+.details .files ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.details .files > ul {
+  display: grid;
+  gap: 0.6rem;
+}
+.details .files summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.1rem 0.6rem;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.75rem;
+  border-radius: var(--radius);
+  background: var(--sunk);
+  list-style: none;
+  cursor: pointer;
+}
+.details .files summary::-webkit-details-marker {
+  display: none;
+}
+.details .files summary h3 {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.details .files details:not([open]) summary .icon {
+  transform: rotate(-90deg);
+}
+.details .file {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--line);
+}
+.details .file.next {
+  box-shadow: inset 3px 0 var(--accent);
+}
+.details .file .kind {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  width: 2.5rem;
+  color: var(--muted);
+}
+.details .file [aria-pressed="false"] .icon {
+  opacity: 0.35;
+}
+.details .file .name {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 1rem;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.5rem;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.details .file .name span:last-child {
+  white-space: nowrap;
+}
+.details .file.seen .name span:first-child {
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .details .file .name:hover {
+    background: var(--sunk);
+  }
+}
+
+.details .cache {
+  --whole: #17693f;
+  --part: #5fa27d;
+  --window: #b4d3bd;
+  --reader: #d4570a;
+}
+:root[data-theme="dark"] .details .cache {
+  --whole: #7fd49b;
+  --part: #4b8d62;
+  --window: #2c553b;
+  --reader: #ffb454;
+}
+.details canvas {
+  display: block;
+  width: 100%;
+  height: 0;
+}
+.details .legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1.2rem;
+}
+.details .legend span::before {
+  content: "";
+  display: inline-block;
+  width: 0.8rem;
+  height: 0.8rem;
+  margin-right: 0.4rem;
+  vertical-align: -0.05rem;
+  background: var(--swatch);
+}
+.details .legend .whole {
+  --swatch: var(--whole);
+}
+.details .legend .part {
+  --swatch: var(--part);
+}
+.details .legend .window {
+  --swatch: var(--window);
+}
+.details .legend .reader {
+  --swatch: var(--reader);
+}
+
+.details .dialog:has(.player) {
+  width: min(70rem, calc(100vw - 1.5rem));
+}
+.details .player {
+  display: block;
+  width: 100%;
+  /* The buttons under it stay in sight. */
+  max-height: calc(100vh - 17rem);
+  background: #000;
+}
+
+@media (max-width: 640px) {
+  .details .poster {
+    grid-row: auto;
+    width: 6rem;
+  }
+  .details .head {
+    gap: 1rem;
+  }
+  .details .head > .about ~ * {
+    grid-column: 1 / -1;
+  }
+  .details .facts {
+    grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr));
+  }
+  .details .file .copy {
+    display: none;
+  }
+}

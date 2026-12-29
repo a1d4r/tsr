@@ -1,0 +1,63 @@
+import type { SettingKey, Settings } from "../types.ts";
+import { t } from "./text.ts";
+
+export type Read = <K extends SettingKey>(key: K) => Settings[K];
+export type Mistakes = Partial<Record<SettingKey, string>>;
+
+const LOCAL_NAMES = [".local", ".lan", ".home.arpa"];
+
+const isLoopback = (address: string): boolean => /^(127\.|\[::1\]:)/.test(address);
+
+const plain = (name: string): string => name.toLowerCase().replace(/\.$/, "");
+
+/** Whether the server answers to this name without a password, as its access.rs has it. */
+function isKnown(host: string, hosts: ReadonlyArray<string>): boolean {
+  const name = plain(host);
+  return (
+    /^[\d.]+$|^\[/.test(name) ||
+    !name.includes(".") ||
+    LOCAL_NAMES.some((local) => name.endsWith(local)) ||
+    hosts.some((known) => plain(known) === name)
+  );
+}
+
+/** What the server would refuse, said in the language of the page. The rest it says itself. */
+export function mistakes(now: Read): Mistakes {
+  const found: Mistakes = {};
+  if (now("cache") < 16) {
+    found.cache = t().atLeast(16);
+  }
+  if (now("connections") < 5 || now("connections") > 200) {
+    found.connections = t().between(5, 200);
+  }
+  if (now("disconnect_timeout") < 5 || now("disconnect_timeout") > 3600) {
+    found.disconnect_timeout = t().between(5, 3600);
+  }
+  const seen = [now("listen"), now("listen_tls")].some((address) => address !== null && !isLoopback(address));
+  if (now("no_auth") && now("auth") !== null) {
+    found.no_auth = t().contradiction;
+  } else if (seen && !now("no_auth") && now("auth") === null) {
+    found.auth = t().needPassword;
+  }
+  return found;
+}
+
+/** What may shut people out, or let everyone in, once the settings go from one to the other. */
+export function dangers(before: Read, after: Read, host: string): Array<string> {
+  const found: Array<string> = [];
+  const [listen, auth] = [after("listen"), after("auth")];
+  if (listen !== before("listen")) {
+    found.push(isLoopback(listen) && !isLoopback(before("listen")) ? t().hidden : t().moved(listen));
+  }
+  if (auth !== null && auth !== before("auth")) {
+    found.push(t().newPassword);
+  }
+  if (after("no_auth") && !before("no_auth")) {
+    found.push(t().open);
+  }
+  const answered = before("auth") !== null || isKnown(host, before("hosts"));
+  if (auth === null && answered && !isKnown(host, after("hosts"))) {
+    found.push(t().unnamed(host));
+  }
+  return found;
+}
