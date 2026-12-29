@@ -33,9 +33,12 @@ const INTERVAL: (u32, u32) = (60, 3600);
 const DEFAULT_INTERVAL: u32 = 1800;
 /// The same after its first failure and after the others, while there is no peer at all.
 const HURRY: (u32, u32) = (5, 10);
-/// The DHT is searched again for a torrent of fewer peers than this, after a pause that doubles
-/// from the one to the other.
+/// With so many peers the DHT is not searched any more. Every search is a hundred datagrams to
+/// as many strangers, and some networks answer to that by cutting us off for minutes.
 const ENOUGH: usize = 20;
+/// With so many it is searched again only while a reader waits for data all the same. The pause
+/// before that doubles from the one to the other.
+const FEW: usize = 10;
 const PAUSE: (Duration, Duration) = (Duration::from_secs(20), Duration::from_secs(600));
 /// What is said to be left of a torrent whose length is not known. Not 0: that is a seed, which
 /// is not told of other seeds.
@@ -228,14 +231,20 @@ pub async fn search(shared: Rc<Shared>, torrent: TorrentId, hash: InfoHash) {
         if let Ok(mut search) = shared.dht.search(hash) {
             while let Some(peers) = search.next().await {
                 shared.found(torrent, &peers, Source::Dht, false);
+                let state = shared.state.borrow();
+                let torrent = state.torrents.get(&torrent);
+                if torrent.is_some_and(|torrent| torrent.peers.len() >= ENOUGH) {
+                    search.finish();
+                }
             }
         }
         loop {
             sleep(pause).await;
             pause = (pause * 2).min(PAUSE.1);
             let state = shared.state.borrow();
-            let connected = state.torrents.get(&torrent).map(|t| t.peers.len());
-            if connected.is_none_or(|connected| connected < ENOUGH) {
+            let connected = state.torrents.get(&torrent).map_or(0, |t| t.peers.len());
+            let hungry = || state.cache.hungry().any(|id| id == torrent);
+            if connected < FEW || connected < ENOUGH && hungry() {
                 break;
             }
         }

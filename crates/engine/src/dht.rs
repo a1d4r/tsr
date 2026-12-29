@@ -117,6 +117,12 @@ impl Search {
         let count = self.peers.recv_many(&mut peers, usize::MAX).await;
         (count > 0).then_some(peers)
     }
+
+    /// No more are needed: the nodes asked last are not waited for.
+    pub fn finish(&self) {
+        self.shared.core.borrow_mut().finish(self.key);
+        self.shared.wake.notify_one();
+    }
 }
 
 impl Drop for Search {

@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use tsr_wire::krpc::{self, Answer, Id, Transaction};
 
-/// What one search may ask of each family.
-const QUERIES: usize = 200;
+/// What one search may ask of each family. In 13 swarms so many found 98 % of what twice as many
+/// did.
+const QUERIES: usize = 100;
 /// Queries of one search and family that wait for an answer at a time.
 const PARALLEL: usize = 16;
 /// How long a silent node holds one of those places, and how long its answer is still taken.
@@ -164,6 +165,14 @@ impl Core {
     pub fn cancel(&mut self, key: u64) {
         self.lookups.retain(|lookup| lookup.key != key);
         self.flights.retain(|flight| flight.lookup != key);
+    }
+
+    /// Ends a search at what it has found, telling the nodes that answered of us.
+    pub fn finish(&mut self, key: u64) {
+        self.flights.retain(|flight| flight.lookup != key);
+        if let Some(lookup) = self.lookups.iter_mut().find(|lookup| lookup.key == key) {
+            lookup.queries = [QUERIES; 2];
+        }
     }
 
     pub fn clear(&mut self) {
@@ -361,8 +370,7 @@ impl Core {
                 // The other end is dropped together with the search.
                 let _ = lookup.out.send(peer);
                 if lookup.peers.len() == PEERS {
-                    lookup.queries = [QUERIES; 2];
-                    self.flights.retain(|flight| flight.lookup != key);
+                    self.finish(key);
                     return;
                 }
             }
