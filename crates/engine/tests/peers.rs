@@ -138,7 +138,11 @@ struct Manner {
 
 /// Starts a peer that has all of the film. It counts its connections.
 async fn seed(film: &Rc<[u8]>, manner: Manner) -> (SocketAddr, Rc<Cell<usize>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    seed_at("127.0.0.1:0", film, manner).await
+}
+
+async fn seed_at(address: &str, film: &Rc<[u8]>, manner: Manner) -> (SocketAddr, Rc<Cell<usize>>) {
+    let listener = TcpListener::bind(address).await.unwrap();
     let address = listener.local_addr().unwrap();
     let film = Rc::clone(film);
     let count = Rc::new(Cell::new(0));
@@ -705,6 +709,46 @@ fn a_liar_among_honest_peers_is_left_alone() {
         assert_eq!(engine.status(&hash).unwrap().peers.connected, 4);
         let mut reader = open(&engine, &hash, 0..LENGTH).await;
         read(&mut reader, &film, 0, LENGTH).await.unwrap();
+    });
+}
+
+#[test]
+fn a_liar_has_no_other_port_to_come_back_from() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let (hash, us) = at_tracker(&engine, &film).await;
+        let manner = Manner {
+            lies: true,
+            ..Manner::default()
+        };
+        let mut ports = Vec::new();
+        for _ in 0..4 {
+            ports.push(seed_at("127.0.0.2:0", &film, manner).await.0);
+        }
+        let status = || engine.status(&hash).unwrap().peers;
+        engine.add_peers(&hash, ports[..3].to_vec());
+        while status().connected < 3 {
+            sleep(Duration::from_millis(5)).await;
+        }
+        while status().known > 0 {
+            let mut reader = open(&engine, &hash, 0..PIECE).await;
+            while reader.left() > 0 {
+                // Nobody compares what comes unchecked.
+                match timeout(Duration::from_millis(100), reader.ready()).await {
+                    Ok(Ok(())) => _ = reader.give(|parts| Ok(parts[0].len())).unwrap(),
+                    _ => break,
+                }
+            }
+        }
+        assert_eq!(status().connected, 0);
+        engine.add_peers(&hash, ports.clone());
+        assert_eq!(status().known, 0);
+        fronts::calls(us, ports[3], hash, false).await;
+        for _ in 0..100 {
+            sleep(Duration::from_millis(2)).await;
+            assert_eq!(status().known, 0);
+        }
     });
 }
 

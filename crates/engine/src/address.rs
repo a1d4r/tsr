@@ -1,7 +1,7 @@
 //! Which addresses a torrent may send us to. Trackers and peers come from strangers, who could
 //! aim us at the router or at a service of this machine.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 /// The tracker that many providers run inside their own networks under this name.
 pub const LOCAL_TRACKER: &str = "retracker.local";
@@ -34,6 +34,21 @@ impl Rules {
     }
 }
 
+/// Who is behind an address, whatever the port. A customer of a provider has 2^64 addresses of
+/// IPv6. On a test stand all peers are at one address, and there it is the port that counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Host(IpAddr, u16);
+
+impl Host {
+    pub fn of(peer: &SocketAddr) -> Host {
+        match peer.ip().to_canonical() {
+            IpAddr::V6(ip) => Host(Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64).into(), 0),
+            ip if ip == Ipv4Addr::LOCALHOST => Host(ip, peer.port()),
+            ip => Host(ip, 0),
+        }
+    }
+}
+
 /// The IPv4 address that a translator or a 6to4 relay would send this one to.
 fn embedded(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     let word = |high: u16, low: u16| Ipv4Addr::from(u32::from(high) << 16 | u32::from(low));
@@ -47,6 +62,22 @@ fn embedded(ip: Ipv6Addr) -> Option<Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_is_the_same_at_every_port() {
+        for (one, other, same) in [
+            ("8.8.8.8:1", "8.8.8.8:2", true),
+            ("8.8.8.8:1", "8.8.8.9:1", false),
+            ("8.8.8.8:1", "[::ffff:8.8.8.8]:2", true),
+            ("[2001:db8:1:2::1]:1", "[2001:db8:1:2:3:4:5:6]:2", true),
+            ("[2001:db8:1:2::1]:1", "[2001:db8:1:3::1]:1", false),
+            ("127.0.0.2:1", "127.0.0.2:2", true),
+            ("127.0.0.1:1", "127.0.0.1:2", false),
+        ] {
+            let [first, second] = [one, other].map(|peer| Host::of(&peer.parse().unwrap()));
+            assert_eq!(first == second, same, "{one} {other}");
+        }
+    }
 
     #[test]
     fn strangers_do_not_send_us_into_the_local_network() {

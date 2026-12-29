@@ -205,7 +205,7 @@ pub async fn calls(us: SocketAddr, peer: SocketAddr, hash: [u8; 20], encrypted: 
     // The seed takes the first word for itself, and what it says then is what we say here.
     to.write_all(&hello.encode()).await.unwrap();
     to.read_exact(&mut [0; Handshake::LEN]).await.unwrap();
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let socket = UdpSocket::bind((peer.ip(), 0)).await.unwrap();
     let endpoint = Endpoint::new(socket, 1 << 20);
     let stream = endpoint.connect(us).await.unwrap();
     spawn_local(async move {

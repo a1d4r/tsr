@@ -2,7 +2,7 @@
 //! runs them all, and none holds the state while it waits.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -16,7 +16,7 @@ use tsr_wire::peer::Message;
 use tsr_wire::torrent::Info;
 use tsr_wire::tracker::Announce;
 
-use crate::address::Rules;
+use crate::address::{Host, Rules};
 use crate::cache::{Cache, PeerId, Shift, TorrentId};
 use crate::connect::{Met, Way};
 use crate::dht::{Dht, Udp};
@@ -38,6 +38,8 @@ const FEW: usize = 10;
 pub const ENOUGH: usize = 20;
 /// Addresses remembered for one torrent.
 const MAX_ADDRESSES: usize = 500;
+/// Those of one host: a liar could name any number of its ports, or of somebody else's.
+const MAX_PORTS: usize = 4;
 /// An address that does not answer is left alone for this many seconds, and twice as long after
 /// each of the next five attempts. Few answer later, and routers at home remember every attempt
 /// for minutes: as long as we call again before they forget, the peer can get in itself.
@@ -106,6 +108,8 @@ pub struct Torrent {
     pub peers: Peers,
     pub links: BTreeMap<PeerId, Link>,
     pub addresses: BTreeMap<SocketAddr, Address>,
+    /// Those that sent wrong bytes: nothing is taken from them again.
+    banned: BTreeSet<Host>,
     /// Its own trackers as they were given.
     pub tiers: Vec<Vec<String>>,
     /// All that are asked.
@@ -179,7 +183,6 @@ pub struct Address {
     /// When the last attempt ended, and when the next is due.
     ended: Instant,
     next: Instant,
-    banned: bool,
 }
 
 impl Address {
@@ -195,14 +198,13 @@ impl Address {
             worked: false,
             ended: now,
             next: now,
-            banned: false,
         }
     }
 
     fn is_due(&self, hurry: bool, now: Instant) -> bool {
         let soon = Duration::from_secs(1 << self.failures.clamp(1, HURRY));
         let due = self.next <= now || hurry && self.ended + soon <= now;
-        due && self.task.is_none() && !self.banned
+        due && self.task.is_none()
     }
 }
 
@@ -539,7 +541,7 @@ impl Shared {
         let Some(address) = torrent.addresses.get_mut(&peer) else {
             return;
         };
-        if full || address.task.is_some() || address.banned {
+        if full || address.task.is_some() {
             return;
         }
         state.last_attempt += 1;
@@ -606,7 +608,7 @@ impl Shared {
         let Some(address) = torrent.addresses.get_mut(&peer) else {
             return;
         };
-        if address.banned || torrent.links.contains_key(&address.id) {
+        if torrent.links.contains_key(&address.id) {
             return;
         }
         if let Some(task) = address.task.take() {
@@ -656,6 +658,7 @@ impl State {
             peers: Peers::new(),
             links: BTreeMap::new(),
             addresses: BTreeMap::new(),
+            banned: BTreeSet::new(),
             trackers,
             tiers,
             search: None,
@@ -846,25 +849,25 @@ impl Torrent {
 
     /// Makes room for another address if there is one not more promising.
     fn has_room_for(&mut self, peer: &SocketAddr, source: Source, ports: &Ports) -> bool {
-        if self.addresses.len() < MAX_ADDRESSES {
+        let host = Host::of(peer);
+        if self.banned.contains(&host) {
+            return false;
+        }
+        let known = self.addresses.keys();
+        let own = known.filter(|other| Host::of(other) == host).count();
+        if own < MAX_PORTS && self.addresses.len() < MAX_ADDRESSES {
             return true;
         }
-        let idle = self
-            .addresses
-            .iter()
-            .filter(|(_, address)| address.task.is_none());
+        let idle = self.addresses.iter().filter(|(other, address)| {
+            address.task.is_none() && (own < MAX_PORTS || Host::of(other) == host)
+        });
         let rank = |(peer, address): &(&SocketAddr, &Address)| {
-            let rank = ports.rank(peer, address.source);
-            (!address.banned, address.failures, rank)
+            (address.failures, ports.rank(peer, address.source))
         };
-        let worst = idle.max_by_key(rank);
-        let Some((&worst, address)) = worst else {
-            return false;
-        };
-        let better = !address.banned
-            && (address.failures, ports.rank(&worst, address.source))
-                < (0, ports.rank(peer, source));
-        !better && self.addresses.remove(&worst).is_some()
+        let worst = idle.max_by_key(rank).map(|worst| (rank(&worst), *worst.0));
+        let new = (0, ports.rank(peer, source));
+        let worst = worst.filter(|(rank, _)| *rank >= new);
+        worst.is_some_and(|(_, worst)| self.addresses.remove(&worst).is_some())
     }
 
     /// The peers to leave because they have choked us for long and addresses not tried yet wait
@@ -894,13 +897,21 @@ impl Torrent {
         useless.into_iter().take(wanted).map(|(_, id)| id).collect()
     }
 
-    /// Leaves a peer that sent wrong bytes, for good.
+    /// Leaves a peer that sent wrong bytes, for good, and whoever else is at its host.
     pub fn ban(&mut self, id: TorrentId, peer: PeerId, cache: &mut Cache, now: Instant) {
-        let mut addresses = self.addresses.values_mut();
-        if let Some(address) = addresses.find(|address| address.id == peer) {
-            address.banned = true;
+        let mut addresses = self.addresses.iter();
+        let liar = addresses.find(|(_, address)| address.id == peer);
+        if let Some(host) = liar.map(|(address, _)| Host::of(address)) {
+            self.banned.insert(host);
+            let same = |address: &SocketAddr, _: &mut Address| Host::of(address) == host;
+            let gone: Vec<_> = self.addresses.extract_if(.., same).collect();
+            for (_, address) in gone {
+                self.disconnect(id, address.id, cache, now);
+                if let Some(task) = address.task {
+                    task.abort();
+                }
+            }
         }
-        self.disconnect(id, peer, cache, now);
         cache.distrust(id, peer);
     }
 
@@ -1040,14 +1051,46 @@ mod tests {
         assert!((10..MAX_ADDRESSES).all(known));
         found(2000..2600, Source::Dht);
         assert!((10..20).all(known) && !(20..MAX_ADDRESSES).any(known));
-        // One that was banned is not forgotten for the sake of another.
-        let mut state = shared.state.borrow_mut();
-        let torrent = state.torrents.get_mut(&id).unwrap();
-        assert_eq!(torrent.addresses.len(), MAX_ADDRESSES);
-        torrent.addresses.get_mut(&address(10)).unwrap().banned = true;
-        drop(state);
-        found(3000..4000, Source::Pex);
-        assert!(known(10) && !known(11));
+        let state = shared.state.borrow();
+        assert_eq!(state.torrents[&id].addresses.len(), MAX_ADDRESSES);
+    }
+
+    #[tokio::test]
+    async fn a_host_has_few_places_and_none_once_it_lied() {
+        let test = async {
+            let (shared, id) = torrent();
+            let port = |port| SocketAddr::from(([8, 8, 9, 9], port));
+            let ports: Vec<_> = (1000..1600).map(port).collect();
+            let honest: Vec<_> = (0..MAX_ADDRESSES).map(address).collect();
+            shared.found(id, &ports, Source::Pex, false);
+            shared.found(id, &honest, Source::Retracker, false);
+            let mut state = shared.state.borrow_mut();
+            let State {
+                torrents, cache, ..
+            } = &mut *state;
+            let torrent = torrents.get_mut(&id).unwrap();
+            let at_host = |torrent: &Torrent| {
+                let known = torrent.addresses.iter();
+                let same = known.filter(|(peer, _)| peer.ip() == port(1).ip());
+                same.map(|(_, address)| address.id).collect::<Vec<_>>()
+            };
+            let liars = at_host(torrent);
+            assert_eq!(liars.len(), MAX_PORTS);
+            torrent.open = true;
+            shared.connect(torrent, id, &mut 0, false, Instant::now());
+            let busy = torrent.busy();
+            torrent.ban(id, liars[0], cache, Instant::now());
+            assert_eq!(at_host(torrent), []);
+            assert_eq!(torrent.busy(), busy - MAX_PORTS);
+            torrent.open = false;
+            drop(state);
+            shared.found(id, &ports, Source::Pex, false);
+            let state = shared.state.borrow();
+            let torrent = &state.torrents[&id];
+            assert_eq!(at_host(torrent), []);
+            assert_eq!(torrent.addresses.len(), MAX_ADDRESSES - MAX_PORTS);
+        };
+        LocalSet::new().run_until(test).await;
     }
 
     #[tokio::test]
@@ -1147,6 +1190,6 @@ mod tests {
         let torrent = torrents.get_mut(&id).unwrap();
         let liar = torrent.addresses[&address(1)].id;
         torrent.ban(id, liar, cache, Instant::now());
-        assert!(torrent.addresses[&address(1)].banned);
+        assert!(torrent.addresses.is_empty());
     }
 }
