@@ -3,9 +3,9 @@
 
 use tsr_engine::{InfoHash, Status};
 use tsr_wire::json::Value;
+use tsr_wire::link::hex;
 
 use crate::library::Library;
-use crate::link::hex;
 
 type Members = Vec<(String, Value)>;
 

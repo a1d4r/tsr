@@ -17,11 +17,11 @@ use tsr_engine::fetch::{self, Fetched};
 use tsr_engine::{Engine, InfoHash, Rules, Source, Status};
 use tsr_wire::bencode::{self, put_bytes, put_int};
 use tsr_wire::json::Value;
+use tsr_wire::link::{Link, hex};
 use tsr_wire::torrent::{Info, MAX_SIZE, Torrent};
 
 use crate::file;
 use crate::files::Files;
-use crate::link::{Link, hex};
 use crate::preload::Preload;
 
 /// How long peers may take to give the files of a magnet link, as in TorrServer.

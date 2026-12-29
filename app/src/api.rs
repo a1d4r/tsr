@@ -9,13 +9,14 @@ use tokio::task::spawn_local;
 use tsr_engine::{InfoHash, OpenError};
 use tsr_wire::head::Request;
 use tsr_wire::json::{self, Value};
+use tsr_wire::link::{Link, decode, hex};
+use tsr_wire::magnet::parse_hash;
 use tsr_wire::range::{self, Answer};
 use tsr_wire::{multipart, torrent};
 
 use crate::access::{self, Accounts};
 use crate::files::{self, Files};
 use crate::library::{Details, Library};
-use crate::link::{self, Link, decode, hex};
 use crate::server::{Connection, Head};
 use crate::{playlist, preload, status};
 
@@ -200,7 +201,7 @@ fn details(body: &Value) -> Details {
 fn named(body: &Value) -> Outcome<Option<InfoHash>> {
     match text(body, "hash").as_str() {
         "" => refuse(400, "hash is empty"),
-        hash => Ok(link::hash(hash)),
+        hash => Ok(parse_hash(hash)),
     }
 }
 
@@ -463,7 +464,7 @@ async fn play(
     number: &str,
     admitted: bool,
 ) -> io::Result<()> {
-    let hash = match link::hash(hash).filter(|hash| app.library.knows(hash)) {
+    let hash = match parse_hash(hash).filter(|hash| app.library.knows(hash)) {
         Some(hash) => hash,
         None if !admitted => return unauthorized(to).await,
         None => return error(to, 404, "torrent not found").await,
@@ -495,7 +496,7 @@ async fn playlist(
     if hash.is_empty() {
         return error(to, 400, "hash is empty").await;
     }
-    let Some(hash) = link::hash(hash).filter(|hash| app.library.knows(hash)) else {
+    let Some(hash) = parse_hash(hash).filter(|hash| app.library.knows(hash)) else {
         return error(to, 404, "torrent not found").await;
     };
     let from = parameter(query, "index").and_then(|number| number.parse().ok());
@@ -969,7 +970,7 @@ mod tests {
             let (head, _) = again.ask(post("/torrents", &get)).await;
             assert!(head.starts_with("HTTP/1.1 404"), "{head}");
 
-            let info = link::hash(&hash).unwrap();
+            let info = parse_hash(&hash).unwrap();
             again.meet_peer(&info).await;
             let play = format!("GET /play/{hash}/2 HTTP/1.1\r\nRange: bytes=0-7\r\n\r\n");
             let (_, body) = again.ask(play).await;
@@ -1029,7 +1030,7 @@ mod tests {
     fn torrents_nobody_uses_or_saved_are_forgotten() {
         run(async {
             let (server, link) = start().await;
-            let hash = link::hash(&link["link=".len()..]).unwrap();
+            let hash = parse_hash(&link["link=".len()..]).unwrap();
             // The engine does so once nobody has asked for a while.
             server.engine.close(&hash);
             let list = r#"{"action":"list"}"#;

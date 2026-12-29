@@ -8,6 +8,7 @@ pub mod extension;
 pub mod head;
 pub mod json;
 pub mod krpc;
+pub mod link;
 pub mod magnet;
 pub mod metadata;
 pub mod mse;

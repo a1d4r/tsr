@@ -513,12 +513,12 @@ async fn send(socket: &mut Socket, reader: &mut Reader) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::link::hex;
     use crate::stand::{Client, Directory, LENGTH, Server, film, form, length, run, show, start};
     use rustls::pki_types::ServerName;
     use rustls::{ClientConfig, RootCertStore};
     use tokio::net::TcpStream;
     use tokio_rustls::TlsConnector;
+    use tsr_wire::link::hex;
 
     #[test]
     fn parts_of_files_are_given_over_one_connection() {

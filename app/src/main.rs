@@ -3,7 +3,6 @@ mod api;
 mod file;
 mod files;
 mod library;
-mod link;
 mod options;
 mod playlist;
 mod preload;

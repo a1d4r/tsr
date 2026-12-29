@@ -14,6 +14,7 @@ use tokio::task::spawn_local;
 use tokio::time::timeout;
 use tsr_engine::{Config, Engine, Rules};
 use tsr_wire::extension::{self, UT_METADATA};
+use tsr_wire::link::hex;
 use tsr_wire::metadata::Message as Metadata;
 use tsr_wire::peer::{Frame, Handshake, Message, parse, piece_header};
 use tsr_wire::torrent::{Torrent, info_hash};
@@ -21,7 +22,6 @@ use tsr_wire::torrent::{Torrent, info_hash};
 use crate::access::Accounts;
 use crate::api::App;
 use crate::library::Library;
-use crate::link::hex;
 use crate::server::{accept, listen};
 
 pub const LENGTH: usize = 300_000;
