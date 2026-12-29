@@ -328,6 +328,11 @@ impl Connection {
                 swarm.fill(self.peer);
             }
             torrent.send();
+            // What it says makes us answer, whether it reads that or not.
+            let link = torrent.links.get(&self.peer);
+            if link.is_some_and(|link| link.out.len() > MAX_UNSENT) {
+                return Err(invalid("a peer that does not read"));
+            }
         }
         drop(guard);
         if !self.exchanged.is_empty() {
@@ -481,10 +486,6 @@ impl Connection {
         let Some(torrent) = state.torrents.get_mut(&self.torrent) else {
             return Ok(());
         };
-        let link = torrent.links.get(&self.peer);
-        if link.is_some_and(|link| link.out.len() > MAX_UNSENT) {
-            return Err(invalid("a peer that does not read"));
-        }
         let about_pieces = matches!(
             message,
             Message::Bitfield(_) | Message::HaveAll | Message::HaveNone | Message::Have(_)

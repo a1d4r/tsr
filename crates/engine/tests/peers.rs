@@ -1320,3 +1320,40 @@ fn a_limit_holds_for_all_peers_together() {
         }
     });
 }
+
+/// Every unchoke is answered with requests, whether the peer reads them or not.
+#[test]
+fn a_peer_that_does_not_read_is_left() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(4096).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(1).unwrap();
+        engine.add_peers(&hash, [listener.local_addr().unwrap()]);
+        let _reader = open(&engine, &hash, 0..LENGTH).await;
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut hello = [0; Handshake::LEN];
+        stream.read_exact(&mut hello).await.unwrap();
+        // Without the fast extension a choke drops every request.
+        hello[27] &= !4;
+        hello[48..].fill(7);
+        stream.write_all(&hello).await.unwrap();
+        let mut out = Vec::new();
+        Message::Bitfield(&[0xff, 0xff, 0xff, 0xff, 0xff, 0x80]).encode(&mut out);
+        stream.write_all(&out).await.unwrap();
+        out.clear();
+        for _ in 0..1000 {
+            Message::Choke.encode(&mut out);
+            Message::Unchoke.encode(&mut out);
+        }
+        for _ in 0..1000 {
+            if stream.write_all(&out).await.is_err() {
+                return;
+            }
+        }
+        panic!("10 MB of choking were taken, and three times as much waits to be sent");
+    });
+}
