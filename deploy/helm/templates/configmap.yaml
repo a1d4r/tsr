@@ -1,4 +1,10 @@
 {{- if .Values.config }}
+{{- range $name, $where := dict "auth" "auth.accounts" "s3_secret_key" "TSR_S3_SECRET_KEY in env, from a Secret" }}
+{{- $value := get $.Values.config $name }}
+{{- if and $value (not (hasPrefix "@" $value)) }}
+{{- fail (printf "config.%s would be readable in a ConfigMap: use %s" $name $where) }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

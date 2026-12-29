@@ -5,6 +5,6 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{- define "tsr.labels" -}}
 {{ include "tsr.selectorLabels" . }}
-app.kubernetes.io/version: {{ .Values.image.tag | default .Chart.AppVersion | quote }}
+app.kubernetes.io/version: {{ .Values.image.tag | default .Chart.AppVersion | toString | splitList "@" | first | trunc 63 | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}

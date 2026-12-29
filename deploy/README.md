@@ -65,7 +65,7 @@ kubectl port-forward service/tsr 8090
 - Реплика одна: две не могут делить `/data`.
 - `helm uninstall` не удаляет том с раздачами: `kubectl delete pvc tsr`.
 
-Маршрут к готовому Gateway:
+Маршрут к готовому Gateway, нужен Gateway API 1.2 или новее:
 
 ```yaml
 httpRoute:
