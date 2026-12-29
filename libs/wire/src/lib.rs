@@ -20,3 +20,4 @@ pub mod range;
 pub mod torrent;
 pub mod tracker;
 pub mod url;
+pub mod xml;
