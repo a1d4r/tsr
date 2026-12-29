@@ -38,6 +38,8 @@ const MAX_BITFIELD: usize = MAX_SIZE / 20 / 8;
 const MAX_UNSENT: usize = 128 << 10;
 /// Peers name others once a minute; more often only to keep us busy.
 const TELLS: Duration = Duration::from_secs(30);
+/// Nor does one have us call others more often than this.
+const CALLS: Duration = Duration::from_secs(1);
 /// Blocks a peer may send that it was never asked for.
 const MAX_UNASKED: u32 = 256;
 
@@ -628,8 +630,11 @@ impl Connection {
                     link.told = Some(now);
                 }
             }
-            UT_HOLEPUNCH if !private => {
+            UT_HOLEPUNCH if !private && link.pointed.is_none_or(|at| now - at > CALLS) => {
                 self.called = holepunch::parse(payload).map_err(invalid)?;
+                if self.called.is_some() {
+                    link.pointed = Some(now);
+                }
             }
             _ => {}
         }

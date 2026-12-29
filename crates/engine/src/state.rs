@@ -140,6 +140,8 @@ pub struct Link {
     pub wake: Rc<Notify>,
     /// When the peer last named others to us.
     pub told: Option<Instant>,
+    /// When it last had us call one of them.
+    pub pointed: Option<Instant>,
     task: Option<AbortHandle>,
 }
 
@@ -665,6 +667,7 @@ impl State {
             metadata: 0,
             upload: Upload::default(),
             told: None,
+            pointed: None,
             wake: Rc::default(),
             task: entry.task.clone(),
         };

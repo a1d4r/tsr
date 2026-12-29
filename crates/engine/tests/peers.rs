@@ -988,6 +988,28 @@ fn a_peer_about_to_call_us_is_called() {
     });
 }
 
+/// Peers may name others once a minute, and every address costs a look at all that are known.
+#[test]
+fn a_peer_that_names_others_all_the_time_is_not_heard() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+        let mut peer = Leech::meet(&engine, hash, None, 1 << 20).await;
+        for (id, before, after) in [
+            (UT_PEX, &b"d5:added6:"[..], &b"e"[..]),
+            (UT_HOLEPUNCH, &[1, 0], &[]),
+        ] {
+            for at in 1..=9 {
+                let payload = &[before, &[127, 0, id, at, 0, 9], after].concat();
+                peer.say(&[Message::Extended { id, payload }]);
+            }
+        }
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(engine.status(&hash).unwrap().peers.known, 3);
+    });
+}
+
 #[test]
 fn peers_connect_to_the_port_trackers_are_told() {
     run(async {
