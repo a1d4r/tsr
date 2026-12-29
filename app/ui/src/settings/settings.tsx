@@ -96,6 +96,8 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
   const [tab, setTab] = createSignal<TabName>("playback");
   /** Whether the page of S3 is open instead of the section it belongs to. */
   const [inside, setInside] = createSignal(false);
+  /** The window covers the notice, so it says here that all is saved. */
+  const [done, setDone] = createSignal(false);
   const count = (): number => Object.keys(form.edits()).length;
   const edited = (keys: ReadonlyArray<SettingKey>): boolean => keys.some((key) => key in form.edits());
   let editor: HTMLDivElement | undefined;
@@ -121,7 +123,10 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
     if (count() > 0) {
       return t().changed(count());
     }
-    return props.document.restart_needed ? t().restart : "";
+    if (props.document.restart_needed) {
+      return t().restart;
+    }
+    return done() ? t().saved : "";
   };
 
   /** Runs what turns the save buttons off and keeps the place of those who came by keys. */
@@ -168,6 +173,7 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
         return;
       }
       await props.refresh();
+      setDone(true);
       leave(() => settle(made));
       notify(t().saved);
     });
@@ -237,7 +243,13 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
           {status()}
         </span>
         <Show when={props.document.writable}>
-          <Button disabled={count() === 0 || busy()} onClick={() => leave(discard)}>
+          <Button
+            disabled={count() === 0 || busy()}
+            onClick={() => {
+              setDone(false);
+              leave(discard);
+            }}
+          >
             {t().cancel}
           </Button>
           <Button kind="primary" disabled={count() === 0} busy={busy()} onClick={() => void save()}>
