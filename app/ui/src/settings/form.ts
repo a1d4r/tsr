@@ -9,8 +9,8 @@ export type Form = {
   /** The same with the edits. */
   now: Read;
   defaultOf: Read;
-  /** Whether the preload is a new number, or an old one next to a new size of the memory. */
-  ownPreload: () => boolean;
+  /** The edits as they are to be sent. */
+  edits: () => SettingsChange;
   /** What an edit makes of a setting; `null` is the default. */
   change: <K extends SettingKey>(key: K, value: SettingsChange[K]) => void;
 };
@@ -44,11 +44,30 @@ const keysOf = (sent: SettingsChange): Array<SettingKey> => Object.keys(sent).fi
 const same = (one: unknown, other: unknown): boolean => JSON.stringify(one) === JSON.stringify(other);
 
 export function createForm(document: () => SettingsDocument): Form {
-  const of = <K extends SettingKey>(key: K): SettingsDocument["settings"][K] => document().settings[key];
+  const cache = (): number => {
+    const { value, default: usual } = document().settings.cache;
+    const edit = edits().cache;
+    return edit === undefined ? value : (edit ?? usual);
+  };
+  /** Unless somebody has set it, the preload follows the edits of the memory. */
+  const settings = (): SettingsDocument["settings"] => {
+    const all = document().settings;
+    const half = Math.floor(cache() / 2);
+    const value = all.preload.source === "default" ? half : all.preload.value;
+    return { ...all, preload: { ...all.preload, value, default: half } };
+  };
+  /** With the preload lowered to the memory. The edit itself stays: the memory may be typed digit by digit. */
+  const lowered = (): SettingsChange => {
+    const all = edits();
+    const { source, value } = document().settings.preload;
+    const own = all.preload === undefined && all.cache !== undefined && source === "file" ? value : all.preload;
+    return own && own > cache() ? { ...all, preload: cache() } : all;
+  };
+  const of = <K extends SettingKey>(key: K): SettingsDocument["settings"][K] => settings()[key];
   const saved: Read = (key) => of(key).value;
   const defaultOf: Read = (key) => of(key).default;
   const now: Read = (key) => {
-    const edit = edits()[key];
+    const edit = lowered()[key];
     return edit === undefined ? saved(key) : (edit ?? defaultOf(key));
   };
   const change: Form["change"] = (key, value) => {
@@ -59,9 +78,5 @@ export function createForm(document: () => SettingsDocument): Form {
     });
     setErrors((all) => ({ ...all, [key]: undefined }));
   };
-  const ownPreload = (): boolean => {
-    const { cache, preload } = edits();
-    return preload === undefined ? cache !== undefined && of("preload").source === "file" : preload !== null;
-  };
-  return { document, saved, now, defaultOf, ownPreload, change };
+  return { document, saved, now, defaultOf, edits: lowered, change };
 }

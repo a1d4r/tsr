@@ -119,6 +119,8 @@ export type SettingsDocument = {
   file: string;
   writable: boolean;
   reason?: "read_only" | "denied";
+  /** MiB there are for the server, if that is known. */
+  memory?: number;
   restart_needed: boolean;
   settings: { [K in SettingKey]: Setting<Settings[K]> };
 };

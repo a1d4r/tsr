@@ -11,7 +11,7 @@ export const t = dictionary(
     cache: "Память для просмотра",
     cacheHint: "Чем её больше, тем дальше вперёд загружен фильм и тем реже он замирает. Не меньше 16 МБ.",
     preload: "Предзагрузка",
-    preloadHint: "Сколько загрузить до начала: больше — дольше ждать старта, но меньше остановок. Не больше половины памяти.",
+    preloadHint: "Сколько загрузить до начала: больше — дольше ждать старта, но меньше остановок. Не больше памяти для просмотра.",
     connections: "Пиров на раздачу",
     connectionsHint: "Больше — быстрее загрузка, но выше нагрузка на роутер. От 5 до 200.",
     download_limit: "Предел загрузки",
@@ -80,7 +80,6 @@ export const t = dictionary(
 
     refused: (reason: string) => `Сервер не принял: ${reason}`,
     atLeast: (least: number) => `Не меньше ${least}`,
-    atMost: (most: number) => `Не больше половины памяти: ${most}`,
     stopsLoading: "0 остановит загрузку. Оставьте поле пустым, чтобы снять ограничение",
     accountForm: "Нужен вид имя:пароль или @файл",
     together: "HTTPS нужны все три: адрес, сертификат и ключ",
@@ -120,7 +119,7 @@ export const t = dictionary(
     cache: "Memory for playback",
     cacheHint: "The more there is, the further ahead a film is loaded and the less it stalls. At least 16 MB.",
     preload: "Preload",
-    preloadHint: "How much to load before the start: more means a longer wait but fewer stops. At most half of the memory.",
+    preloadHint: "How much to load before the start: more means a longer wait but fewer stops. At most the memory for playback.",
     connections: "Peers per torrent",
     connectionsHint: "More load faster but put more strain on the router. From 5 to 200.",
     download_limit: "Download limit",
@@ -189,7 +188,6 @@ export const t = dictionary(
 
     refused: (reason: string) => `The server refused: ${reason}`,
     atLeast: (least: number) => `At least ${least}`,
-    atMost: (most: number) => `At most half of the memory: ${most}`,
     stopsLoading: "0 would stop all downloads. Leave the field empty for no limit",
     accountForm: "Has to be name:password or @file",
     together: "HTTPS needs all three: the address, the certificate and the key",

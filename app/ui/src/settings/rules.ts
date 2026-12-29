@@ -4,7 +4,7 @@ import { t } from "./text.ts";
 export type Read = <K extends SettingKey>(key: K) => Settings[K];
 export type Mistakes = Partial<Record<SettingKey, string>>;
 
-/** More may well be a slip, and few machines have it to spare. In MiB. */
+/** More may well be a slip where it is not known how much there is. In MiB. */
 const MUCH_MEMORY = 1024;
 const LOCAL_NAMES = [".local", ".lan", ".home.arpa"];
 
@@ -24,15 +24,10 @@ function isKnown(host: string, hosts: ReadonlyArray<string>): boolean {
 }
 
 /** What the server would refuse, said in the language of the page. The rest it says itself. */
-export function mistakes(now: Read, ownPreload: boolean): Mistakes {
+export function mistakes(now: Read): Mistakes {
   const found: Mistakes = {};
   if (now("cache") < 16) {
     found.cache = t().atLeast(16);
-  }
-  // Otherwise it is half of the memory, whatever that is.
-  const most = Math.floor(now("cache") / 2);
-  if (ownPreload && now("preload") > most) {
-    found.preload = t().atMost(most);
   }
   if (now("download_limit") === 0) {
     found.download_limit = t().stopsLoading;
@@ -62,10 +57,10 @@ export function mistakes(now: Read, ownPreload: boolean): Mistakes {
   return found;
 }
 
-/** What may shut people out, let everyone in or take all memory once the settings go from one to the other. */
-export function dangers(before: Read, after: Read, host: string): Array<string> {
+/** What may shut people out, let everyone in or take the `memory` there is once the settings go from one to the other. */
+export function dangers(before: Read, after: Read, host: string, memory?: number): Array<string> {
   const found: Array<string> = [];
-  if (after("cache") > MUCH_MEMORY && after("cache") > before("cache")) {
+  if (after("cache") > (memory === undefined ? MUCH_MEMORY : memory / 2) && after("cache") > before("cache")) {
     found.push(t().muchMemory(after("cache")));
   }
   const [listen, auth] = [after("listen"), after("auth")];

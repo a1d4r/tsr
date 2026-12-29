@@ -52,11 +52,10 @@ function Banners(props: { document: SettingsDocument }): JSX.Element {
   );
 }
 
-const count = (): number => Object.keys(edits()).length;
-
 function Editor(props: { document: SettingsDocument; refresh: () => Promise<void> }): JSX.Element {
   const form = createForm(() => props.document);
   const { busy, error, run } = createAction();
+  const count = (): number => Object.keys(form.edits()).length;
   let groups: HTMLDivElement | undefined;
 
   /** Runs what takes the save buttons away and keeps the place of those who came by keys. */
@@ -77,13 +76,13 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
     field?.focus();
   };
   const save = async (): Promise<void> => {
-    const sent = edits();
-    const found = mistakes(form.now, form.ownPreload());
+    const [made, sent] = [edits(), form.edits()];
+    const found = mistakes(form.now);
     if (Object.keys(found).length > 0) {
       refuse(found);
       return;
     }
-    const warnings = dangers(form.saved, form.now, location.hostname);
+    const warnings = dangers(form.saved, form.now, location.hostname, props.document.memory);
     if (warnings.length > 0 && !(await confirm({ title: t().risky, text: warnings.join(" "), action: t().save, danger: true }))) {
       return;
     }
@@ -99,7 +98,7 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
         return;
       }
       await props.refresh();
-      leave(() => settle(sent));
+      leave(() => settle(made));
       notify(t().saved);
     });
   };
