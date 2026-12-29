@@ -16,6 +16,6 @@ export function stateOf(torrent: Torrent): string {
     case 3:
       return t().working;
     case 5:
-      return t().closed;
+      return torrent.torrent_size ? t().closed : t().unknown;
   }
 }

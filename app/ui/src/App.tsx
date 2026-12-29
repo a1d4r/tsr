@@ -8,6 +8,7 @@ import { parse, route, SETTINGS, setRoute, torrentHref, TORRENTS } from "./nav.t
 import { edits } from "./settings/form.ts";
 import { Settings } from "./settings/settings.tsx";
 import { t } from "./text.ts";
+import { AddHost } from "./torrents/add.tsx";
 import { Torrents } from "./torrents/torrents.tsx";
 import { ConfirmHost } from "./ui/dialog.tsx";
 import { walkWithArrows } from "./ui/focus.ts";
@@ -82,6 +83,13 @@ export function App(): JSX.Element {
     },
     { defer: true },
   );
+  createEffect(
+    locked,
+    () => {
+      (main?.querySelector<HTMLElement>("[autofocus]") ?? main)?.focus();
+    },
+    { defer: true },
+  );
 
   return (
     <>
@@ -116,7 +124,10 @@ export function App(): JSX.Element {
           </Match>
         </Switch>
       </main>
-      <ConfirmHost />
+      <AddHost />
+      <Show when={!locked()}>
+        <ConfirmHost />
+      </Show>
       <NoticeHost />
     </>
   );

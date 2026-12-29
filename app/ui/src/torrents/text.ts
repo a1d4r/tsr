@@ -46,11 +46,14 @@ export const t = dictionary(
     saveHint: "Иначе раздача исчезнет, как только закроется.",
     needSource: "Вставьте ссылку или выберите файл",
     notLink: "Это не магнит, не ссылка и не хеш",
+    badMagnet: "В магните нет верного хеша",
     notFile: "Это не файл .torrent",
     adding: (done: number, all: number) => `Добавляем: ${done} из ${all}`,
     addedCount: (count: number) =>
       `${plural(count, "Добавлена", "Добавлены", "Добавлено")} ${count} ${plural(count, "раздача", "раздачи", "раздач")}`,
     already: "Эта раздача уже есть в списке",
+    lost: (names: string) => `Исчезли из списка: никто так и не сообщил, какие в них файлы. ${names}`,
+    refused: (reason: string) => `Сервер не принял: ${reason}`,
     failedCount: (count: number) => `Не ${plural(count, "добавлена", "добавлены", "добавлено")}: ${count}`,
 
     edit: "Изменить",
@@ -112,10 +115,13 @@ export const t = dictionary(
     saveHint: "Otherwise the torrent is gone as soon as it closes.",
     needSource: "Paste a link or choose a file",
     notLink: "Not a magnet, a link or a hash",
+    badMagnet: "The magnet has no valid hash",
     notFile: "Not a .torrent file",
     adding: (done: number, all: number) => `Adding: ${done} of ${all}`,
     addedCount: (count: number) => `${count} ${plural(count, "torrent", "torrents")} added`,
     already: "This torrent is already in the list",
+    lost: (names: string) => `Gone from the list, for nobody told which files they have: ${names}`,
+    refused: (reason: string) => `The server refused: ${reason}`,
     failedCount: (count: number) => `Not added: ${count}`,
 
     edit: "Edit",
