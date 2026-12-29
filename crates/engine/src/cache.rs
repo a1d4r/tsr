@@ -34,7 +34,8 @@ const URGENT: u64 = 4 << 20;
 const INDEX: u64 = 4 << 20;
 /// How long a player takes nothing before its connection may be closed for one that waits.
 const IDLE: Duration = Duration::from_secs(1);
-/// Bytes per second a reader is taken to need at least: it is not known what one that waits would.
+/// Bytes per second a reader is taken to need at least when blocks are asked for: it is not known
+/// what one that waits would.
 const RATE: u64 = 4 << 20;
 /// What a reader comes to within this time is urgent.
 const ZONE: Duration = Duration::from_secs(3);
@@ -283,12 +284,14 @@ impl Reader {
 
     /// How soon it comes to a place in the torrent.
     fn reaches(&self, at: u64) -> Duration {
-        Duration::from_millis(at.saturating_sub(self.pos).saturating_mul(1000) / self.rate)
+        let rate = self.rate.max(RATE);
+        Duration::from_millis(at.saturating_sub(self.pos).saturating_mul(1000) / rate)
     }
 
     /// How far it comes in a time.
     fn covers(&self, time: Duration) -> u64 {
-        self.rate.saturating_mul(time.as_millis() as u64) / 1000
+        let rate = self.rate.max(RATE);
+        rate.saturating_mul(time.as_millis() as u64) / 1000
     }
 
     fn wake(&mut self) {
@@ -513,7 +516,7 @@ impl Cache {
     /// Notes how fast the readers go. To be called once in every second.
     pub fn measure(&mut self) {
         for reader in &mut self.readers {
-            reader.rate = ((reader.rate + reader.pos - reader.measured) / 2).max(RATE);
+            reader.rate = (reader.rate + reader.pos - reader.measured) / 2;
             reader.measured = reader.pos;
         }
     }
@@ -1045,13 +1048,13 @@ impl Cache {
     }
 
     /// Whether a reader waits or soon may: something it comes to is still on its way.
-    pub fn hungry(&self) -> bool {
-        let hungry = |reader: &Reader| {
-            let length = self.piece_length(reader.torrent);
-            let end = reader.pos + reader.covers(ZONE);
+    pub fn hungry(&self, torrent: TorrentId) -> bool {
+        self.of(torrent).any(|reader| {
+            let length = self.piece_length(torrent);
+            let end = reader.pos + reader.rate.saturating_mul(ZONE.as_secs());
             let end = end.min(reader.window.end).max(reader.pos + 1);
             let pieces = (reader.pos / length) as u32..end.div_ceil(length) as u32;
-            let mut open = self.range(reader.torrent, pieces);
+            let mut open = self.range(torrent, pieces);
             open.any(|(&key, piece)| {
                 let blocks = (0..).zip(&piece.blocks);
                 piece.open
@@ -1060,11 +1063,7 @@ impl Cache {
                         .map(|(block, _)| self.span(key).start + block * u64::from(BLOCK))
                         .any(|at| at < end && reader.pos < at + u64::from(BLOCK))
             })
-        };
-        self.readers
-            .iter()
-            .filter(|reader| reader.is_open())
-            .any(hungry)
+        })
     }
 
     /// The blocks waited for that readers come to within a time, if that is soon, the nearest
@@ -1744,6 +1743,33 @@ mod tests {
         cache.distrust(TORRENT, PEER);
         assert_eq!(ready(&cache, other), 2);
         assert_eq!(fill(&mut cache, 2, 0), Filled::Stored, "the rest is gone");
+    }
+
+    #[test]
+    fn a_reader_is_hungry_by_the_speed_it_has() {
+        let mut cache = cache(8, 16);
+        let reader = open(&mut cache, 0);
+        for (piece, block) in (0..4).flat_map(|piece| [(piece, 0), (piece, 1)]) {
+            fill(&mut cache, piece, block);
+        }
+        assert!(cache.hungry(TORRENT), "it is not known how fast it will be");
+        for _ in 0..5 {
+            for _ in 0..30 {
+                cache.measure();
+            }
+            cache.advance(reader, SLOT as u64);
+        }
+        cache.measure();
+        // At half a block a second three blocks are enough for six.
+        assert!(!cache.hungry(TORRENT));
+        cache.advance(reader, 2 * SLOT as u64);
+        assert!(cache.hungry(TORRENT));
+        let info = Rc::clone(&cache.torrents[&TORRENT].info);
+        cache.insert(2, info);
+        cache.close(reader);
+        cache.open(2, 0..1, 1);
+        cache.plan(Instant::now());
+        assert!(cache.hungry(2) && !cache.hungry(TORRENT));
     }
 
     #[test]

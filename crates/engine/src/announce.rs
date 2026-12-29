@@ -239,8 +239,11 @@ pub async fn search(shared: Rc<Shared>, torrent: TorrentId, hash: InfoHash) {
             sleep(pause).await;
             pause = (pause * 2).min(PAUSE.1);
             let state = shared.state.borrow();
-            let sending = state.torrents.get(&torrent).map_or(0, Torrent::sending);
-            if sending < FEW || sending < ENOUGH && state.quota.paused {
+            let Some(torrent) = state.torrents.get(&torrent) else {
+                return;
+            };
+            let sending = torrent.sending();
+            if sending < FEW || sending < ENOUGH && torrent.paused {
                 break;
             }
         }

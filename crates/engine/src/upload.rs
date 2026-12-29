@@ -52,20 +52,12 @@ pub struct Quota {
     limit: Option<u64>,
     /// Below zero after a block that was larger than what was left.
     left: i64,
-    /// Nothing is given for now, as readers wait for data: on a narrow line our requests would
-    /// stand in one queue with it.
-    pub paused: bool,
 }
 
 impl Quota {
     pub fn new(limit: Option<u64>) -> Quota {
         let left = limit.map_or(i64::MAX, |_| 0);
-        let paused = false;
-        Quota {
-            limit,
-            left,
-            paused,
-        }
+        Quota { limit, left }
     }
 
     /// Whether anything is given at all.
@@ -96,7 +88,7 @@ impl State {
             return false;
         }
         for _ in 0..TURN {
-            if self.quota.left <= 0 || self.quota.paused {
+            if self.quota.left <= 0 || torrent.paused {
                 return true;
             }
             let Some(block) = link.upload.queue.pop_front() else {
@@ -127,13 +119,15 @@ impl State {
     /// first.
     pub fn refill(&mut self) {
         self.quota.refill();
-        let hungry = self.cache.hungry();
-        let waited = std::mem::replace(&mut self.quota.paused, hungry);
-        if hungry || self.quota.limit.is_none() && !waited {
-            return;
+        let mut waiting: Vec<&Link> = Vec::new();
+        for (&id, torrent) in &mut self.torrents {
+            let hungry = self.cache.hungry(id);
+            let waited = std::mem::replace(&mut torrent.paused, hungry);
+            if !hungry && (waited || self.quota.limit.is_some()) {
+                let links = torrent.links.values();
+                waiting.extend(links.filter(|link| !link.upload.queue.is_empty()));
+            }
         }
-        let links = self.torrents.values().flat_map(|t| t.links.values());
-        let mut waiting: Vec<&Link> = links.filter(|link| !link.upload.queue.is_empty()).collect();
         waiting.sort_by_key(|link| link.upload.given);
         for link in waiting {
             link.wake.notify_one();

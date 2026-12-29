@@ -1454,7 +1454,7 @@ fn a_block_begun_is_sent_to_the_end() {
 fn peers_wait_while_a_reader_does() {
     run(async {
         let film = film();
-        let engine = engine(8 * PIECE);
+        let engine = engine(32 * PIECE);
         let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
         let manner = Manner {
             lacks: Some(2),
@@ -1474,6 +1474,10 @@ fn peers_wait_while_a_reader_does() {
         let early = timeout(Duration::from_millis(500), &mut given).await;
         assert!(early.is_err(), "a block was given while the reader waits");
         drop(reader);
+        // A reader of another torrent waits, and that is no reason.
+        let other: Rc<[u8]> = film.iter().map(|byte| !byte).collect();
+        let second = engine.add(Source::File(&torrent(&other, ""))).unwrap();
+        let _waiting = open(&engine, &second, 0..PIECE).await;
         given.await;
     });
 }

@@ -121,6 +121,9 @@ pub struct Torrent {
     pub uploaded: u64,
     measured: u64,
     pub upload_rate: u64,
+    /// Peers are given nothing for now, as a reader waits for data: on a narrow line our requests
+    /// would stand in one queue with what we give.
+    pub paused: bool,
     pub open: bool,
     used: Instant,
     turn: usize,
@@ -306,8 +309,7 @@ impl Shared {
                 Some(_) => torrent.peers.values().all(|peer| peer.choked) && state.cache.lacks(id),
                 None => !torrent.metadata.is_coming(),
             };
-            let calm = !state.quota.paused;
-            self.connect(torrent, id, &mut state.last_attempt, (hurry, calm), now);
+            self.connect(torrent, id, &mut state.last_attempt, hurry, now);
         }
         if state.ticks.is_multiple_of(SECOND) {
             state.cache.measure();
@@ -345,8 +347,7 @@ impl Shared {
             let task = announce::search(Rc::clone(self), id, torrent.hash);
             torrent.search = Some(spawn_local(task).abort_handle());
         }
-        let calm = !state.quota.paused;
-        self.connect(torrent, id, &mut state.last_attempt, (false, calm), now);
+        self.connect(torrent, id, &mut state.last_attempt, false, now);
         self.opened.notify_one();
         self.close_idle(state, id);
     }
@@ -478,22 +479,21 @@ impl Shared {
             }
         }
         if torrent.open {
-            let calm = !state.quota.paused;
-            self.connect(torrent, id, &mut state.last_attempt, (false, calm), now);
+            self.connect(torrent, id, &mut state.last_attempt, false, now);
         }
     }
 
     /// Connects to more peers, those that failed least first. In a `hurry` those that failed are
-    /// not left alone for long, and if all is `calm` enough peers are not added to.
+    /// not left alone for long.
     fn connect(
         self: &Rc<Shared>,
         torrent: &mut Torrent,
         id: TorrentId,
         attempts: &mut u64,
-        (hurry, calm): (bool, bool),
+        hurry: bool,
         now: Instant,
     ) {
-        if calm && torrent.sending() >= ENOUGH {
+        if torrent.has_enough() {
             return;
         }
         let limit = match torrent.peers.len() < FEW {
@@ -664,6 +664,7 @@ impl State {
             uploaded: 0,
             measured: 0,
             upload_rate: 0,
+            paused: false,
             open: false,
             used: Instant::now(),
             turn: 0,
@@ -828,6 +829,11 @@ impl Torrent {
     /// How many peers let us have what they have.
     pub fn sending(&self) -> usize {
         self.peers.values().filter(|peer| !peer.choked).count()
+    }
+
+    /// Enough peers serve all readers.
+    fn has_enough(&self) -> bool {
+        !self.paused && self.sending() >= ENOUGH
     }
 
     /// The peer sent something of use: its address is worth coming back to.
@@ -1074,18 +1080,19 @@ mod tests {
                 torrent.peers.insert(100 + peer, Peer::default());
             }
             // No task gets to run here, so nobody is really called.
-            let mut called = |sending, calm| {
+            let mut called = |sending, paused| {
                 for peer in torrent.peers.values_mut().take(sending) {
                     peer.choked = false;
                 }
-                shared.connect(torrent, id, &mut 0, (false, calm), Instant::now());
+                torrent.paused = paused;
+                shared.connect(torrent, id, &mut 0, false, Instant::now());
                 let called = torrent.busy();
                 torrent.addresses.values_mut().for_each(|a| a.task = None);
                 called
             };
-            assert_eq!(called(ENOUGH - 1, true), 2);
-            assert_eq!(called(ENOUGH, true), 0);
-            assert_eq!(called(ENOUGH, false), 2);
+            assert_eq!(called(ENOUGH - 1, false), 2);
+            assert_eq!(called(ENOUGH, false), 0);
+            assert_eq!(called(ENOUGH, true), 2);
         };
         LocalSet::new().run_until(test).await;
     }
