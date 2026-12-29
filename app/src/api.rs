@@ -32,7 +32,7 @@ pub struct App {
     accounts: Accounts,
     /// The limit of the cache in bytes.
     cache: u64,
-    /// Forms are read into memory, so not many at a time.
+    /// Forms are read into memory, so not many large ones at a time.
     uploads: Semaphore,
     pub connections: RefCell<Connections>,
 }
@@ -306,7 +306,11 @@ fn viewed(body: &Value) -> Outcome<Option<Value>> {
 
 /// Adds the torrent files of a form.
 async fn upload(app: &App, to: &mut Connection, request: &Request) -> io::Result<()> {
-    let _turn = app.uploads.acquire().await;
+    // Few torrents are larger than that, and those have only each other to wait for.
+    let _turn = match to.may_exceed(MAX_JSON) {
+        true => Some(to.wait(app.uploads.acquire()).await?),
+        false => None,
+    };
     let Some(body) = to.body(request, MAX_FORM).await? else {
         return Ok(());
     };

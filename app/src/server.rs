@@ -37,6 +37,8 @@ const HEAD: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(120);
 /// How long a body or a short response may take between two parts of it.
 const STEP: Duration = Duration::from_secs(30);
+/// How long all of a body may take.
+const BODY: Duration = Duration::from_secs(60);
 /// How long a client may take to read an error before the connection is closed.
 const LINGER: Duration = Duration::from_secs(1);
 /// A client that has said nothing for so long is asked by the system whether it is still there,
@@ -390,6 +392,18 @@ impl Connection {
     /// Reads the body of the current request, up to `max` bytes. `None` after telling the client
     /// that it is longer, or malformed.
     pub async fn body(&mut self, request: &Request, max: u64) -> io::Result<Option<Vec<u8>>> {
+        timeout(BODY, self.read_body(request, max)).await?
+    }
+
+    /// Whether the body of the current request may be longer than this.
+    pub fn may_exceed(&self, length: u64) -> bool {
+        match self.body {
+            Unread::Length(left) => left > length,
+            Unread::Chunked => true,
+        }
+    }
+
+    async fn read_body(&mut self, request: &Request, max: u64) -> io::Result<Option<Vec<u8>>> {
         let (mut chunked, mut left) = match self.body {
             Unread::Length(length) => (None, length),
             Unread::Chunked => (Some(Chunked::default()), 0),
@@ -790,6 +804,24 @@ mod tests {
             }
             assert!(player.body(200_000).await == film()[100_000..]);
             assert!(silent[0].is_closed().await);
+        });
+    }
+
+    #[test]
+    fn forms_that_do_not_come_do_not_hold_up_another() {
+        run(async {
+            let (server, _) = start().await;
+            let form = form(&[], &show());
+            let mut stuck = Vec::new();
+            for _ in 0..2 {
+                let mut client = Client::new(server.address).await;
+                client.send(&form[..form.len() - 1]).await;
+                stuck.push(client);
+            }
+            tokio::task::yield_now().await;
+            let asked = timeout(Duration::from_secs(5), server.ask(&form)).await;
+            let (head, _) = asked.expect("the form waits for those of others");
+            assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
         });
     }
 
