@@ -65,7 +65,7 @@ pub const KEYS: [Key; 17] = [
         true,
         Kind::Number(DISCONNECT.0, DISCONNECT.1),
     ),
-    key("download_limit", true, Kind::Number(0, MAX_KIB)),
+    key("download_limit", true, Kind::Number(1, MAX_KIB)),
     key("upload_limit", true, Kind::Number(0, MAX_KIB)),
     key("dht", true, Kind::Switch),
     key("pex", true, Kind::Switch),
