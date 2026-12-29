@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::rc::Rc;
 use std::time::Duration;
 
-use tokio::net::{UdpSocket, lookup_host};
+use tokio::net::UdpSocket;
 use tokio::time::{sleep, timeout};
 use tsr_wire::tracker::{
     Announce, Answer, Event, MAX_DATAGRAM, MAX_RESPONSE, Tracker, parse_udp_connect, udp_connect,
@@ -166,7 +166,7 @@ fn refused(text: String) -> io::Error {
 /// Asks the addresses of a tracker one by one until one answers.
 async fn ask_udp(url: &Url, rules: Rules, announce: &Announce) -> io::Result<Answer> {
     let mut last = io::Error::new(ErrorKind::PermissionDenied, "no address it may have");
-    for address in lookup_host((url.host.as_str(), url.port)).await? {
+    for address in fetch::resolve(&url.host, url.port).await? {
         if !rules.allow(address.ip()) {
             continue;
         }

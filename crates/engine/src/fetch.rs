@@ -1,6 +1,7 @@
 //! One `GET` over HTTP or HTTPS, for torrent files and trackers.
 
 use std::io::{self, ErrorKind};
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -8,7 +9,9 @@ use rustls::crypto::{CryptoProvider, ring};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::{TcpStream, lookup_host};
+use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
+use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tsr_wire::url::Url;
@@ -19,6 +22,8 @@ use crate::http1::{Body, read_head};
 const REDIRECTS: usize = 5;
 /// How long one address of a host may take to answer: there may be others.
 const CONNECT: Duration = Duration::from_secs(10);
+/// Each takes a thread and a socket, and goes on when nobody waits for it any more.
+static LOOKUPS: Semaphore = Semaphore::const_new(64);
 
 /// What was found at an address.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +127,17 @@ fn escape(url: &str) -> String {
     out
 }
 
+/// The addresses of a host.
+pub async fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    let turn = LOOKUPS.acquire().await.map_err(io::Error::other)?;
+    let name = (host.to_owned(), port);
+    let lookup = move || {
+        let _turn = turn;
+        Ok(name.to_socket_addrs()?.collect())
+    };
+    spawn_blocking(lookup).await?
+}
+
 trait Stream: AsyncRead + AsyncWrite + Unpin {}
 
 impl<T: AsyncRead + AsyncWrite + Unpin> Stream for T {}
@@ -131,7 +147,7 @@ async fn connect(url: &Url, rules: Rules, tls: &Arc<ClientConfig>) -> io::Result
         ErrorKind::PermissionDenied,
         format!("{} is at an address that is not allowed", url.host),
     );
-    for address in lookup_host((url.host.as_str(), url.port)).await? {
+    for address in resolve(&url.host, url.port).await? {
         if !rules.allow(address.ip()) {
             continue;
         }
