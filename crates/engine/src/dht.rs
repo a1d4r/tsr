@@ -249,15 +249,21 @@ mod tests {
 
     const SOON: Duration = Duration::from_secs(20);
 
-    /// Runs nodes on addresses of their own in 127.0.0.0/8 and gives a client that knows them.
+    /// Runs nodes in networks of their own in 127.0.0.0/8, at any ports that are free, and gives a
+    /// client that knows them.
     async fn network(seed: u64) -> (Dht, Rc<RefCell<Net>>) {
-        let net = Net::new(seed, 60, (10, 8), |_, at| {
-            SocketAddr::from(([127, seed as u8, at as u8 + 1, 1], 6881))
-        });
-        let addresses: Vec<_> = net.nodes.iter().map(|node| node.address).collect();
+        let mut sockets = Vec::new();
+        for at in 1..=70 {
+            sockets.push(
+                UdpSocket::bind(SocketAddr::from(([127, 81, at, 1], 0)))
+                    .await
+                    .unwrap(),
+            );
+        }
+        let net = Net::new(seed, 60, (10, 8), |_, at| sockets[at].local_addr().unwrap());
         let net = Rc::new(RefCell::new(net));
-        for address in addresses {
-            let socket = UdpSocket::bind(address).await.unwrap();
+        for socket in sockets {
+            let address = socket.local_addr().unwrap();
             let net = Rc::clone(&net);
             spawn_local(async move {
                 let mut query = [0; 512];
