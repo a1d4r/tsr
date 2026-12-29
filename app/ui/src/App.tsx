@@ -1,33 +1,21 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, Match, onSettled, Show, Switch } from "solid-js";
+import { createEffect, createSignal, Match, onSettled, Show, Switch } from "solid-js";
 import { locked, online } from "./api.ts";
 import { Details } from "./details/details.tsx";
 import { lang } from "./i18n.ts";
 import { Login } from "./login.tsx";
-import { parse, route, SETTINGS, setRoute, torrentHref, TORRENTS } from "./nav.ts";
+import { parse, route, setRoute, torrentHref, TORRENTS } from "./nav.ts";
+import { Preferences } from "./preferences.tsx";
 import { edits } from "./settings/form.ts";
 import { Settings } from "./settings/settings.tsx";
 import { t } from "./text.ts";
 import { AddHost } from "./torrents/add.tsx";
 import { Torrents } from "./torrents/torrents.tsx";
+import { IconButton } from "./ui/button.tsx";
 import { ConfirmHost } from "./ui/dialog.tsx";
 import { walkWithArrows } from "./ui/focus.ts";
-import type { IconName } from "./ui/icons.tsx";
 import { Icon } from "./ui/icons.tsx";
 import { NoticeHost } from "./ui/notice.tsx";
-
-function Section(props: { href: string; icon: IconName; label: string; current: boolean; unsaved?: boolean }): JSX.Element {
-  return (
-    <a href={props.href} aria-current={props.current ? "page" : undefined}>
-      <Icon name={props.icon} />
-      {props.label}
-      <Show when={props.unsaved}>
-        <span class="dot" title={t().unsaved} />
-        <span class="unseen">{t().unsaved}</span>
-      </Show>
-    </a>
-  );
-}
 
 const openHash = (): string | undefined => {
   const now = route();
@@ -47,6 +35,7 @@ function moved(): void {
 }
 
 export function App(): JSX.Element {
+  const [settings, setSettings] = createSignal(false);
   let main: HTMLElement | undefined;
 
   onSettled(() => {
@@ -64,7 +53,7 @@ export function App(): JSX.Element {
     document.documentElement.lang = now;
   });
   createEffect(
-    () => (route().page === "settings" ? t().settings : t().torrents),
+    () => t().torrents,
     (title) => {
       document.title = `${title} · TSR`;
     },
@@ -98,26 +87,30 @@ export function App(): JSX.Element {
           <Icon name="play" />
           TSR
         </a>
-        <Show when={!locked()}>
-          <nav aria-label={t().sections}>
-            <Section href={TORRENTS} icon="film" label={t().torrents} current={route().page !== "settings"} />
-            <Section href={SETTINGS} icon="settings" label={t().settings} current={route().page === "settings"} unsaved={unsaved()} />
-          </nav>
-        </Show>
         <span class="offline" role="status">
           <Show when={!online()}>
             <Icon name="alert" />
             <span>{t().offline}</span>
           </Show>
         </span>
+        <Preferences />
+        <Show when={!locked()}>
+          <div class="marked">
+            <IconButton
+              icon="settings"
+              label={unsaved() ? `${t().settings}: ${t().unsaved}` : t().settings}
+              onClick={() => setSettings(true)}
+            />
+            <Show when={unsaved()}>
+              <span class="dot" />
+            </Show>
+          </div>
+        </Show>
       </header>
       <main ref={main} tabindex={-1}>
         <Switch fallback={<Torrents />}>
           <Match when={locked()}>
             <Login />
-          </Match>
-          <Match when={route().page === "settings"}>
-            <Settings />
           </Match>
           <Match when={openHash()} keyed>
             {(hash) => <Details hash={hash} />}
@@ -125,6 +118,9 @@ export function App(): JSX.Element {
         </Switch>
       </main>
       <AddHost />
+      <Show when={settings() && !locked()}>
+        <Settings onClose={() => setSettings(false)} />
+      </Show>
       <Show when={!locked()}>
         <ConfirmHost />
       </Show>

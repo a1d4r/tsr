@@ -6,6 +6,7 @@ import { t } from "./text.ts";
 
 type DialogProps = {
   title: string;
+  class?: string;
   onClose: () => void;
   /** Buttons under the content. */
   actions?: JSX.Element;
@@ -39,7 +40,7 @@ export function Dialog(props: DialogProps): JSX.Element {
   return (
     <dialog
       ref={dialog}
-      class="dialog"
+      class={["dialog", props.class]}
       aria-labelledby={id}
       onCancel={(event) => {
         event.preventDefault();

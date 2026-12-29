@@ -1,79 +1,149 @@
 import type { JSX } from "@solidjs/web";
-import { flush, Show } from "solid-js";
+import { createSignal, flush, For, Match, onSettled, Show, Switch } from "solid-js";
 import { getSettings, isApiError, saveSettings } from "../api.ts";
 import { createAction, createPoll } from "../state.ts";
 import type { SettingKey, SettingsDocument } from "../types.ts";
-import { Button } from "../ui/button.tsx";
-import { confirm } from "../ui/dialog.tsx";
+import { Button, IconButton } from "../ui/button.tsx";
+import { confirm, Dialog } from "../ui/dialog.tsx";
 import { focusable } from "../ui/focus.ts";
+import type { IconName } from "../ui/icons.tsx";
 import { Icon } from "../ui/icons.tsx";
 import { notify } from "../ui/notice.tsx";
 import { ErrorNote, Loaded } from "../ui/status.tsx";
 import { About } from "./about.tsx";
 import { createForm, discard, edits, setErrors, settle } from "./form.ts";
-import { HiddenRow, HostsRow, NumberRow, SwitchRow, TextRow, TrackersRow } from "./rows.tsx";
+import { HiddenRow, HostsRow, Line, ModeRow, NumberRow, SwitchRow, TextRow, TrackersRow } from "./rows.tsx";
 import { dangers, mistakes } from "./rules.ts";
 import "./settings.css";
 import { t } from "./text.ts";
 
-function Group(props: { id: string; title: string; children: JSX.Element }): JSX.Element {
+type TabName = "playback" | "network" | "downloading" | "access" | "about";
+
+const S3 = ["s3_endpoint", "s3_bucket", "s3_region", "s3_prefix", "s3_access_key", "s3_secret_key"] as const;
+
+const TABS: ReadonlyArray<{ name: TabName; icon: IconName; keys: ReadonlyArray<SettingKey> }> = [
+  { name: "playback", icon: "play", keys: ["cache", "read_ahead", "preload", "disconnect_timeout"] },
+  {
+    name: "network",
+    icon: "peers",
+    keys: ["download_limit", "upload_limit", "connections", "dht", "pex", "utp", "ipv6", "encryption", "trackers"],
+  },
+  { name: "downloading", icon: "download", keys: ["downloads", ...S3] },
+  { name: "access", icon: "lock", keys: ["listen", "auth", "no_auth", "hosts", "listen_tls", "cert", "key"] },
+  { name: "about", icon: "info", keys: [] },
+];
+
+/** The sections. On a phone they are one line that scrolls. */
+function Tabs(props: {
+  now: TabName;
+  edited: (keys: ReadonlyArray<SettingKey>) => boolean;
+  onChoose: (name: TabName) => void;
+}): JSX.Element {
+  const [more, setMore] = createSignal({ left: false, right: false });
+  let rail: HTMLDivElement | undefined;
+  const look = (): void => {
+    if (rail) {
+      const { scrollLeft, clientWidth, scrollWidth } = rail;
+      setMore({ left: scrollLeft > 2, right: scrollLeft + clientWidth < scrollWidth - 2 });
+    }
+  };
+  onSettled(() => {
+    look();
+    window.addEventListener("resize", look);
+    return () => window.removeEventListener("resize", look);
+  });
+  const scroll = (way: number): void => rail?.scrollBy({ left: way * rail.clientWidth * 0.6, behavior: "smooth" });
   return (
-    <section aria-labelledby={props.id}>
-      <h2 id={props.id}>{props.title}</h2>
-      <div class="rows">{props.children}</div>
-    </section>
+    <div class={["tabs", more()]}>
+      <div class="rail" role="tablist" aria-label={t().title} ref={rail} onScroll={look}>
+        <For each={TABS}>
+          {(tab) => (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={props.now === tab.name ? "true" : "false"}
+              onClick={(event) => {
+                event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+                props.onChoose(tab.name);
+              }}
+            >
+              <Icon name={tab.icon} />
+              {t()[tab.name]}
+              <Show when={props.edited(tab.keys)}>
+                <span class="dot" />
+              </Show>
+            </button>
+          )}
+        </For>
+      </div>
+      <Show when={more().left}>
+        <button type="button" class="left" tabindex={-1} aria-label={t().toLeft} onClick={() => scroll(-1)}>
+          <Icon name="left" />
+        </button>
+      </Show>
+      <Show when={more().right}>
+        <button type="button" class="right" tabindex={-1} aria-label={t().toRight} onClick={() => scroll(1)}>
+          <Icon name="right" />
+        </button>
+      </Show>
+    </div>
   );
 }
 
-function Banners(props: { document: SettingsDocument }): JSX.Element {
-  return (
-    <>
-      <Show when={!props.document.writable}>
-        <div class="banner">
-          <Icon name="lock" />
-          <div>
-            <h2>{t().readOnlyTitle}</h2>
-            <p>
-              {props.document.reason === "denied" ? t().denied : t().readOnly} <code>{props.document.file}</code>
-            </p>
-          </div>
-        </div>
-      </Show>
-      <Show when={props.document.restart_needed}>
-        <div class="banner warn" role="status">
-          <Icon name="alert" />
-          <div>
-            <h2>{t().restartTitle}</h2>
-            <p>{t().restart}</p>
-          </div>
-        </div>
-      </Show>
-    </>
-  );
-}
-
-function Editor(props: { document: SettingsDocument; refresh: () => Promise<void> }): JSX.Element {
+function Editor(props: { document: SettingsDocument; refresh: () => Promise<void>; onSignOut: () => void }): JSX.Element {
   const form = createForm(() => props.document);
   const { busy, error, run } = createAction();
+  const [tab, setTab] = createSignal<TabName>("playback");
+  /** Whether the page of S3 is open instead of the section it belongs to. */
+  const [inside, setInside] = createSignal(false);
   const count = (): number => Object.keys(form.edits()).length;
-  let groups: HTMLDivElement | undefined;
+  const edited = (keys: ReadonlyArray<SettingKey>): boolean => keys.some((key) => key in form.edits());
+  let editor: HTMLDivElement | undefined;
+  let panel: HTMLDivElement | undefined;
 
-  /** Runs what takes the save buttons away and keeps the place of those who came by keys. */
+  // The window opens before there is anything in it to take the focus.
+  onSettled(() => editor?.querySelector<HTMLElement>("[aria-selected=true]")?.focus());
+
+  const show = (name: TabName, s3 = false): void => {
+    setTab(name);
+    setInside(s3);
+    flush();
+    panel?.scrollTo(0, 0);
+  };
+  const enter = (s3: boolean): void => {
+    show("downloading", s3);
+    panel?.querySelector<HTMLElement>(s3 ? ".back button" : ".act button")?.focus();
+  };
+  const status = (): string => {
+    if (!props.document.writable) {
+      return t().readOnly(props.document.file);
+    }
+    if (count() > 0) {
+      return t().changed(count());
+    }
+    return props.document.restart_needed ? t().restart : "";
+  };
+
+  /** Runs what turns the save buttons off and keeps the place of those who came by keys. */
   const leave = (work: () => void): void => {
     const byKeys = document.activeElement?.matches(":focus-visible");
-    const edited = groups?.querySelector(".edited");
     work();
     flush();
-    if (byKeys && edited) {
-      focusable(edited)[0]?.focus();
+    if (byKeys) {
+      editor?.querySelector<HTMLElement>("[aria-selected=true]")?.focus();
     }
   };
   const refuse = (found: Partial<Record<SettingKey, string>>): void => {
+    const wrong = (keys: ReadonlyArray<SettingKey>): boolean => keys.some((key) => found[key]);
+    const place = TABS.find(({ name, keys }) => name === tab() && wrong(keys)) ?? TABS.find(({ keys }) => wrong(keys));
     setErrors(found);
-    flush();
-    const wrong = groups?.querySelector(".note.bad")?.closest(".setting");
-    const field = wrong?.querySelector<HTMLElement>("[aria-invalid]") ?? wrong?.querySelector("input");
-    field?.focus();
+    if (place) {
+      show(place.name, place.name === "downloading" && !found.downloads);
+    }
+    const line = panel?.querySelector(".wrong")?.closest(".setting")?.querySelector(".field");
+    if (line) {
+      focusable(line)[0]?.focus();
+    }
   };
   const save = async (): Promise<void> => {
     const [made, sent] = [edits(), form.edits()];
@@ -104,80 +174,87 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
   };
 
   return (
-    <div class="editor">
-      <div class="groups" ref={groups}>
-        <Group id="playback" title={t().playback}>
-          <div class="stack">
+    <div class="editor" ref={editor}>
+      <Tabs now={tab()} edited={edited} onChoose={(name) => show(name)} />
+      <div class="panel" role="tabpanel" aria-label={t()[tab()]} ref={panel}>
+        <Switch>
+          <Match when={tab() === "playback"}>
             <NumberRow form={form} name="cache" />
             <NumberRow form={form} name="read_ahead" />
-          </div>
-          <NumberRow form={form} name="preload" />
-        </Group>
-        <Group id="network" title={t().network}>
-          <NumberRow form={form} name="connections" />
-          <NumberRow form={form} name="download_limit" />
-          <SwitchRow form={form} name="dht" />
-          <SwitchRow form={form} name="pex" />
-          <SwitchRow form={form} name="utp" />
-          <SwitchRow form={form} name="force_encryption" />
-          <TrackersRow form={form} />
-        </Group>
-        <Group id="sharing" title={t().sharing}>
-          <NumberRow form={form} name="upload_limit" />
-          <NumberRow form={form} name="disconnect_timeout" />
-        </Group>
-        <Group id="downloading" title={t().downloading}>
-          <TextRow form={form} name="downloads" />
-          <TextRow form={form} name="s3_endpoint" />
-          <TextRow form={form} name="s3_bucket" />
-          <TextRow form={form} name="s3_region" />
-          <TextRow form={form} name="s3_prefix" />
-          <TextRow form={form} name="s3_access_key" />
-          <HiddenRow form={form} name="s3_secret_key" />
-        </Group>
-        <Group id="access" title={t().access}>
-          <TextRow form={form} name="listen" />
-          <HiddenRow form={form} name="auth" />
-          <SwitchRow form={form} name="no_auth" />
-          <HostsRow form={form} />
-          <TextRow form={form} name="listen_tls" />
-          <TextRow form={form} name="cert" />
-          <TextRow form={form} name="key" />
-        </Group>
+            <NumberRow form={form} name="preload" />
+            <NumberRow form={form} name="disconnect_timeout" />
+          </Match>
+          <Match when={tab() === "network"}>
+            <NumberRow form={form} name="download_limit" />
+            <NumberRow form={form} name="upload_limit" />
+            <NumberRow form={form} name="connections" />
+            <SwitchRow form={form} name="dht" />
+            <SwitchRow form={form} name="pex" />
+            <SwitchRow form={form} name="utp" />
+            <ModeRow form={form} name="ipv6" />
+            <ModeRow form={form} name="encryption" />
+            <TrackersRow form={form} />
+          </Match>
+          <Match when={tab() === "downloading" && !inside()}>
+            <TextRow form={form} name="downloads" />
+            <Line label={t().s3} hint={t().s3Hint} edited={edited(S3)} long>
+              <div class="field act">
+                <span>{form.now("s3_bucket") ?? t().s3None}</span>
+                <Button onClick={() => enter(true)}>{t().setUp}</Button>
+              </div>
+            </Line>
+          </Match>
+          <Match when={tab() === "downloading"}>
+            <div class="back">
+              <IconButton icon="left" label={t().back} onClick={() => enter(false)} />
+              <h3>{t().s3}</h3>
+            </div>
+            <TextRow form={form} name="s3_endpoint" />
+            <TextRow form={form} name="s3_bucket" />
+            <TextRow form={form} name="s3_region" />
+            <TextRow form={form} name="s3_prefix" />
+            <TextRow form={form} name="s3_access_key" />
+            <HiddenRow form={form} name="s3_secret_key" />
+          </Match>
+          <Match when={tab() === "access"}>
+            <p class="note warn">{t().accessNote}</p>
+            <TextRow form={form} name="listen" />
+            <HiddenRow form={form} name="auth" />
+            <SwitchRow form={form} name="no_auth" />
+            <HostsRow form={form} />
+            <TextRow form={form} name="listen_tls" />
+            <TextRow form={form} name="cert" />
+            <TextRow form={form} name="key" />
+          </Match>
+          <Match when={tab() === "about"}>
+            <About version={props.document.version} onSignOut={props.onSignOut} />
+          </Match>
+        </Switch>
       </div>
-      <Show when={count() > 0 && props.document.writable}>
-        <div class="saving">
-          <strong role="status">{t().changed(count())}</strong>
-          <ErrorNote text={error()} />
-          <div class="buttons">
-            <Button kind="primary" busy={busy()} onClick={() => void save()}>
-              {t().save}
-            </Button>
-            <Button disabled={busy()} onClick={() => leave(discard)}>
-              {t().cancel}
-            </Button>
-          </div>
-        </div>
-      </Show>
+      <footer>
+        <ErrorNote text={error()} />
+        <span class="note" role="status">
+          {status()}
+        </span>
+        <Show when={props.document.writable}>
+          <Button disabled={count() === 0 || busy()} onClick={() => leave(discard)}>
+            {t().cancel}
+          </Button>
+          <Button kind="primary" disabled={count() === 0} busy={busy()} onClick={() => void save()}>
+            {t().save}
+          </Button>
+        </Show>
+      </footer>
     </div>
   );
 }
 
-export function Settings(): JSX.Element {
+export function Settings(props: { onClose: () => void }): JSX.Element {
   // Seldom: only a restart or another window changes them.
   const poll = createPoll(getSettings, { every: 10_000 });
   return (
-    <div class="page settings">
-      <h1>{t().title}</h1>
-      <Loaded poll={poll}>
-        {(document) => (
-          <>
-            <Banners document={document()} />
-            <Editor document={document()} refresh={poll.refresh} />
-          </>
-        )}
-      </Loaded>
-      <About version={poll.data()?.version} />
-    </div>
+    <Dialog title={t().title} class="settings" onClose={props.onClose}>
+      <Loaded poll={poll}>{(document) => <Editor document={document()} refresh={poll.refresh} onSignOut={props.onClose} />}</Loaded>
+    </Dialog>
   );
 }

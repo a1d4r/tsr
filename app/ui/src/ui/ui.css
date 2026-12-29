@@ -121,7 +121,8 @@ textarea.input {
   gap: 0.6rem;
 }
 .number .input {
-  width: 8rem;
+  width: 5rem;
+  text-align: right;
 }
 .unit {
   color: var(--muted);
@@ -180,6 +181,51 @@ textarea.input {
   cursor: default;
 }
 
+/* Every place is of one width, so nothing moves when another is chosen. */
+.choices {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--edge);
+  border-radius: 1rem;
+  background: var(--sunk);
+}
+.choices button {
+  display: grid;
+  place-items: center;
+  width: 2.7rem;
+  height: 1.35rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.7rem;
+  color: var(--accent-ink);
+  background: transparent;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.choices button[aria-checked="true"] {
+  background: var(--accent);
+}
+.choices button[aria-checked="false"]::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: var(--edge);
+}
+.choices button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+@media (max-width: 640px) {
+  .choices button {
+    width: 3.1rem;
+    height: 1.75rem;
+    border-radius: 0.9rem;
+  }
+}
+
 .menu {
   position: relative;
   min-width: 0;
@@ -230,8 +276,11 @@ textarea.input {
   opacity: 0.5;
   cursor: default;
 }
-.popup [aria-checked="false"] .icon {
+.popup [aria-checked="false"]:not(.pictured) .icon {
   visibility: hidden;
+}
+.popup .pictured[aria-checked="true"] {
+  color: var(--accent);
 }
 @media (hover: hover) {
   .popup button:hover:enabled {

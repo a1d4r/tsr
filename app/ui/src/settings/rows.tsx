@@ -1,8 +1,8 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, flush, Show } from "solid-js";
-import type { SettingKey } from "../types.ts";
-import { Button } from "../ui/button.tsx";
-import { NumberField, Slider, Switch, TextArea, TextField } from "../ui/field.tsx";
+import { createSignal, createUniqueId, flush, Show } from "solid-js";
+import type { Mode, SettingKey } from "../types.ts";
+import { IconButton } from "../ui/button.tsx";
+import { Choices, NumberField, Slider, TextArea, TextField } from "../ui/field.tsx";
 import { focusable } from "../ui/focus.ts";
 import { Icon } from "../ui/icons.tsx";
 import type { Form } from "./form.ts";
@@ -11,7 +11,8 @@ import { placeOf, sizes } from "./scale.ts";
 import { t } from "./text.ts";
 
 type NumberKey = "cache" | "read_ahead" | "preload" | "connections" | "disconnect_timeout" | "download_limit" | "upload_limit";
-type SwitchKey = "no_auth" | "dht" | "pex" | "utp" | "force_encryption";
+type SwitchKey = "no_auth" | "dht" | "pex" | "utp";
+type ModeKey = "encryption" | "ipv6";
 type TextKey =
   | "listen"
   | "listen_tls"
@@ -24,7 +25,16 @@ type TextKey =
   | "s3_prefix"
   | "s3_access_key";
 type HiddenKey = "auth" | "s3_secret_key";
-type ListKey = "hosts" | "trackers";
+
+const switches = () => [
+  { value: false, label: t().off },
+  { value: true, label: t().on },
+];
+const modes = (): ReadonlyArray<{ value: Mode; label: string }> => [
+  { value: "off", label: t().off },
+  { value: "auto", label: t().auto },
+  { value: "on", label: t().on },
+];
 
 const unitOf = (name: SettingKey): string | undefined =>
   ({ cache: t().mib, read_ahead: "%", preload: t().mib, disconnect_timeout: t().seconds, download_limit: t().kib, upload_limit: t().kib })[
@@ -36,6 +46,9 @@ function defaultText(form: Form, name: SettingKey): string {
     return t().half;
   }
   const value = form.defaultOf(name);
+  if (name === "encryption" || name === "ipv6") {
+    return modes().find((mode) => mode.value === value)?.label ?? "";
+  }
   if (value === null) {
     return { trackers: t().builtIn, download_limit: t().unlimited, upload_limit: t().unlimited }[String(name)] ?? t().unset;
   }
@@ -52,55 +65,103 @@ const isFixed = (form: Form, name: SettingKey): boolean => ["flag", "env"].inclu
 
 const isLocked = (form: Form, name: SettingKey): boolean => !form.document().writable || isFixed(form, name);
 
-/** What is known of a setting, and the way back to its default. */
+type LineProps = {
+  label: string;
+  /** Shown when asked for. */
+  hint?: string;
+  error?: string;
+  /** It was set at the start. */
+  fixed?: boolean;
+  edited?: boolean;
+  /** On a phone what it holds goes under the label. */
+  long?: boolean;
+  /** What the button that takes it back says, if there is anything to take back. */
+  reset?: string;
+  onReset?: () => void;
+  children: JSX.Element;
+};
+
+export function Line(props: LineProps): JSX.Element {
+  const [hinted, setHinted] = createSignal(false);
+  const id = createUniqueId();
+  let line: HTMLDivElement | undefined;
+  const reset = (): void => {
+    // The button goes away. Only keys need the focus back: on a phone it would open the keyboard.
+    const byKeys = document.activeElement?.matches(":focus-visible");
+    props.onReset?.();
+    flush();
+    if (byKeys && line) {
+      focusable(line.querySelector(".field") ?? line)[0]?.focus();
+    }
+  };
+  return (
+    <div ref={line} class={["setting", { long: props.long, edited: props.edited }]} role="group" aria-label={props.label}>
+      <div class="name">
+        <span>{props.label}</span>
+        <Show when={props.hint}>
+          <button
+            type="button"
+            class="button quiet square"
+            aria-label={t().explain(props.label)}
+            aria-expanded={hinted() ? "true" : "false"}
+            aria-controls={id}
+            onClick={() => setHinted(!hinted())}
+          >
+            <Icon name={props.fixed ? "lock" : "info"} />
+          </button>
+        </Show>
+      </div>
+      {props.children}
+      <Show when={props.reset}>
+        {(label) => (
+          <div class="reset">
+            <IconButton icon="reset" label={label()} onClick={reset} />
+          </div>
+        )}
+      </Show>
+      <p id={id} class="hint note" hidden={!hinted()}>
+        {props.hint}
+      </p>
+      <Show when={props.error}>
+        <p class="wrong note bad" role="alert">
+          {props.error}
+        </p>
+      </Show>
+    </div>
+  );
+}
+
+/** A setting, and the way back to its default. */
 function Row(props: {
   form: Form;
   name: SettingKey;
   label: string;
-  wide?: boolean;
+  hint: string;
+  long?: boolean;
   onReset?: () => void;
   children: JSX.Element;
 }): JSX.Element {
-  let row: HTMLDivElement | undefined;
   const setting = () => props.form.document().settings[props.name];
   const edit = () => props.form.edits()[props.name];
   const canReset = () => !isLocked(props.form, props.name) && (edit() === undefined ? setting().source === "file" : edit() !== null);
   const origin = (): string =>
     setting().source === "flag" ? t().byFlag(`--${props.name.replaceAll("_", "-")}`) : t().byVariable(`TSR_${props.name.toUpperCase()}`);
-  const reset = (): void => {
-    // The button goes away. Only keys need the focus back: on a phone it would open the keyboard.
-    const byKeys = document.activeElement?.matches(":focus-visible");
-    props.form.change(props.name, null);
-    props.onReset?.();
-    flush();
-    if (byKeys && row) {
-      focusable(row)[0]?.focus();
-    }
-  };
   return (
-    <div ref={row} class={["setting", { wide: props.wide, edited: edit() !== undefined }]} role="group" aria-label={props.label}>
+    <Line
+      label={props.label}
+      hint={isFixed(props.form, props.name) ? `${origin()} ${props.hint}` : props.hint}
+      error={errors()[props.name]}
+      fixed={isFixed(props.form, props.name)}
+      edited={edit() !== undefined}
+      long={props.long}
+      reset={canReset() ? t().resetTo(defaultText(props.form, props.name)) : undefined}
+      onReset={() => {
+        props.form.change(props.name, null);
+        props.onReset?.();
+      }}
+    >
       {props.children}
-      <div class="facts note">
-        <Show when={edit() !== undefined}>
-          <strong>{t().unsaved}</strong>
-        </Show>
-        <span>{t().byDefault(defaultText(props.form, props.name))}</span>
-        <Show when={!setting().live}>
-          <span class="tag">{t().afterRestart}</span>
-        </Show>
-        <Show when={isFixed(props.form, props.name)}>
-          <span class="origin">
-            <Icon name="lock" />
-            {origin()}
-          </span>
-        </Show>
-        <Show when={canReset()}>
-          <Button kind="quiet" onClick={reset}>
-            {t().reset}
-          </Button>
-        </Show>
-      </div>
-    </div>
+    </Line>
   );
 }
 
@@ -141,8 +202,9 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
     return t().read_aheadHint(ahead, all - ahead);
   };
   return (
-    <Row form={props.form} name={props.name} label={t()[props.name]} onReset={() => setEmptied(false)}>
+    <Row form={props.form} name={props.name} label={t()[props.name]} hint={hint()} onReset={() => setEmptied(false)}>
       <NumberField
+        bare
         slider={
           <Show when={sizesOf(props.form, props.name)}>
             {(all) => (
@@ -158,11 +220,9 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
           </Show>
         }
         label={t()[props.name]}
-        hint={hint()}
-        error={errors()[props.name]}
         disabled={isLocked(props.form, props.name)}
         unit={unitOf(props.name)}
-        placeholder={props.form.defaultOf(props.name)?.toString()}
+        placeholder={props.form.defaultOf(props.name)?.toString() ?? "∞"}
         value={value()}
         onValue={change}
       />
@@ -172,22 +232,41 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
 
 export function SwitchRow(props: { form: Form; name: SwitchKey }): JSX.Element {
   return (
-    <Row form={props.form} name={props.name} label={t()[props.name]}>
-      <Switch
-        label={t()[props.name]}
-        hint={t()[`${props.name}Hint`]}
-        checked={props.form.now(props.name)}
-        disabled={isLocked(props.form, props.name)}
-        onChange={(checked) => props.form.change(props.name, checked)}
-      />
-      <Show when={errors()[props.name]}>
-        <p class="note bad" role="alert">
-          {errors()[props.name]}
-        </p>
-      </Show>
+    <Row form={props.form} name={props.name} label={t()[props.name]} hint={t()[`${props.name}Hint`]}>
+      <div class="field">
+        <Choices
+          label={t()[props.name]}
+          options={switches()}
+          value={props.form.now(props.name)}
+          disabled={isLocked(props.form, props.name)}
+          onValue={(value) => props.form.change(props.name, value)}
+        />
+      </div>
     </Row>
   );
 }
+
+export function ModeRow(props: { form: Form; name: ModeKey }): JSX.Element {
+  return (
+    <Row form={props.form} name={props.name} label={t()[props.name]} hint={t()[`${props.name}Hint`]}>
+      <div class="field">
+        <Choices
+          label={t()[props.name]}
+          options={modes()}
+          value={props.form.now(props.name)}
+          disabled={isLocked(props.form, props.name)}
+          onValue={(value) => props.form.change(props.name, value)}
+        />
+      </div>
+    </Row>
+  );
+}
+
+const EXAMPLES: Partial<Record<TextKey, string>> = {
+  s3_endpoint: "https://",
+  s3_region: "us-east-1",
+  listen_tls: "0.0.0.0:8443",
+};
 
 export function TextRow(props: { form: Form; name: TextKey }): JSX.Element {
   const [emptied, setEmptied] = createSignal(false);
@@ -196,13 +275,12 @@ export function TextRow(props: { form: Form; name: TextKey }): JSX.Element {
     return emptied() && now === props.form.defaultOf(props.name) ? "" : (now ?? "");
   };
   return (
-    <Row form={props.form} name={props.name} label={t()[props.name]} onReset={() => setEmptied(false)}>
+    <Row form={props.form} name={props.name} label={t()[props.name]} hint={t()[`${props.name}Hint`]} long onReset={() => setEmptied(false)}>
       <TextField
+        bare
         label={t()[props.name]}
-        hint={t()[`${props.name}Hint`]}
-        error={errors()[props.name]}
         disabled={isLocked(props.form, props.name)}
-        placeholder={props.form.defaultOf(props.name) ?? undefined}
+        placeholder={props.form.defaultOf(props.name) ?? EXAMPLES[props.name]}
         value={value()}
         onValue={(next) => {
           setEmptied(next === "");
@@ -220,11 +298,10 @@ export function HiddenRow(props: { form: Form; name: HiddenKey }): JSX.Element {
   const isHidden = (): boolean => props.form.now(props.name) === HIDDEN;
   const kept = (): string => (isLocked(props.form, props.name) ? t().authSet : t()[`${props.name}Kept`]);
   return (
-    <Row form={props.form} name={props.name} label={t()[props.name]}>
+    <Row form={props.form} name={props.name} label={t()[props.name]} hint={t()[`${props.name}Hint`]} long>
       <TextField
+        bare
         label={t()[props.name]}
-        hint={t()[`${props.name}Hint`]}
-        error={errors()[props.name]}
         disabled={isLocked(props.form, props.name)}
         placeholder={isHidden() ? kept() : t()[`${props.name}Example`]}
         value={isHidden() ? "" : (props.form.now(props.name) ?? "")}
@@ -237,57 +314,69 @@ export function HiddenRow(props: { form: Form; name: HiddenKey }): JSX.Element {
   );
 }
 
-const linesOf = (text: string): Array<string> =>
+const partsOf = (text: string, end: RegExp): Array<string> =>
   text
-    .split("\n")
-    .map((line) => line.trim())
+    .split(end)
+    .map((part) => part.trim())
     .filter(Boolean);
 
-function ListField(props: { form: Form; name: ListKey }): JSX.Element {
-  // As typed: the setting itself has no empty lines, and the next one starts empty.
+/** A list as a text. As typed: the setting itself has no empty parts, and the next one starts empty. */
+function createList(form: Form, name: "hosts" | "trackers", end: RegExp, joint: string) {
   const [typed, setTyped] = createSignal("");
   const value = (): string => {
-    const now = (props.form.now(props.name) ?? []).join("\n");
-    return linesOf(typed()).join("\n") === now ? typed() : now;
+    const now = (form.now(name) ?? []).join(joint);
+    return partsOf(typed(), end).join(joint) === now ? typed() : now;
   };
-  return (
-    <TextArea
-      label={t()[props.name]}
-      hint={t()[`${props.name}Hint`]}
-      error={errors()[props.name]}
-      disabled={isLocked(props.form, props.name)}
-      rows={props.name === "trackers" ? 6 : 2}
-      value={value()}
-      onValue={(next) => {
-        setTyped(next);
-        props.form.change(props.name, linesOf(next));
-      }}
-    />
-  );
+  const change = (next: string): void => {
+    setTyped(next);
+    form.change(name, partsOf(next, end));
+  };
+  return { value, change };
 }
 
 export function HostsRow(props: { form: Form }): JSX.Element {
+  const list = createList(props.form, "hosts", /[\s,]+/, ", ");
   return (
-    <Row form={props.form} name="hosts" label={t().hosts}>
-      <ListField form={props.form} name="hosts" />
+    <Row form={props.form} name="hosts" label={t().hosts} hint={t().hostsHint} long>
+      <TextField
+        bare
+        label={t().hosts}
+        placeholder="tsr.example.com"
+        disabled={isLocked(props.form, "hosts")}
+        value={list.value()}
+        onValue={list.change}
+      />
     </Row>
   );
 }
 
 export function TrackersRow(props: { form: Form }): JSX.Element {
+  const list = createList(props.form, "trackers", /\n/, "\n");
   const own = (): boolean => props.form.now("trackers") !== null;
   return (
-    <Row form={props.form} name="trackers" label={t().ownTrackers} wide>
-      <Switch
-        label={t().ownTrackers}
-        hint={t().ownTrackersHint}
-        checked={own()}
-        disabled={isLocked(props.form, "trackers")}
-        onChange={(checked) => props.form.change("trackers", checked ? (props.form.saved("trackers") ?? []) : null)}
-      />
+    <>
+      <Row form={props.form} name="trackers" label={t().ownTrackers} hint={t().ownTrackersHint}>
+        <div class="field">
+          <Choices
+            label={t().ownTrackers}
+            options={switches()}
+            value={own()}
+            disabled={isLocked(props.form, "trackers")}
+            onValue={(on) => props.form.change("trackers", on ? (props.form.saved("trackers") ?? []) : null)}
+          />
+        </div>
+      </Row>
       <Show when={own()}>
-        <ListField form={props.form} name="trackers" />
+        <TextArea
+          bare
+          label={t().trackers}
+          hint={t().trackersHint}
+          disabled={isLocked(props.form, "trackers")}
+          rows={6}
+          value={list.value()}
+          onValue={list.change}
+        />
       </Show>
-    </Row>
+    </>
   );
 }

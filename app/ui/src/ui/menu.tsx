@@ -118,16 +118,14 @@ export function Menu(props: MenuProps): JSX.Element {
                 type="button"
                 role={item().checked === undefined ? "menuitem" : "menuitemradio"}
                 aria-checked={item().checked === undefined ? undefined : item().checked ? "true" : "false"}
-                class={{ bad: item().danger }}
+                class={{ bad: item().danger, pictured: Boolean(item().icon) }}
                 disabled={item().disabled}
                 onClick={() => {
                   close();
                   item().onSelect();
                 }}
               >
-                <Show when={item().checked === undefined} fallback={<Icon name="check" />}>
-                  <Show when={item().icon}>{(name) => <Icon name={name()} />}</Show>
-                </Show>
+                <Show when={item().icon ?? (item().checked === undefined ? undefined : "check")}>{(name) => <Icon name={name()} />}</Show>
                 {item().label}
               </button>
             )}

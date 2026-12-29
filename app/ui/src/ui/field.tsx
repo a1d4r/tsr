@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createUniqueId, flush, Show } from "solid-js";
+import { createUniqueId, flush, For, Show } from "solid-js";
 import { Menu } from "./menu.tsx";
 
 type FieldProps = {
@@ -67,9 +67,9 @@ type NumberFieldProps = FieldProps & {
   /** Whole and not negative; `null` is an empty field. */
   value: number | null;
   onValue: (value: number | null) => void;
-  /** Shown after the number. */
+  /** Shown before the number, so that all numbers end at one line. */
   unit?: string;
-  /** Another way to set it, shown above. */
+  /** Another way to set it, shown before. */
   slider?: JSX.Element;
 };
 
@@ -78,8 +78,11 @@ export function NumberField(props: NumberFieldProps): JSX.Element {
   const id = createUniqueId();
   return (
     <Frame id={id} label={props.label} bare={props.bare} hint={props.hint} error={props.error}>
-      {props.slider}
       <span class="number">
+        {props.slider}
+        <Show when={props.unit}>
+          <span class="unit">{props.unit}</span>
+        </Show>
         <input
           id={id}
           class="input"
@@ -99,9 +102,6 @@ export function NumberField(props: NumberFieldProps): JSX.Element {
             event.currentTarget.value = String(props.value ?? "");
           }}
         />
-        <Show when={props.unit}>
-          <span class="unit">{props.unit}</span>
-        </Show>
       </span>
     </Frame>
   );
@@ -187,6 +187,37 @@ export function Switch(props: SwitchProps): JSX.Element {
           {props.hint}
         </p>
       </Show>
+    </div>
+  );
+}
+
+type ChoicesProps<T> = {
+  label: string;
+  value: T;
+  options: ReadonlyArray<{ value: T; label: string }>;
+  disabled?: boolean;
+  onValue: (value: T) => void;
+};
+
+/** One of a few, all in sight. Only the chosen one says what it is. */
+export function Choices<T extends string | boolean>(props: ChoicesProps<T>): JSX.Element {
+  return (
+    <div class="choices" role="radiogroup" aria-label={props.label}>
+      <For each={props.options} keyed={(option) => option.value}>
+        {(option) => (
+          <button
+            type="button"
+            role="radio"
+            aria-checked={option().value === props.value ? "true" : "false"}
+            aria-label={option().label}
+            title={option().label}
+            disabled={props.disabled}
+            onClick={() => props.onValue(option().value)}
+          >
+            <Show when={option().value === props.value}>{option().label}</Show>
+          </button>
+        )}
+      </For>
     </div>
   );
 }

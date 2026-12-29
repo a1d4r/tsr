@@ -2,9 +2,13 @@ import { dictionary } from "./i18n.ts";
 
 export const t = dictionary(
   {
-    sections: "Разделы",
     torrents: "Раздачи",
     settings: "Настройки",
+    language: "Язык",
+    theme: "Тема",
+    system: "Как в системе",
+    light: "Светлая",
+    dark: "Тёмная",
     unsaved: "есть несохранённые",
     offline: "Нет связи",
     unreachable: "Сервер не отвечает",
@@ -30,9 +34,13 @@ export const t = dictionary(
     copyMagnet: "Скопировать магнит",
   },
   {
-    sections: "Sections",
     torrents: "Torrents",
     settings: "Settings",
+    language: "Language",
+    theme: "Theme",
+    system: "As in the system",
+    light: "Light",
+    dark: "Dark",
     unsaved: "some are not saved",
     offline: "Offline",
     unreachable: "The server does not answer",

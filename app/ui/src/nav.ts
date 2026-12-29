@@ -1,9 +1,8 @@
 import { createSignal } from "solid-js";
 
-export type Route = { page: "torrents" } | { page: "torrent"; hash: string } | { page: "settings" };
+export type Route = { page: "torrents" } | { page: "torrent"; hash: string };
 
 export const TORRENTS = "#/";
-export const SETTINGS = "#/settings";
 export const torrentHref = (hash: string): string => `#/torrent/${hash}`;
 
 export function parse(address: string): Route {
@@ -11,7 +10,7 @@ export function parse(address: string): Route {
   if (hash) {
     return { page: "torrent", hash: hash.toLowerCase() };
   }
-  return { page: address === SETTINGS ? "settings" : "torrents" };
+  return { page: "torrents" };
 }
 
 export const [route, setRoute] = createSignal<Route>(parse(globalThis.location?.hash ?? ""));

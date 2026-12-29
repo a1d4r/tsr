@@ -3,25 +3,20 @@
   z-index: 10;
   top: 0;
   display: flex;
-  align-items: stretch;
-  gap: 1.5rem;
+  align-items: center;
+  gap: 0.15rem;
   height: 3.25rem;
   padding: 0 max(1rem, calc((100vw - 90rem) / 2 + 1rem));
   border-bottom: 1px solid var(--line);
   background: var(--bg);
 }
-.brand,
-.top nav a {
+.brand {
   display: flex;
   align-items: center;
   gap: 0.45rem;
-  color: var(--muted);
-  font-weight: 550;
-  text-decoration: none;
-}
-.brand {
   color: var(--ink);
   font-weight: 700;
+  text-decoration: none;
 }
 .brand .icon {
   color: var(--accent);
@@ -30,35 +25,25 @@
 .top a:focus-visible {
   outline-offset: -4px;
 }
-.top nav {
-  display: flex;
-  gap: 0.3rem;
+.top .marked {
+  position: relative;
 }
-.top nav a {
-  padding: 0 0.7rem;
-  border-top: 2px solid transparent;
-  border-bottom: 2px solid transparent;
-}
-.top nav a[aria-current="page"] {
-  border-bottom-color: var(--accent);
-  color: var(--ink);
-}
-.top .dot {
+.dot {
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 50%;
   background: var(--warn);
 }
-@media (hover: hover) {
-  .top nav a:hover {
-    color: var(--ink);
-  }
+.top .dot {
+  position: absolute;
+  top: 0.45rem;
+  right: 0.45rem;
 }
 .offline {
   display: flex;
   align-items: center;
   gap: 0.4rem;
-  margin-left: auto;
+  margin: 0 0.6rem 0 auto;
   color: var(--warn);
   white-space: nowrap;
 }
@@ -91,17 +76,7 @@ main {
 }
 @media (max-width: 480px) {
   .top {
-    gap: 0.5rem;
     padding: 0 0.75rem;
-  }
-  .top nav {
-    gap: 0;
-  }
-  .top nav a {
-    padding: 0 0.5rem;
-  }
-  .top nav .icon {
-    display: none;
   }
   .offline span {
     position: absolute;

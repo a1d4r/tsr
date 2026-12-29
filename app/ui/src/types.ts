@@ -88,6 +88,9 @@ export type Viewed = {
   timecode: number;
 };
 
+/** Whether to use something; `auto` as far as it is possible. */
+export type Mode = "off" | "auto" | "on";
+
 export type Settings = {
   listen: string;
   listen_tls: string | null;
@@ -112,7 +115,8 @@ export type Settings = {
   dht: boolean;
   pex: boolean;
   utp: boolean;
-  force_encryption: boolean;
+  encryption: Mode;
+  ipv6: Mode;
   trackers: Array<string> | null;
   downloads: string;
   s3_endpoint: string | null;
