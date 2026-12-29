@@ -1077,6 +1077,34 @@ mod tests {
     }
 
     #[test]
+    fn descriptions_have_a_limit() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let long = "x".repeat(300 << 10);
+            let (head, body) = server.ask(form(&[("data", &long)], &show())).await;
+            assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+            assert!(json::parse(&body).unwrap().get("error").is_some());
+            let hash = "ab".repeat(20);
+            let add = |data: &str| {
+                let link = format!("magnet:?xt=urn:btih:{hash}");
+                let body = format!(r#"{{"action":"add","link":"{link}","data":"{data}"}}"#);
+                post("/torrents", &body)
+            };
+            let (head, _) = server.ask(add(&long)).await;
+            assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+            assert!(server.engine.list().is_empty());
+            let (head, _) = server.ask(add("short")).await;
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+            let set = format!(r#"{{"action":"set","hash":"{hash}","data":"{long}"}}"#);
+            let (head, _) = server.ask(post("/torrents", &set)).await;
+            assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+            let list = command(&server, "/torrents", r#"{"action":"list"}"#).await;
+            let Value::Array(list) = list else { panic!() };
+            assert_eq!(field(&list[0], "data"), "short");
+        });
+    }
+
+    #[test]
     fn a_link_to_a_file_is_fetched_once() {
         run(async {
             let server = Server::new(Directory::new(), None);

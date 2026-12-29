@@ -28,6 +28,9 @@ use crate::preload::Preload;
 const METADATA: Duration = Duration::from_secs(90);
 /// How long a site may take to give a torrent file.
 const FETCH: Duration = Duration::from_secs(60);
+/// What clients may say of one torrent, and of all: it stays in memory.
+const MAX_DETAILS: usize = 256 << 10;
+const MAX_ALL_DETAILS: usize = 64 << 20;
 const EXTENSION: &str = "torrent";
 
 /// What clients say of a torrent. `data` is theirs alone and comes back as it was.
@@ -37,6 +40,13 @@ pub struct Details {
     pub category: String,
     pub poster: String,
     pub data: String,
+}
+
+impl Details {
+    fn len(&self) -> usize {
+        let texts = [&self.title, &self.category, &self.poster, &self.data];
+        texts.iter().map(|text| text.len()).sum()
+    }
 }
 
 #[derive(Default)]
@@ -193,6 +203,20 @@ impl Library {
         }
     }
 
+    /// Whether there is room for what a client says of a torrent.
+    fn check(&self, details: &Details) -> Result<(), String> {
+        let length = details.len();
+        if length > MAX_DETAILS {
+            return Err("the description of the torrent is too long".to_string());
+        }
+        let entries = self.entries.borrow();
+        let known: usize = entries.values().map(|entry| entry.details.len()).sum();
+        match length > 0 && known + length > MAX_ALL_DETAILS {
+            true => Err("the torrents known have descriptions too long to add more".to_string()),
+            false => Ok(()),
+        }
+    }
+
     /// Adds what a link names. `details` that are not empty replace those known.
     pub async fn add_link(
         self: &Rc<Self>,
@@ -200,6 +224,7 @@ impl Library {
         details: Details,
         save: bool,
     ) -> Result<InfoHash, String> {
+        self.check(&details)?;
         let (mut magnet, mut address) = (None, None);
         let mut file = Vec::new();
         match link {
@@ -235,6 +260,7 @@ impl Library {
         details: Details,
         save: bool,
     ) -> Result<InfoHash, String> {
+        self.check(&details)?;
         let hash = self.insert(Source::File(file))?;
         self.describe(hash, details, save).await?;
         Ok(hash)
@@ -338,6 +364,7 @@ impl Library {
 
     /// Replaces the details, but for `data` that is empty.
     pub async fn set(&self, hash: &InfoHash, details: Details) -> Result<(), String> {
+        self.check(&details)?;
         let saved = self.with(hash, |entry| {
             let data = std::mem::take(&mut entry.details.data);
             entry.details = details;
@@ -396,7 +423,10 @@ impl Library {
             if entry.details.data.is_empty()
                 && let Some(files) = &entry.files
             {
-                entry.details.data = file_list(files);
+                let list = file_list(files);
+                if list.len() <= MAX_DETAILS {
+                    entry.details.data = list;
+                }
             }
             encode(&info, &trackers, entry)
         });
@@ -505,4 +535,35 @@ fn load(path: &Path) -> Result<(InfoHash, Entry), String> {
         ..Entry::default()
     };
     Ok((hash, entry))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stand::{Directory, Server, run};
+
+    #[test]
+    fn all_descriptions_together_have_a_limit() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let library = &server.app.library;
+            let details = |length| Details {
+                data: "x".repeat(length),
+                ..Details::default()
+            };
+            for at in 0..MAX_ALL_DETAILS / MAX_DETAILS {
+                assert_eq!(library.check(&details(MAX_DETAILS)), Ok(()));
+                let mut hash = [0; 20];
+                hash[..8].copy_from_slice(&at.to_be_bytes());
+                let entry = Entry {
+                    details: details(MAX_DETAILS),
+                    ..Entry::default()
+                };
+                library.entries.borrow_mut().insert(hash, entry);
+            }
+            assert!(library.check(&details(1)).is_err());
+            // Torrents nothing is said of can still be added.
+            assert_eq!(library.check(&details(0)), Ok(()));
+        });
+    }
 }
