@@ -285,10 +285,13 @@ fn write(path: &Path, old: &[u8], new: &[u8]) -> io::Result<()> {
 }
 
 /// The old bytes are only cut off once the new ones are all there, so the place of the old ones
-/// is there to put them back.
+/// is there to put them back. Until then spaces cover what is left of them: the server may be
+/// killed in between, and is to read the file at its next start.
 fn write_in_place(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).open(path)?;
-    file.write_all(bytes)?;
+    let mut covering = bytes.to_vec();
+    covering.resize(bytes.len().max(file.metadata()?.len() as usize), b' ');
+    file.write_all(&covering)?;
     file.set_len(bytes.len() as u64)?;
     file.sync_all()
 }
