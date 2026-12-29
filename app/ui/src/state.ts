@@ -17,8 +17,13 @@ export function createPoll<T>(load: () => Promise<T>, options: { every?: number;
   const [error, setError] = createSignal("");
   let timer: ReturnType<typeof setTimeout> | undefined;
   let last = 0;
+  let over = false;
 
   const refresh = async (): Promise<void> => {
+    // What was begun before the component went away may still ask.
+    if (over) {
+      return;
+    }
     clearTimeout(timer);
     last += 1;
     const turn = last;
@@ -53,6 +58,7 @@ export function createPoll<T>(load: () => Promise<T>, options: { every?: number;
     document.addEventListener("visibilitychange", seen);
     seen();
     return () => {
+      over = true;
       last += 1;
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", seen);
