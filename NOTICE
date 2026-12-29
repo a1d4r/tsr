@@ -12,12 +12,30 @@ General Public License for more details.
 You should have received a copy of the GNU General Public License along with this program (the
 file LICENSE). If not, see <https://www.gnu.org/licenses/>.
 
-TSR is an independent project, not affiliated with TorrServer. That name appears only to describe
-compatibility with its HTTP API.
+TSR takes TorrServer as its base: it does the same job for the same clients, and was started to do
+it with less processor time and memory and to be handier in places. It is a separate project, not
+affiliated with TorrServer or endorsed by its authors.
 
 
 Origin of the code
 ------------------
+
+TorrServer
+  https://github.com/YouROK/TorrServer
+  Copyright (C) 2018-2026 YouROK and the TorrServer contributors
+  GPL-3.0
+  TSR is written anew in Rust with the source of TorrServer (MatriX.153, commit 608b05e1) at hand,
+  and follows it in:
+    the HTTP API, its paths, fields and answers     app/src/{api,status,settings}.rs
+    playlists and the marks of what was watched     app/src/{playlist,viewed}.rs
+    the order and numbers of files, ported from     app/src/files.rs
+      CompareStrings, and their content types
+    titles and descriptions of torrents             app/src/library.rs
+    preloading the start and the end of a file      app/src/preload.rs
+    the window of pieces kept around each reader    crates/engine/src/cache.rs
+    what the web interface can do                   app/ui
+  The answers in app/tests/torrserver*.json were recorded from it. The BitTorrent engine under
+  TorrServer, a fork of anacrolix/torrent, is not a part of TSR.
 
 ours
   Copyright (C) 2026 Jyn
@@ -31,12 +49,10 @@ ours
     crates/engine/src/http1.rs  libs/http-client/src/http1.rs
     app/src/file.rs             libs/journal/src/journal.rs
 
-Through ours, parts of these files follow the behaviour of:
+  Some of these files were written for ours with an eye to sing-box (GPL-3.0-or-later,
+  https://github.com/SagerNet/sing-box).
 
-sing-box
-  https://github.com/SagerNet/sing-box
-  Copyright (C) 2022 by nekohasekai <contact-sagernet@sekai.icu>
-  GPL-3.0-or-later
+Through ours, the files that read HTTP, addresses and JSON follow the behaviour of:
 
 Go
   https://github.com/golang/go
