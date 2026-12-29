@@ -1031,6 +1031,34 @@ fn peers_connect_to_the_port_trackers_are_told() {
     });
 }
 
+#[test]
+fn a_tracker_that_fails_is_asked_again_soon_if_there_are_no_peers() {
+    run(async {
+        let film = film();
+        let (peer, _) = seed(&film, Manner::default()).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tracker = format!("http://{}/a", listener.local_addr().unwrap());
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(Source::File(&torrent(&film, &tracker))).unwrap();
+        drop(listener.accept().await.unwrap());
+        let (mut stream, _) = timeout(Duration::from_secs(8), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        while stream.read_u8().await.unwrap() != b'\n' {}
+        let SocketAddr::V4(peer) = peer else {
+            panic!("{peer}");
+        };
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\nd5:peers6:";
+        let body = [&peer.ip().octets()[..], &peer.port().to_be_bytes()].concat();
+        let answer = [head.as_bytes(), &body, b"e"].concat();
+        stream.write_all(&answer).await.unwrap();
+        while engine.status(&hash).unwrap().peers.connected == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    });
+}
+
 /// A tracker over UDP that knows one peer, and what it was told: the torrent and the event.
 async fn udp_tracker(peer: SocketAddr) -> (String, Rc<RefCell<Vec<(InfoHash, u8)>>>) {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();

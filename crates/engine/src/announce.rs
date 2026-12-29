@@ -31,6 +31,8 @@ const RESEND: [Duration; 3] = [
 /// What a tracker may choose for the seconds between announces.
 const INTERVAL: (u32, u32) = (60, 3600);
 const DEFAULT_INTERVAL: u32 = 1800;
+/// The same after its first failure and after the others, while there is no peer at all.
+const HURRY: (u32, u32) = (5, 10);
 /// The DHT is searched again for a torrent of fewer peers than this, after a pause that doubles
 /// from the one to the other.
 const ENOUGH: usize = 20;
@@ -85,7 +87,8 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
                     torrent.greeted(&url);
                 }
                 shared.found(id, &answer.peers, source, private);
-                answer.interval.unwrap_or(DEFAULT_INTERVAL)
+                let wait = answer.interval.unwrap_or(DEFAULT_INTERVAL);
+                wait.clamp(INTERVAL.0, INTERVAL.1)
             }
             Err(error) if error.kind() == ErrorKind::Unsupported => return,
             Err(error) => {
@@ -94,11 +97,17 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
                     eprintln!("tracker {host}: {error}");
                 }
                 failures += 1;
-                INTERVAL.0 << (failures - 1).min(5)
+                let state = shared.state.borrow();
+                let torrent = state.torrents.get(&id);
+                match torrent.is_some_and(|torrent| torrent.peers.is_empty()) {
+                    true if failures == 1 => HURRY.0,
+                    true => HURRY.1,
+                    false => INTERVAL.0 << (failures - 1).min(5),
+                }
             }
         };
         tokio::select! {
-            () = sleep(Duration::from_secs(wait.clamp(INTERVAL.0, INTERVAL.1).into())) => {}
+            () = sleep(Duration::from_secs(wait.into())) => {}
             // The DHT has shown at which port others see us.
             () = shared.udp.moved(false, announce.port) => {}
         }
