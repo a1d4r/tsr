@@ -54,18 +54,7 @@ pub struct Search {
     peers: UnboundedReceiver<SocketAddr>,
 }
 
-impl Default for Dht {
-    fn default() -> Dht {
-        Dht::new()
-    }
-}
-
 impl Dht {
-    /// With sockets of its own.
-    pub fn new() -> Dht {
-        Dht::over(Rc::default())
-    }
-
     /// With the sockets that uTP uses.
     pub fn over(udp: Rc<Udp>) -> Dht {
         Dht::with(udp, ROUTERS.map(str::to_owned).into(), is_public)
