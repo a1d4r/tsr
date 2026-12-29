@@ -102,6 +102,9 @@ async fn connect(
                 stream.set_nodelay(true)?;
                 Stream::Tcp(stream)
             }
+            true if !shared.state.borrow().limits.utp => {
+                return Err(ErrorKind::Unsupported.into());
+            }
             true => Stream::Utp(shared.utp(peer.is_ipv6())?.connect(peer).await?),
         };
         shared.reached(&ours.info_hash, peer);

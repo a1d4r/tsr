@@ -119,7 +119,7 @@ pub struct Peer {
     silent: Option<Instant>,
     /// Bytes of blocks since the last [`Peer::measure`], and per second before.
     received: u32,
-    rate: u32,
+    pub rate: u32,
     /// Bytes of blocks lately: every term of the slots counts half of the one before.
     pub given: u64,
 }
@@ -362,9 +362,14 @@ impl Swarm<'_> {
 
     /// Asks a peer for one more block. Says whether there was one for it.
     fn ask(&mut self, id: PeerId) -> bool {
-        let Some(peer) = self.peers.get(&id) else {
+        let Some(peer) = self.peers.get_mut(&id) else {
             return false;
         };
+        if self.cache.allowance.is_spent() {
+            peer.starved = true;
+            return false;
+        }
+        let peer = &self.peers[&id];
         let (torrent, cache, due) = (self.torrent, &*self.cache, peer.due(self.now));
         // Whether another peer will do, one that is `faster` or any.
         let elsewhere = |piece, faster: bool| {

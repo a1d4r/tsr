@@ -108,6 +108,11 @@ impl Endpoint {
         incoming
     }
 
+    /// Takes no more connections. Those there are stay.
+    pub fn stop_listening(&self) {
+        self.0.incoming.take();
+    }
+
     /// Whether peers can connect.
     pub fn is_listening(&self) -> bool {
         let incoming = self.0.incoming.borrow();

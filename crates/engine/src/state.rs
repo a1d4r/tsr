@@ -22,13 +22,12 @@ use crate::connect::{Met, Way};
 use crate::dht::{Dht, Udp};
 use crate::metadata::Metadata;
 use crate::queue::{Ports, Source};
+use crate::quota::Quota;
 use crate::schedule::{MAX_SPARE, Order, Peer, Peers, Swarm};
 use crate::transport::Transport;
-use crate::upload::{Quota, TERM, Upload};
-use crate::{Config, InfoHash, announce, incoming, peer};
+use crate::upload::{TERM, Upload};
+use crate::{Config, InfoHash, Limits, announce, incoming, peer};
 
-/// Connections to peers for one torrent, those being made included.
-const MAX_PEERS: usize = 50;
 /// With fewer peers than this there may be twice as many connections being made: most addresses are
 /// dead, and a player that has just come waits for the first that is not.
 const FEW: usize = 10;
@@ -51,11 +50,10 @@ const HURRY: u32 = 3;
 const REST: Duration = Duration::from_secs(60);
 /// A peer that chokes us for this long gives its place to an address not tried yet.
 const CHOKED: Duration = Duration::from_secs(60);
-/// A torrent nobody reads or asks about is closed after this long.
-const UNUSED: Duration = Duration::from_secs(30);
 /// With more torrents open than this those nobody reads are closed sooner. A process may often have
-/// no more than 1024 files, and each torrent takes up to 2 * [`MAX_PEERS`].
+/// no more than 1024 files, and each torrent takes up to 2 * [`Limits::connections`] of these.
 const MAX_OPEN: usize = 8;
+const MAX_FILES: usize = 800;
 /// Trackers asked at a time, for all torrents together.
 const MAX_ANNOUNCES: usize = 64;
 /// The same of one torrent, so that those that hang keep nobody else waiting.
@@ -75,7 +73,7 @@ pub struct Shared {
     pub peer_id: [u8; 20],
     pub loopback: bool,
     /// Trackers to ask about torrents that are not private.
-    trackers: Vec<String>,
+    trackers: RefCell<Vec<String>>,
     pub announces: Semaphore,
     pub dht: Dht,
     pub udp: Rc<Udp>,
@@ -86,6 +84,7 @@ pub struct Shared {
 }
 
 pub struct State {
+    pub limits: Limits,
     pub cache: Cache,
     pub torrents: BTreeMap<TorrentId, Torrent>,
     pub quota: Quota,
@@ -222,11 +221,15 @@ impl Shared {
                 [random() as usize % 64];
         }
         let udp = Rc::<Udp>::default();
+        let limits = config.limits;
+        let mut cache = Cache::new(limits.cache);
+        cache.allowance = Quota::new(limits.download);
         Rc::new(Shared {
             state: RefCell::new(State {
-                cache: Cache::new(config.cache),
+                limits,
+                cache,
                 torrents: BTreeMap::new(),
-                quota: Quota::new(config.upload_limit),
+                quota: Quota::new(limits.upload),
                 last_torrent: 0,
                 last_peer: 0,
                 last_attempt: 0,
@@ -235,7 +238,7 @@ impl Shared {
             scratch: RefCell::new(vec![0; peer::SCRATCH].into_boxed_slice()),
             peer_id,
             loopback: config.allow_loopback,
-            trackers: config.trackers,
+            trackers: RefCell::new(config.trackers),
             announces: Semaphore::new(MAX_ANNOUNCES),
             dht: Dht::over(Rc::clone(&udp)),
             udp,
@@ -254,6 +257,116 @@ impl Shared {
         let endpoint = self.udp.open(v6)?;
         *socket = Some(Rc::clone(&endpoint));
         Ok(endpoint)
+    }
+
+    /// Takes connections of peers.
+    fn listen(self: &Rc<Shared>) {
+        for v6 in [false, true] {
+            if let Ok(socket) = self.utp(v6)
+                && !socket.is_listening()
+            {
+                spawn_local(incoming::run(Rc::clone(self), socket.listen()));
+            }
+        }
+    }
+
+    /// The port at which peers can connect to us, if any.
+    pub fn port(&self) -> Option<u16> {
+        self.utp.borrow()[0].as_ref()?;
+        self.udp.port(false)
+    }
+
+    pub fn configure(self: &Rc<Shared>, limits: Limits) {
+        let now = Instant::now();
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        let old = std::mem::replace(&mut state.limits, limits);
+        if limits.cache != old.cache {
+            state.cache.resize(limits.cache);
+            let mut large = Vec::new();
+            for (&id, torrent) in state.torrents.iter().filter(|(_, torrent)| torrent.open) {
+                if let Some(info) = &torrent.info
+                    && let Err(error) = state.cache.fits(info)
+                {
+                    eprintln!("{} is closed: {error}", torrent.name);
+                    large.push(id);
+                }
+            }
+            for id in large {
+                self.close(state, id);
+            }
+        }
+        if limits.upload != old.upload {
+            state.limit_upload(limits.upload);
+        }
+        if limits.download != old.download {
+            state.cache.allowance = Quota::new(limits.download);
+        }
+        if !limits.utp {
+            for socket in self.utp.take().into_iter().flatten() {
+                // The DHT may go on using it.
+                socket.stop_listening();
+            }
+        } else if state.torrents.values().any(|torrent| torrent.open) {
+            self.listen();
+        }
+        for (&id, torrent) in &mut state.torrents {
+            if !torrent.open {
+                continue;
+            }
+            if limits.download.unwrap_or(u64::MAX) < old.download.unwrap_or(u64::MAX) {
+                // What was asked for before would still come at full speed.
+                torrent.swarm(id, &mut state.cache, now).cancel(true);
+            }
+            if !limits.utp {
+                torrent.leave_utp(id, &mut state.cache, now);
+            }
+            torrent.shed(id, limits.connections, &mut state.cache, now);
+            if limits.dht {
+                self.search(torrent, id);
+            } else if let Some(search) = torrent.search.take() {
+                search.abort();
+            }
+            torrent.send();
+        }
+        state.plan(now);
+    }
+
+    /// Looks for the peers of an open torrent in the DHT.
+    fn search(self: &Rc<Shared>, torrent: &mut Torrent, id: TorrentId) {
+        // Test stands have no part in the DHT.
+        if !self.loopback && !torrent.is_private() && torrent.search.is_none() {
+            let task = announce::search(Rc::clone(self), id, torrent.hash);
+            torrent.search = Some(spawn_local(task).abort_handle());
+        }
+    }
+
+    pub fn set_trackers(self: &Rc<Shared>, trackers: Vec<String>) {
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        for (&id, torrent) in &mut state.torrents {
+            if torrent.is_private() {
+                continue;
+            }
+            let announce = torrent.announce(self, &state.cache, id);
+            let gone = |tracker: &mut Tracker| {
+                tracker.source == Source::Retracker && !trackers.contains(&tracker.url)
+            };
+            for mut tracker in torrent.trackers.extract_if(.., gone) {
+                tracker.stop(self, announce);
+            }
+            for url in &trackers {
+                if torrent.trackers.iter().any(|tracker| tracker.url == *url) {
+                    continue;
+                }
+                let mut tracker = Tracker::new(url, Source::Retracker);
+                if torrent.open {
+                    tracker.start(self, id);
+                }
+                torrent.trackers.push(tracker);
+            }
+        }
+        self.trackers.replace(trackers);
     }
 
     /// Runs the clock while a torrent is open.
@@ -282,18 +395,18 @@ impl Shared {
         }
         state.refill();
         let mut unused = Vec::new();
-        for (&id, torrent) in &mut state.torrents {
-            if !torrent.open {
+        for id in state.by_need() {
+            let Some(torrent) = state.torrents.get_mut(&id) else {
                 continue;
-            }
+            };
             if state.cache.readers(id).next().is_some() {
                 torrent.used = now;
-            } else if now.saturating_duration_since(torrent.used) > UNUSED {
+            } else if now.saturating_duration_since(torrent.used) > state.limits.idle {
                 unused.push(id);
                 continue;
             }
             let mut gone = torrent.swarm(id, &mut state.cache, now).tick();
-            gone.extend(torrent.useless(now));
+            gone.extend(torrent.useless(state.limits.connections, now));
             for peer in gone {
                 torrent.disconnect(id, peer, &mut state.cache, now);
             }
@@ -317,7 +430,8 @@ impl Shared {
                 Some(_) => torrent.peers.values().all(|peer| peer.choked) && state.cache.lacks(id),
                 None => !torrent.metadata.is_coming(),
             };
-            self.connect(torrent, id, &mut state.last_attempt, hurry, now);
+            let most = state.limits.connections;
+            self.connect(torrent, id, most, &mut state.last_attempt, hurry, now);
         }
         if state.ticks.is_multiple_of(SECOND) {
             state.cache.measure();
@@ -336,26 +450,20 @@ impl Shared {
         if std::mem::replace(&mut torrent.open, true) {
             return;
         }
-        for v6 in [false, true] {
-            if let Ok(socket) = self.utp(v6)
-                && !socket.is_listening()
-            {
-                spawn_local(incoming::run(Rc::clone(self), socket.listen()));
-            }
+        if state.limits.utp {
+            self.listen();
         }
         if let Some(info) = &torrent.info {
             state.cache.insert(id, Rc::clone(info));
         }
         for tracker in &mut torrent.trackers {
-            let task = announce::run(Rc::clone(self), id, tracker.url.clone(), tracker.source);
-            tracker.task = Some(spawn_local(task).abort_handle());
+            tracker.start(self, id);
         }
-        // Test stands have no part in the DHT.
-        if !self.loopback && !torrent.is_private() {
-            let task = announce::search(Rc::clone(self), id, torrent.hash);
-            torrent.search = Some(spawn_local(task).abort_handle());
+        if state.limits.dht {
+            self.search(torrent, id);
         }
-        self.connect(torrent, id, &mut state.last_attempt, false, now);
+        let most = state.limits.connections;
+        self.connect(torrent, id, most, &mut state.last_attempt, false, now);
         self.opened.notify_one();
         self.close_idle(state, id);
     }
@@ -363,9 +471,10 @@ impl Shared {
     /// Closes the torrents that were of no use to anyone for longest if too many are open, but not
     /// `latest`.
     fn close_idle(self: &Rc<Shared>, state: &mut State, latest: TorrentId) {
+        let most = MAX_FILES / (2 * state.limits.connections).max(1);
         loop {
             let open = state.torrents.iter().filter(|(_, torrent)| torrent.open);
-            if open.clone().count() <= MAX_OPEN {
+            if open.clone().count() <= most.clamp(1, MAX_OPEN) {
                 return;
             }
             let idle =
@@ -489,7 +598,8 @@ impl Shared {
             }
         }
         if torrent.open {
-            self.connect(torrent, id, &mut state.last_attempt, false, now);
+            let most = state.limits.connections;
+            self.connect(torrent, id, most, &mut state.last_attempt, false, now);
         }
     }
 
@@ -499,6 +609,7 @@ impl Shared {
         self: &Rc<Shared>,
         torrent: &mut Torrent,
         id: TorrentId,
+        most: usize,
         attempts: &mut u64,
         hurry: bool,
         now: Instant,
@@ -506,9 +617,9 @@ impl Shared {
         if torrent.has_enough() {
             return;
         }
-        let limit = match torrent.peers.len() < FEW {
-            true => 2 * MAX_PEERS,
-            false => MAX_PEERS,
+        let limit = match torrent.peers.len() < FEW.min(most / 2) {
+            true => 2 * most,
+            false => most,
         };
         let room = limit.saturating_sub(torrent.busy());
         if room == 0 {
@@ -545,7 +656,7 @@ impl Shared {
         let Some(torrent) = state.torrents.get_mut(&id).filter(|torrent| torrent.open) else {
             return;
         };
-        let full = torrent.links.len() >= MAX_PEERS;
+        let full = torrent.links.len() >= state.limits.connections;
         let Some(address) = torrent.addresses.get_mut(&peer) else {
             return;
         };
@@ -610,7 +721,7 @@ impl Shared {
             return;
         };
         // It has shown that it is alive, so it does not wait for those that are being called.
-        if !rules.allow(peer.ip()) || torrent.links.len() >= MAX_PEERS {
+        if !rules.allow(peer.ip()) || torrent.links.len() >= state.limits.connections {
             return;
         }
         if !torrent.addresses.contains_key(&peer) {
@@ -653,16 +764,11 @@ impl State {
         let mut own: Vec<_> = tiers.iter().flatten().cloned().collect();
         own.sort_unstable();
         own.dedup();
-        let tracker = |url: &String, source| Tracker {
-            url: url.clone(),
-            source,
-            told: false,
-            task: None,
-        };
-        let others = shared.trackers.iter();
+        let others = shared.trackers.borrow();
+        let others = others.iter();
         let others = others.filter(|url| !private && !own.contains(url));
-        let others = others.map(|url| tracker(url, Source::Retracker));
-        let trackers = own.iter().map(|url| tracker(url, Source::Tracker));
+        let others = others.map(|url| Tracker::new(url, Source::Retracker));
+        let trackers = own.iter().map(|url| Tracker::new(url, Source::Tracker));
         let trackers = trackers.chain(others).collect();
         let (info, info_bytes) = info.unzip();
         let torrent = Torrent {
@@ -719,10 +825,10 @@ impl State {
         if shift == Shift::default() {
             return;
         }
-        for (&id, torrent) in &mut self.torrents {
-            if !torrent.open {
+        for id in self.by_need() {
+            let Some(torrent) = self.torrents.get_mut(&id) else {
                 continue;
-            }
+            };
             let mut swarm = torrent.swarm(id, &mut self.cache, now);
             if shift.dropped || shift.jumped {
                 swarm.cancel(shift.jumped);
@@ -730,6 +836,15 @@ impl State {
             swarm.fill_all();
             torrent.send();
         }
+    }
+
+    /// The open torrents, first those whose readers wait: what may be asked for is theirs before
+    /// others fetch ahead.
+    fn by_need(&self) -> Vec<TorrentId> {
+        let open = self.torrents.iter().filter(|(_, torrent)| torrent.open);
+        let mut ids: Vec<_> = open.map(|(&id, _)| id).collect();
+        ids.sort_by_cached_key(|&id| !self.cache.hungry(id));
+        ids
     }
 
     /// Adds a connected peer.
@@ -741,7 +856,11 @@ impl State {
         link: Rc<Transport>,
     ) -> Option<PeerId> {
         let torrent = self.torrents.get_mut(&id)?;
-        if !torrent.open || torrent.peers.len() >= MAX_PEERS {
+        // The limits may have changed while it was called.
+        if !torrent.open
+            || torrent.peers.len() >= self.limits.connections
+            || way.utp && !self.limits.utp
+        {
             return None;
         }
         let entry = torrent.addresses.get_mut(&address)?;
@@ -801,6 +920,20 @@ impl State {
 }
 
 impl Tracker {
+    fn new(url: &str, source: Source) -> Tracker {
+        Tracker {
+            url: url.to_owned(),
+            source,
+            told: false,
+            task: None,
+        }
+    }
+
+    fn start(&mut self, shared: &Rc<Shared>, id: TorrentId) {
+        let task = announce::run(Rc::clone(shared), id, self.url.clone(), self.source);
+        self.task = Some(spawn_local(task).abort_handle());
+    }
+
     /// Says goodbye if it was greeted.
     fn stop(&mut self, shared: &Rc<Shared>, announce: Announce) {
         if let Some(task) = self.task.take() {
@@ -889,8 +1022,8 @@ impl Torrent {
     }
 
     /// The peers to leave because they have choked us for long and addresses not tried yet wait
-    /// for their places. Not those that we give to.
-    pub fn useless(&self, now: Instant) -> Vec<PeerId> {
+    /// for their places, of which there are `most`. Not those that we give to.
+    pub fn useless(&self, most: usize, now: Instant) -> Vec<PeerId> {
         if self.has_enough() {
             return Vec::new();
         }
@@ -910,7 +1043,7 @@ impl Torrent {
         }
         let addresses = self.addresses.values();
         let new = addresses.filter(|address| address.failures == 0 && address.is_due(false, now));
-        let wanted = (self.busy() + new.count()).saturating_sub(MAX_PEERS);
+        let wanted = (self.busy() + new.count()).saturating_sub(most);
         useless.sort_unstable_by(|a, b| b.cmp(a));
         useless.into_iter().take(wanted).map(|(_, id)| id).collect()
     }
@@ -931,6 +1064,32 @@ impl Torrent {
             }
         }
         cache.distrust(id, peer);
+    }
+
+    /// Leaves the peers of least use until there are no more than `most`.
+    fn shed(&mut self, id: TorrentId, most: usize, cache: &mut Cache, now: Instant) {
+        let peers = self.peers.iter();
+        let mut peers: Vec<_> = peers
+            .map(|(&id, peer)| (!peer.choked, peer.rate, id))
+            .collect();
+        peers.sort_unstable();
+        let excess = peers.len().saturating_sub(most);
+        for (.., peer) in peers.into_iter().take(excess) {
+            self.disconnect(id, peer, cache, now);
+        }
+    }
+
+    /// Leaves the peers connected over uTP. They may be reached over TCP later.
+    fn leave_utp(&mut self, id: TorrentId, cache: &mut Cache, now: Instant) {
+        let mut peers = Vec::new();
+        for address in self.addresses.values_mut() {
+            if address.way.take_if(|way| way.utp).is_some() {
+                peers.push(address.id);
+            }
+        }
+        for peer in peers {
+            self.disconnect(id, peer, cache, now);
+        }
     }
 
     /// Leaves a peer: it was no good, and others go before it from now on. Its task ends only when
@@ -1014,6 +1173,9 @@ mod tests {
 
     use super::*;
 
+    const PEERS: usize = 50;
+    const IDLE: Duration = Duration::from_secs(30);
+
     fn torrent() -> (Rc<Shared>, TorrentId) {
         let info = Info {
             name: String::new(),
@@ -1024,10 +1186,12 @@ mod tests {
             private: false,
         };
         let shared = Shared::new(Config {
-            cache: 1 << 20,
+            limits: Limits {
+                cache: 1 << 20,
+                ..Limits::default()
+            },
             allow_loopback: true,
             trackers: Vec::new(),
-            upload_limit: None,
         });
         let mut state = shared.state.borrow_mut();
         let id = state.add(
@@ -1095,7 +1259,7 @@ mod tests {
             let liars = at_host(torrent);
             assert_eq!(liars.len(), MAX_PORTS);
             torrent.open = true;
-            shared.connect(torrent, id, &mut 0, false, Instant::now());
+            shared.connect(torrent, id, PEERS, &mut 0, false, Instant::now());
             let busy = torrent.busy();
             torrent.ban(id, liars[0], cache, Instant::now());
             assert_eq!(at_host(torrent), []);
@@ -1147,12 +1311,12 @@ mod tests {
             let reader = state.cache.open(id, 0..1, 1);
             drop(state);
             let is_open = || shared.state.borrow().torrents[&id].open;
-            shared.tick(now + UNUSED * 2);
+            shared.tick(now + IDLE * 2);
             assert!(is_open(), "somebody reads it");
             shared.state.borrow_mut().cache.close(reader);
-            shared.tick(now + UNUSED * 3);
+            shared.tick(now + IDLE * 3);
             assert!(is_open());
-            shared.tick(now + UNUSED * 3 + TICK);
+            shared.tick(now + IDLE * 3 + TICK);
             assert!(!is_open());
         };
         LocalSet::new().run_until(test).await;
@@ -1200,6 +1364,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn without_utp_and_the_dht_there_is_no_socket() {
+        let test = async {
+            let (shared, id) = torrent();
+            let on = Limits::default();
+            let off = Limits {
+                utp: false,
+                dht: false,
+                ..on
+            };
+            let searches = || shared.state.borrow().torrents[&id].search.is_some();
+            shared.configure(off);
+            shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+            assert_eq!((shared.udp.port(false), searches()), (None, false));
+            shared.configure(on);
+            assert!(shared.port().is_some());
+            let incoming = shared.udp.open(false).unwrap();
+            assert!(incoming.is_listening());
+            shared.configure(off);
+            assert_eq!(shared.port(), None);
+            // As the DHT would hold it.
+            assert!(!incoming.is_listening());
+            drop(incoming);
+            assert_eq!(shared.udp.port(false), None);
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
+    async fn the_dht_and_trackers_come_and_go() {
+        let test = async {
+            let (shared, id) = torrent();
+            let mut shared = Rc::into_inner(shared).unwrap();
+            shared.loopback = false;
+            let shared = Rc::new(shared);
+            let limits = |dht| Limits {
+                dht,
+                ..Limits::default()
+            };
+            shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+            // No task gets to run here, so nobody is really asked.
+            for dht in [false, true, false] {
+                shared.configure(limits(dht));
+                assert_eq!(shared.state.borrow().torrents[&id].search.is_some(), dht);
+            }
+            for urls in [&["udp://a:1", "udp://b:1"][..], &["udp://b:1"], &[]] {
+                shared.set_trackers(urls.iter().map(ToString::to_string).collect());
+                let state = shared.state.borrow();
+                let trackers = state.torrents[&id].trackers.iter();
+                assert!(trackers.clone().all(|tracker| tracker.task.is_some()));
+                assert!(
+                    trackers
+                        .map(|tracker| &tracker.url[..])
+                        .eq(urls.iter().copied())
+                );
+            }
+            shared.close(&mut shared.state.borrow_mut(), id);
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
     async fn we_call_ourselves_only_once() {
         let test = async {
             let (shared, id) = torrent();
@@ -1213,7 +1438,7 @@ mod tests {
             };
             tokio::time::timeout(REST, left).await.unwrap();
             let state = shared.state.borrow();
-            let later = Instant::now() + UNUSED * 100;
+            let later = Instant::now() + IDLE * 100;
             assert!(!state.torrents[&id].addresses[&us].is_due(true, later));
             assert!(state.torrents[&id].links.is_empty());
         };
@@ -1236,7 +1461,7 @@ mod tests {
                     peer.choked = false;
                 }
                 torrent.paused = paused;
-                shared.connect(torrent, id, &mut 0, false, Instant::now());
+                shared.connect(torrent, id, PEERS, &mut 0, false, Instant::now());
                 let called = torrent.busy();
                 torrent.addresses.values_mut().for_each(|a| a.task = None);
                 called
@@ -1251,7 +1476,7 @@ mod tests {
     #[test]
     fn peers_that_choke_for_long_make_room() {
         let (shared, id) = torrent();
-        let addresses: Vec<_> = (0..MAX_PEERS + 1).map(address).collect();
+        let addresses: Vec<_> = (0..PEERS + 1).map(address).collect();
         shared.found(id, &addresses, Source::Dht, false);
         let mut state = shared.state.borrow_mut();
         let State {
@@ -1263,20 +1488,20 @@ mod tests {
         torrent.swarm(id, cache, now).tick();
         torrent.peers.insert(3, Peer::default());
         torrent.swarm(id, cache, now + CHOKED / 2).tick();
-        assert_eq!(torrent.useless(now + CHOKED / 2), []);
+        assert_eq!(torrent.useless(PEERS, now + CHOKED / 2), []);
         // There is one address more than places.
-        assert_eq!(torrent.useless(now + CHOKED * 2), [7]);
+        assert_eq!(torrent.useless(PEERS, now + CHOKED * 2), [7]);
         torrent.swarm(id, cache, now + CHOKED).unchoke(7);
-        assert_eq!(torrent.useless(now + CHOKED * 2), [3]);
+        assert_eq!(torrent.useless(PEERS, now + CHOKED * 2), [3]);
         // Nobody would be called to the place of one that left.
         for peer in 100..100 + ENOUGH as PeerId {
             torrent.peers.insert(peer, Peer::default());
             torrent.swarm(id, cache, now).unchoke(peer);
         }
-        assert_eq!(torrent.useless(now + CHOKED * 2), []);
+        assert_eq!(torrent.useless(PEERS, now + CHOKED * 2), []);
         torrent.peers.retain(|&peer, _| peer < 100);
         torrent.addresses.pop_first();
-        assert_eq!(torrent.useless(now + CHOKED * 2), []);
+        assert_eq!(torrent.useless(PEERS, now + CHOKED * 2), []);
     }
 
     #[test]
