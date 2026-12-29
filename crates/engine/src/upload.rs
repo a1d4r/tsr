@@ -326,12 +326,11 @@ mod tests {
         assert_eq!(left(&state), length);
     }
 
-    #[tokio::test]
-    async fn slots_go_to_the_generous_and_one_by_lot() {
-        let (shared, id) = torrent();
+    /// Connects so many peers.
+    async fn join(shared: &Rc<Shared>, id: TorrentId, count: u16) -> Vec<PeerId> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let addresses = (1..=8).map(|port| SocketAddr::from(([127, 0, 0, 1], port)));
+        let addresses = (1..=count).map(|port| SocketAddr::from(([127, 0, 0, 1], port)));
         // Closed, so that nobody connects to them.
         shared
             .state
@@ -343,7 +342,7 @@ mod tests {
         let peers: Vec<_> = addresses.clone().collect();
         shared.found(id, &peers, Source::Tracker, false);
         let mut streams = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..count {
             streams.push(TcpStream::connect(address).await.unwrap());
         }
         let mut state = shared.state.borrow_mut();
@@ -357,6 +356,14 @@ mod tests {
             let transport = Rc::new(Transport::new(Stream::Tcp(stream)));
             ids.push(state.join(id, peer, way, transport).unwrap());
         }
+        ids
+    }
+
+    #[tokio::test]
+    async fn slots_go_to_the_generous_and_one_by_lot() {
+        let (shared, id) = torrent();
+        let ids = join(&shared, id, 8).await;
+        let mut state = shared.state.borrow_mut();
         let torrent = state.torrents.get_mut(&id).unwrap();
         let let_in = |torrent: &Torrent| -> Vec<PeerId> {
             let links = torrent.links.iter();
@@ -395,5 +402,30 @@ mod tests {
         torrent.links.get_mut(&ids[7]).unwrap().upload.interested = false;
         torrent.review();
         assert!(!let_in(torrent).contains(&ids[7]));
+    }
+
+    #[tokio::test]
+    async fn peers_that_are_given_blocks_stay() {
+        let (shared, id) = torrent();
+        let ids = join(&shared, id, 2).await;
+        let new: Vec<_> = (0..60).map(|at| ([127, 0, 1, at], 9).into()).collect();
+        shared
+            .state
+            .borrow_mut()
+            .torrents
+            .get_mut(&id)
+            .unwrap()
+            .open = false;
+        shared.found(id, &new, Source::Dht, false);
+        let mut state = shared.state.borrow_mut();
+        let State {
+            torrents, cache, ..
+        } = &mut *state;
+        let torrent = torrents.get_mut(&id).unwrap();
+        let now = Instant::now();
+        torrent.swarm(id, cache, now).tick();
+        torrent.interested(ids[1]);
+        let later = now + std::time::Duration::from_secs(100);
+        assert_eq!(torrent.useless(later), [ids[0]]);
     }
 }

@@ -868,15 +868,22 @@ impl Torrent {
     }
 
     /// The peers to leave because they have choked us for long and addresses not tried yet wait
-    /// for their places.
-    fn useless(&self, now: Instant) -> Vec<PeerId> {
+    /// for their places. Not those that we give to.
+    pub fn useless(&self, now: Instant) -> Vec<PeerId> {
+        if self.has_enough() {
+            return Vec::new();
+        }
         let choked = |(&id, peer): (&PeerId, &Peer)| (peer.choked_for(now), id);
         let mut useless: Vec<_> = self.peers.iter().map(choked).collect();
         // Nobody else would tell of peers that have come since.
         let mut tellers = self.links.iter().filter(|(_, link)| link.told.is_some());
         let last = tellers.next().filter(|_| tellers.next().is_none());
         let last = last.map(|(&id, _)| id);
-        useless.retain(|&(time, id)| time >= CHOKED && Some(id) != last);
+        let given = |id| {
+            let link = self.links.get(&id);
+            link.is_some_and(|link| !link.upload.choked)
+        };
+        useless.retain(|&(time, id)| time >= CHOKED && Some(id) != last && !given(id));
         if useless.is_empty() {
             return Vec::new();
         }
@@ -1117,6 +1124,13 @@ mod tests {
         assert_eq!(torrent.useless(now + CHOKED * 2), [7]);
         torrent.swarm(id, cache, now + CHOKED).unchoke(7);
         assert_eq!(torrent.useless(now + CHOKED * 2), [3]);
+        // Nobody would be called to the place of one that left.
+        for peer in 100..100 + ENOUGH as PeerId {
+            torrent.peers.insert(peer, Peer::default());
+            torrent.swarm(id, cache, now).unchoke(peer);
+        }
+        assert_eq!(torrent.useless(now + CHOKED * 2), []);
+        torrent.peers.retain(|&peer, _| peer < 100);
         torrent.addresses.pop_first();
         assert_eq!(torrent.useless(now + CHOKED * 2), []);
     }
