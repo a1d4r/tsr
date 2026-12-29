@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, flush, For, Show, untrack } from "solid-js";
 import { baseName, streamUrl } from "../api.ts";
-import { size } from "../format.ts";
+import { clock, size } from "../format.ts";
 import type { TorrentFile } from "../types.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { copyAndTell } from "../ui/copy.ts";
@@ -44,7 +44,8 @@ function Parts<T>(props: { items: ReadonlyArray<T>; children: (item: T) => JSX.E
 type FilesProps = {
   hash: string;
   folders: ReadonlyArray<Folder>;
-  viewed: ReadonlySet<number>;
+  /** Where the files watched were left, by their ids. */
+  viewed: ReadonlyMap<number, number>;
   /** The file to go on with. */
   next?: TorrentFile;
   onOpen: (file: TorrentFile, play: boolean) => void;
@@ -68,7 +69,10 @@ function Row(props: { file: TorrentFile; list: FilesProps }): JSX.Element {
       </Show>
       <button type="button" class="name" onClick={() => props.list.onOpen(props.file, false)}>
         <span>{baseName(props.file.path)}</span>
-        <span class="muted">{size(props.file.length ?? 0)}</span>
+        <span class="muted">
+          <Show when={props.list.viewed.get(props.file.id)}>{(time) => <>{t().leftAt(clock(time()))} · </>}</Show>
+          {size(props.file.length ?? 0)}
+        </span>
       </button>
       <Show when={playsHere(props.file.path)} fallback={<span class="kind" />}>
         <IconButton icon="play" label={t().watchHere} onClick={() => props.list.onOpen(props.file, true)} />

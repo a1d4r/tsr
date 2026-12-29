@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { baseName, errorMessage, playlistUrl, preloadFile, streamUrl } from "../api.ts";
+import { clock } from "../format.ts";
 import { stateOf } from "../torrent.ts";
 import type { Torrent, TorrentFile } from "../types.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
@@ -9,44 +10,115 @@ import { Dialog } from "../ui/dialog.tsx";
 import { focusable } from "../ui/focus.ts";
 import { notify, notifyError } from "../ui/notice.tsx";
 import { ErrorNote } from "../ui/status.tsx";
-import { extension, kind, players, playsHere } from "./media.ts";
+import { extension, kind, players, playsHere, resumeAt } from "./media.ts";
 import { t } from "./text.ts";
 
 // How remotes of TV sets name the button that leaves.
 const BACK = new Set(["BrowserBack", "GoBack", "XF86Back"]);
 
-function Video(props: { src: string; onError: () => void; onBelow: () => void }): JSX.Element {
+/** How often the place is kept while a film goes on, in seconds. */
+const KEEP = 15;
+
+type VideoProps = {
+  src: string;
+  /** Where it was left. */
+  time: number;
+  onTime: (seconds: number, parting: boolean) => void;
+  onError: () => void;
+  onBelow: () => void;
+};
+
+function Video(props: VideoProps): JSX.Element {
   let video: HTMLVideoElement | undefined;
+  // Where it was left when it was opened: `time` follows what is kept.
+  const start = untrack(() => props.time);
+  const [resumed, setResumed] = createSignal(0);
+  /** The place kept last; none until the film is where it was left. */
+  let kept: number | undefined;
+  const keep = (parting = false): void => {
+    if (video === undefined || kept === undefined) {
+      return;
+    }
+    const place = resumeAt(video.currentTime, video.duration);
+    if (Math.abs(place - kept) >= 1) {
+      kept = place;
+      props.onTime(place, parting);
+    }
+  };
+  const leave = (): void => keep(true);
   onSettled(() => {
     const shown = video;
     shown?.focus();
+    window.addEventListener("pagehide", leave);
     return () => {
+      window.removeEventListener("pagehide", leave);
+      leave();
+      // Without its film the player goes back to 0 and says so.
+      kept = undefined;
       // Taken off the page it would go on loading, and the server would keep reading for it.
       shown?.removeAttribute("src");
       shown?.load();
     };
   });
   return (
-    <video
-      ref={video}
-      class="player"
-      src={props.src}
-      controls
-      autoplay
-      playsinline
-      onError={() => {
-        if (video?.hasAttribute("src")) {
-          props.onError();
-        }
-      }}
-      onKeyDown={(event) => {
-        // The player keeps the arrows, and a remote has nothing else to leave it with.
-        if (event.key === "ArrowDown" && document.documentElement.dataset.tv !== undefined) {
-          event.preventDefault();
-          props.onBelow();
-        }
-      }}
-    />
+    <>
+      <video
+        ref={video}
+        class="player"
+        src={props.src}
+        controls
+        autoplay
+        playsinline
+        onLoadedMetadata={() => {
+          if (video && kept === undefined) {
+            const place = resumeAt(start, video.duration);
+            if (place > 0) {
+              video.currentTime = place;
+              setResumed(place);
+            }
+            kept = start;
+          }
+        }}
+        onTimeUpdate={() => {
+          if (video && kept !== undefined && Math.abs(video.currentTime - kept) >= KEEP) {
+            keep();
+          }
+        }}
+        onPause={() => keep()}
+        onEnded={() => keep()}
+        onError={() => {
+          if (video?.hasAttribute("src")) {
+            props.onError();
+          }
+        }}
+        onKeyDown={(event) => {
+          // The player keeps the arrows, and a remote has nothing else to leave it with.
+          if (event.key === "ArrowDown" && document.documentElement.dataset.tv !== undefined) {
+            event.preventDefault();
+            props.onBelow();
+          }
+        }}
+      />
+      <Show when={resumed()}>
+        {(place) => (
+          <p class="note">
+            {t().resumed(clock(place()))}{" "}
+            <Button
+              kind="quiet"
+              onClick={() => {
+                setResumed(0);
+                if (video) {
+                  video.currentTime = 0;
+                  video.focus();
+                }
+              }}
+            >
+              {t().startOver}
+            </Button>
+          </p>
+        )}
+      </Show>
+    </>
   );
 }
 
@@ -55,6 +127,9 @@ type FileDialogProps = {
   file: TorrentFile;
   /** Whether to start at once. */
   play: boolean;
+  /** Where it was left, in seconds. */
+  time: number;
+  onTime: (seconds: number, parting: boolean) => void;
   /** The preload has begun, and the torrent tells how far it is. */
   onPreload: () => void;
   onClose: () => void;
@@ -116,6 +191,8 @@ export function FileDialog(props: FileDialogProps): JSX.Element {
       <Show when={playing()}>
         <Video
           src={url()}
+          time={props.time}
+          onTime={(seconds, parting) => props.onTime(seconds, parting)}
           onError={() => {
             setPlaying(false);
             setFailed(true);

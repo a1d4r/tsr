@@ -75,6 +75,8 @@ export type Cache = {
 export type Viewed = {
   hash: string;
   file_index: number;
+  /** Seconds; 0 when it was watched to the end or nobody has told. */
+  timecode: number;
 };
 
 export type Settings = {
@@ -87,6 +89,8 @@ export type Settings = {
   hosts: Array<string>;
   /** MiB. */
   cache: number;
+  /** The percentage of the cache for what is not watched yet. */
+  read_ahead: number;
   /** MiB. */
   preload: number;
   connections: number;
@@ -119,6 +123,8 @@ export type SettingsDocument = {
   file: string;
   writable: boolean;
   reason?: "read_only" | "denied";
+  /** MiB there are for the server, if that is known. */
+  memory?: number;
   restart_needed: boolean;
   settings: { [K in SettingKey]: Setting<Settings[K]> };
 };

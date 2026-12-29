@@ -15,5 +15,8 @@ tokio-rustls.workspace = true
 tsr-engine.workspace = true
 tsr-wire.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+winsafe = { version = "0.0.29", features = ["kernel"] }
+
 [lints]
 workspace = true

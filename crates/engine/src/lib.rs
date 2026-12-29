@@ -66,6 +66,8 @@ pub struct Config {
 pub struct Limits {
     /// The most bytes of pieces kept in memory, all torrents together.
     pub cache: usize,
+    /// The percentage of it for what readers come to; the rest keeps what they have passed.
+    pub ahead: u8,
     /// The most peers of one torrent.
     pub connections: usize,
     /// A torrent nobody reads or asks about is closed after this long.
@@ -86,6 +88,7 @@ impl Default for Limits {
     fn default() -> Limits {
         Limits {
             cache: 64 << 20,
+            ahead: 75,
             connections: 50,
             idle: Duration::from_secs(30),
             download: None,

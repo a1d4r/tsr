@@ -4,6 +4,7 @@ mod config;
 mod file;
 mod files;
 mod library;
+mod memory;
 mod options;
 mod page;
 mod playlist;

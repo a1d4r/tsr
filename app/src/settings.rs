@@ -18,6 +18,8 @@ use crate::file;
 const MIN_CACHE: u64 = 16;
 const MAX_CACHE: u64 = (usize::MAX >> 20) as u64;
 const MAX_KIB: u64 = u64::MAX >> 10;
+/// As in TorrServer.
+const AHEAD: (u64, u64) = (5, 100);
 const CONNECTIONS: (u64, u64) = (5, 200);
 const DISCONNECT: (u64, u64) = (5, 3600);
 
@@ -55,7 +57,7 @@ const fn key(name: &'static str, live: bool, kind: Kind) -> Key {
     Key { name, live, kind }
 }
 
-pub const KEYS: [Key; 25] = [
+pub const KEYS: [Key; 26] = [
     key("listen", false, Kind::Address),
     key("listen_tls", false, Kind::Address),
     key("cert", false, Kind::File),
@@ -64,6 +66,7 @@ pub const KEYS: [Key; 25] = [
     key("no_auth", false, Kind::Switch),
     key("hosts", true, Kind::Names),
     key("cache", true, Kind::Number(MIN_CACHE, MAX_CACHE)),
+    key("read_ahead", true, Kind::Number(AHEAD.0, AHEAD.1)),
     key("preload", true, Kind::Number(0, MAX_CACHE)),
     key(
         "connections",
@@ -126,6 +129,7 @@ impl Key {
             "listen" => "127.0.0.1:8090".into(),
             "hosts" => Value::Array(Vec::new()),
             "cache" => 64.into(),
+            "read_ahead" => 75.into(),
             // As TorrServer does.
             "preload" => (number(values, "cache").unwrap_or(0) / 2).into(),
             "connections" => 50.into(),
@@ -281,6 +285,8 @@ pub struct Settings {
     pub hosts: Vec<String>,
     /// In bytes, and so are the next ones.
     pub cache: u64,
+    /// The percentage of the cache for what is not watched yet.
+    pub read_ahead: u64,
     pub preload: u64,
     pub download_limit: Option<u64>,
     pub upload_limit: Option<u64>,
@@ -391,8 +397,9 @@ impl Settings {
             auth,
             hosts: list("hosts").unwrap_or_default(),
             cache,
+            read_ahead: number(values, "read_ahead").unwrap_or(0),
             // More would push out what was fetched first.
-            preload: mib("preload").min(cache / 2),
+            preload: mib("preload").min(cache),
             download_limit: limit("download_limit"),
             upload_limit: limit("upload_limit"),
             connections: number(values, "connections").unwrap_or(0),
@@ -412,6 +419,7 @@ impl Settings {
     pub fn limits(&self) -> Limits {
         Limits {
             cache: self.cache as usize,
+            ahead: self.read_ahead as u8,
             connections: self.connections as usize,
             idle: Duration::from_secs(self.disconnect_timeout),
             download: self.download_limit,
@@ -457,8 +465,9 @@ impl Settings {
 }
 
 /// The settings TorrServer has too, but for its lists of trackers.
-pub const TORRSERVER: [&str; 10] = [
+pub const TORRSERVER: [&str; 11] = [
     "cache",
+    "read_ahead",
     "preload",
     "connections",
     "disconnect_timeout",
@@ -503,6 +512,7 @@ pub fn from_torrserver(sets: &Value, now: &Value) -> Result<Vec<(String, Value)>
         change("preload", (cache.saturating_mul(percent) / 100).into());
     }
     for (name, theirs, (min, max)) in [
+        ("read_ahead", "ReaderReadAHead", AHEAD),
         ("connections", "ConnectionsLimit", CONNECTIONS),
         ("disconnect_timeout", "TorrentDisconnectTimeout", DISCONNECT),
     ] {

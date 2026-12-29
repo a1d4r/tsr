@@ -22,8 +22,10 @@ Usage: tsr [OPTIONS]
   --no-auth                  serve other machines without a password
   --hosts NAME,NAME          without a password, answer to these names too
   --cache MIB                memory for pieces, 64 by default
+  --read-ahead PERCENT       how much of it is for what comes next, from 5 to 100; the rest keeps
+                             what was watched, for a step back; 75 by default
   --preload MIB              how much to fetch before a player asks; half of the memory
-                             for pieces by default, and at most
+                             for pieces by default, all of it at most
   --connections NUMBER       peers of one torrent, 5 to 200, 50 by default
   --disconnect-timeout SECONDS
                              how long a torrent nobody uses keeps its peers, 5 to 3600,

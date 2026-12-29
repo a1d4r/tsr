@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createUniqueId, Show } from "solid-js";
+import { createUniqueId, flush, Show } from "solid-js";
 import { Menu } from "./menu.tsx";
 
 type FieldProps = {
@@ -69,6 +69,8 @@ type NumberFieldProps = FieldProps & {
   onValue: (value: number | null) => void;
   /** Shown after the number. */
   unit?: string;
+  /** Another way to set it, shown above. */
+  slider?: JSX.Element;
 };
 
 // Not type="number": there the arrows of a remote would change the number instead of leaving it.
@@ -76,6 +78,7 @@ export function NumberField(props: NumberFieldProps): JSX.Element {
   const id = createUniqueId();
   return (
     <Frame id={id} label={props.label} bare={props.bare} hint={props.hint} error={props.error}>
+      {props.slider}
       <span class="number">
         <input
           id={id}
@@ -91,8 +94,9 @@ export function NumberField(props: NumberFieldProps): JSX.Element {
           aria-describedby={noteOf(id, props)}
           onInput={(event) => {
             const digits = event.currentTarget.value.replaceAll(/\D/g, "");
-            event.currentTarget.value = digits;
             props.onValue(digits === "" ? null : Number(digits));
+            flush();
+            event.currentTarget.value = String(props.value ?? "");
           }}
         />
         <Show when={props.unit}>
@@ -100,6 +104,31 @@ export function NumberField(props: NumberFieldProps): JSX.Element {
         </Show>
       </span>
     </Frame>
+  );
+}
+
+type SliderProps = Pick<FieldProps, "label" | "disabled"> & {
+  /** A place on the slider, from 0 to `last`. */
+  value: number;
+  last: number;
+  /** What this place stands for. */
+  text: string;
+  onValue: (value: number) => void;
+};
+
+export function Slider(props: SliderProps): JSX.Element {
+  return (
+    <input
+      class="slider"
+      type="range"
+      min={0}
+      max={props.last}
+      value={props.value}
+      disabled={props.disabled}
+      aria-label={props.label}
+      aria-valuetext={props.text}
+      onInput={(event) => props.onValue(event.currentTarget.valueAsNumber)}
+    />
   );
 }
 

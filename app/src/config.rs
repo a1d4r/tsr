@@ -13,6 +13,7 @@ use tokio::task::spawn_blocking;
 use tsr_wire::json::{self, Value};
 
 use crate::file;
+use crate::memory;
 use crate::options::Options;
 use crate::server;
 use crate::settings::{HIDDEN, Invalid, KEYS, Settings, Values};
@@ -127,6 +128,9 @@ impl Config {
                 _ => "denied",
             };
             members.push(member("reason", reason.into()));
+        }
+        if let Some(memory) = memory::total() {
+            members.push(member("memory", (memory >> 20).into()));
         }
         members.push(member("restart_needed", Value::Bool(restart)));
         members.push(member("settings", Value::Object(settings.collect())));

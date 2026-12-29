@@ -229,6 +229,7 @@ impl Shared {
         let udp = Rc::<Udp>::default();
         let limits = config.limits;
         let mut cache = Cache::new(limits.cache);
+        cache.ahead = limits.ahead;
         cache.allowance = Quota::new(limits.download);
         Rc::new(Shared {
             state: RefCell::new(State {
@@ -287,6 +288,7 @@ impl Shared {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
         let old = std::mem::replace(&mut state.limits, limits);
+        state.cache.ahead = limits.ahead;
         if limits.cache != old.cache {
             state.cache.resize(limits.cache);
             let mut large = Vec::new();

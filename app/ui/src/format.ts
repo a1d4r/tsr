@@ -35,6 +35,13 @@ export function duration(seconds: number): string {
   return shown.join(" ") || `0 ${TIMES[lang()][2]}`;
 }
 
+/** A place in a film, as players show it. */
+export function clock(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  const parts = [Math.floor(whole / 60) % 60, whole % 60].map((part) => String(part).padStart(2, "0"));
+  return whole >= 3600 ? `${Math.floor(whole / 3600)}:${parts.join(":")}` : parts.join(":").replace(/^0/, "");
+}
+
 /** The day of a Unix time in seconds. */
 export const date = (seconds: number): string => new Date(seconds * 1000).toLocaleDateString(lang(), { dateStyle: "medium" });
 
