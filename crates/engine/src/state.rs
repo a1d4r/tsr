@@ -183,6 +183,8 @@ pub struct Address {
     /// When the last attempt ended, and when the next is due.
     ended: Instant,
     next: Instant,
+    /// It is ours: trackers tell everybody of everybody.
+    own: bool,
 }
 
 impl Address {
@@ -198,13 +200,14 @@ impl Address {
             worked: false,
             ended: now,
             next: now,
+            own: false,
         }
     }
 
     fn is_due(&self, hurry: bool, now: Instant) -> bool {
         let soon = Duration::from_secs(1 << self.failures.clamp(1, HURRY));
         let due = self.next <= now || hurry && self.ended + soon <= now;
-        due && self.task.is_none()
+        due && self.task.is_none() && !self.own
     }
 }
 
@@ -543,7 +546,7 @@ impl Shared {
         let Some(address) = torrent.addresses.get_mut(&peer) else {
             return;
         };
-        if full || address.task.is_some() {
+        if full || address.task.is_some() || address.own {
             return;
         }
         state.last_attempt += 1;
@@ -563,6 +566,15 @@ impl Shared {
         let torrent = torrents.find(|torrent| torrent.hash == *hash);
         if let Some(address) = torrent.and_then(|torrent| torrent.addresses.get_mut(&peer)) {
             address.reached = true;
+        }
+    }
+
+    /// We have called ourselves at this address.
+    pub fn met_ourselves(&self, id: TorrentId, peer: SocketAddr) {
+        let mut state = self.state.borrow_mut();
+        let torrent = state.torrents.get_mut(&id);
+        if let Some(address) = torrent.and_then(|torrent| torrent.addresses.get_mut(&peer)) {
+            address.own = true;
         }
     }
 
@@ -1133,6 +1145,27 @@ mod tests {
             state.leave(id, address(1), attempt, None, Instant::now());
             let address = &state.torrents[&id].addresses[&address(1)];
             assert!(address.is_due(false, Instant::now()));
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
+    async fn we_call_ourselves_only_once() {
+        let test = async {
+            let (shared, id) = torrent();
+            shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+            let us = ([127, 0, 0, 1], shared.udp.port(false).unwrap()).into();
+            shared.found(id, &[us], Source::Tracker, false);
+            let left = async {
+                while shared.state.borrow().torrents[&id].busy() > 0 {
+                    tokio::time::sleep(TICK).await;
+                }
+            };
+            tokio::time::timeout(REST, left).await.unwrap();
+            let state = shared.state.borrow();
+            let later = Instant::now() + UNUSED * 100;
+            assert!(!state.torrents[&id].addresses[&us].is_due(true, later));
+            assert!(state.torrents[&id].links.is_empty());
         };
         LocalSet::new().run_until(test).await;
     }

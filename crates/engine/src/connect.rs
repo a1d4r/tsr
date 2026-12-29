@@ -173,6 +173,7 @@ pub async fn answer(shared: &Shared, stream: tsr_utp::Stream) -> io::Result<(Tor
             *torrent.ok_or_else(|| invalid("another torrent"))?.0
         };
         if theirs.peer_id == shared.peer_id {
+            shared.met_ourselves(id, peer);
             return Err(invalid("connected to ourselves"));
         }
         // Once we have answered, the peer drops its side of ours.
