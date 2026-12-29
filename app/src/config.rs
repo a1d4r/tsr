@@ -8,7 +8,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio::task::spawn_blocking;
 use tsr_wire::json::{self, Value};
 
@@ -172,6 +172,11 @@ impl Config {
             settings: Rc::new(settings),
         };
         Ok(())
+    }
+
+    /// Waits for the file being written, and lets no more be until what it gives is dropped.
+    pub async fn settle(&self) -> MutexGuard<'_, ()> {
+        self.writing.lock().await
     }
 }
 

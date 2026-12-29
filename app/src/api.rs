@@ -36,7 +36,7 @@ const VERSION: &str = concat!("MatriX.153 TSR/", env!("CARGO_PKG_VERSION"));
 pub struct App {
     pub library: Rc<Library>,
     accounts: Accounts,
-    config: Config,
+    pub config: Config,
     page: Page,
     /// Forms are read into memory, so not many large ones at a time.
     uploads: Semaphore,

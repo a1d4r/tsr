@@ -154,7 +154,7 @@ pub fn trackers(settings: &Settings, allow_loopback: bool) -> Vec<String> {
 /// Ends all work in good order: what was to be saved is, and the trackers know that we are gone.
 async fn finish(app: &App) {
     app.stopping.set(true);
-    let _settled = app.library.settle().await;
+    let _settled = tokio::join!(app.library.settle(), app.config.settle());
     // Else those who ask for a torrent again and again would open it anew.
     app.connections.borrow_mut().close();
     let engine = &app.library.engine;
