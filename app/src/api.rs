@@ -88,7 +88,7 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
     };
     let command = match path {
         "/torrents" | "/torrent/upload" | "/settings" | "/cache" | "/viewed" => true,
-        _ if path == "/echo"
+        _ if matches!(path, "/" | "/echo")
             || under("/stream").is_some()
             || under("/play").is_some()
             || under("/playlist").is_some() =>
@@ -137,6 +137,11 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
     }
     if path == "/echo" {
         return to.text(200, VERSION).await;
+    }
+    // Lampa looks here to show in its settings whether there is a server.
+    if path == "/" {
+        let text = "This is TSR. Give the address of this page to Lampa or TorrServe.\n";
+        return to.text(200, text).await;
     }
     if let Some(rest) = under("/playlist") {
         return playlist(app, to, request, rest, query).await;

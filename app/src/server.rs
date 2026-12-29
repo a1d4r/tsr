@@ -617,6 +617,18 @@ mod tests {
         });
     }
 
+    /// Lampa asks for `/` to show in its settings whether the server is there.
+    #[test]
+    fn the_root_says_that_the_server_is_here() {
+        run(async {
+            let (server, _) = start().await;
+            let (head, _) = server
+                .ask("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                .await;
+            assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+        });
+    }
+
     #[test]
     fn requests_are_answered_in_the_order_they_come() {
         run(async {
@@ -670,15 +682,15 @@ mod tests {
             let (server, link) = start().await;
             let address = server.address;
             for (request, status, stays) in [
-                ("GET / HTTP/1.1\r\n\r\n".to_string(), 404, true),
-                ("GET / HTTP/1.0\r\n\r\n".to_string(), 404, false),
+                ("GET /x HTTP/1.1\r\n\r\n".to_string(), 404, true),
+                ("GET /x HTTP/1.0\r\n\r\n".to_string(), 404, false),
                 (
-                    "GET / HTTP/1.1\r\nConnection: close\r\n\r\n".to_string(),
+                    "GET /x HTTP/1.1\r\nConnection: close\r\n\r\n".to_string(),
                     404,
                     false,
                 ),
                 (
-                    "GET / HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello".to_string(),
+                    "GET /x HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello".to_string(),
                     404,
                     false,
                 ),
@@ -699,15 +711,15 @@ mod tests {
                     404,
                     true,
                 ),
-                ("GET / HTTP/2.0\r\n\r\n".to_string(), 505, false),
+                ("GET /x HTTP/2.0\r\n\r\n".to_string(), 505, false),
                 ("GET /\r\n\r\n".to_string(), 400, false),
                 (
-                    "GET / HTTP/1.1\r\nContent-Length: x\r\n\r\n".to_string(),
+                    "GET /x HTTP/1.1\r\nContent-Length: x\r\n\r\n".to_string(),
                     400,
                     false,
                 ),
                 (
-                    "GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n".to_string(),
+                    "GET /x HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n".to_string(),
                     400,
                     false,
                 ),
@@ -768,7 +780,7 @@ mod tests {
                 );
                 match stays {
                     true => {
-                        client.send("GET / HTTP/1.1\r\n\r\n").await;
+                        client.send("GET /x HTTP/1.1\r\n\r\n").await;
                         assert!(client.head().await.starts_with("HTTP/1.1 404"), "{shown}");
                     }
                     false => assert!(client.is_closed().await, "{shown}"),
@@ -874,7 +886,7 @@ mod tests {
             drop(idle);
             sleep(Duration::from_millis(200)).await;
             let mut client = Client::new(address).await;
-            client.send("GET / HTTP/1.1\r\n\r\n").await;
+            client.send("GET /x HTTP/1.1\r\n\r\n").await;
             assert!(client.head().await.starts_with("HTTP/1.1 404"));
         });
     }
