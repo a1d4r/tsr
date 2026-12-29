@@ -223,7 +223,12 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 fn add_note(path: &Path, note: u32) -> io::Result<()> {
     let mut file = OpenOptions::new().append(true).open(path)?;
-    file.write_all(&note.to_be_bytes())
+    file.write_all(&note.to_be_bytes())?;
+    match note & FILE {
+        0 => Ok(()),
+        // Without it a power cut would leave a file that nobody knows to be ours.
+        _ => file.sync_data(),
+    }
 }
 
 impl Layout {
