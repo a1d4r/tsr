@@ -23,7 +23,7 @@ Usage: tsr [OPTIONS]
   --hosts NAME,NAME          without a password, answer to these names too
   --cache MIB                memory for pieces, 64 by default
   --preload MIB              how much to fetch before a player asks; half of the memory
-                             for pieces by default, and at most
+                             for pieces by default, all of it at most
   --connections NUMBER       peers of one torrent, 5 to 200, 50 by default
   --disconnect-timeout SECONDS
                              how long a torrent nobody uses keeps its peers, 5 to 3600,

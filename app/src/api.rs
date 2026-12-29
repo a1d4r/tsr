@@ -1493,6 +1493,12 @@ mod tests {
             assert!(server.ask(encrypt).await.0.starts_with("HTTP/1.1 200"));
             let settings = server.app.config.settings();
             assert!(settings.force_encryption && !settings.utp);
+            let body = r#"{"action":"set","sets":{"PreloadCache":100}}"#;
+            command(&server, "/settings", body).await;
+            let settings = server.app.config.settings();
+            assert_eq!(settings.preload, settings.cache);
+            let now = status::settings(&settings);
+            assert_eq!(number(&now, "PreloadCache"), 100);
             command(&server, "/settings", r#"{"action":"def"}"#).await;
             assert!(server.app.config.settings().utp);
             let kept = std::fs::read_to_string(&file).unwrap();

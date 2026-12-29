@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use tokio::task::{JoinHandle, spawn_local, yield_now};
 use tsr_engine::InfoHash;
+use tsr_wire::torrent::{BLOCK, File, Info};
 
 use crate::files::Files;
 use crate::library::Library;
@@ -22,14 +23,30 @@ pub struct Preload {
     pub running: Cell<bool>,
 }
 
-/// The parts of a file to fetch, `wanted` bytes together.
-fn parts(length: u64, piece: u64, cache: u64, wanted: u64) -> [Range<u64>; 2] {
+/// The parts of a file to fetch: `wanted` bytes together, or less if the cache cannot hold all of
+/// the pieces they lie in. Otherwise the last ones would push out the first.
+fn parts(info: &Info, file: &File, cache: u64, wanted: u64) -> [Range<u64>; 2] {
+    let (piece, block) = (u64::from(info.piece_length), u64::from(BLOCK));
+    let (length, end) = (file.length, file.offset + file.length);
     let all = length.min(wanted);
-    let index = match all < length && piece * 2 <= cache {
+    let index = match all < length {
         true => INDEX.min(cache / 16).min(all / 2),
         false => 0,
     };
-    [0..all - index, length - index..length]
+    let start = |index: u64| {
+        let taken = match index {
+            0 => 0,
+            _ => end.next_multiple_of(piece).min(info.length) - (end - index) / piece * piece,
+        };
+        let whole = piece.next_multiple_of(block);
+        let taken = taken / piece * whole + (taken % piece).next_multiple_of(block);
+        let fitting = cache.saturating_sub(taken) / whole * piece;
+        fitting.saturating_sub(file.offset % piece).min(all - index)
+    };
+    match start(index) {
+        start if start >= index => [0..start, length - index..length],
+        _ => [0..start(0), length..length],
+    }
 }
 
 /// Starts to preload a file, at this position in the torrent. `None` if the torrent is at it.
@@ -40,9 +57,8 @@ pub fn start(
     file: usize,
     settings: &Settings,
 ) -> Option<JoinHandle<()>> {
-    let length = files.info.files[file].length;
-    let piece = files.info.piece_length.into();
-    let parts = parts(length, piece, settings.cache, settings.preload);
+    let info = &files.info;
+    let parts = parts(info, &info.files[file], settings.cache, settings.preload);
     let preload = library.with(&hash, |entry| {
         if entry
             .preload
@@ -91,18 +107,43 @@ mod tests {
     fn what_is_planned_fits_the_cache() {
         const MIB: u64 = 1 << 20;
         let cache = 64 * MIB;
-        let half = cache / 2;
-        for (length, piece, wanted, expected) in [
-            (0, MIB, half, [0..0, 0..0]),
-            (10, MIB, half, [0..10, 10..10]),
-            (32 * MIB, MIB, half, [0..32 * MIB, 32 * MIB..32 * MIB]),
-            (100 * MIB, MIB, half, [0..28 * MIB, 96 * MIB..100 * MIB]),
-            (100 * MIB, cache, half, [0..32 * MIB, 100 * MIB..100 * MIB]),
-            (100 * MIB, MIB, 4 * MIB, [0..2 * MIB, 98 * MIB..100 * MIB]),
-            (100 * MIB, MIB, 0, [0..0, 100 * MIB..100 * MIB]),
+        // In MiB: the torrent, where the file lies in it, a piece, what is wanted, what comes.
+        for (torrent, file, piece, wanted, start, end) in [
+            (0, 0..0, 1, 32, 0, 0),
+            (10, 0..10, 1, 32, 10, 0),
+            (32, 0..32, 1, 32, 32, 0),
+            (100, 0..100, 1, 32, 28, 4),
+            (100, 0..100, 64, 32, 32, 0),
+            (100, 0..100, 1, 4, 2, 2),
+            (100, 0..100, 1, 0, 0, 0),
+            (100, 0..100, 4, 64, 60, 4),
+            (64, 0..64, 16, 64, 64, 0),
+            (160, 0..160, 16, 64, 48, 4),
+            // The end lies in two pieces, the second of them short, and then in two whole ones.
+            (161, 0..161, 16, 64, 32, 4),
+            (320, 0..161, 16, 64, 32, 4),
+            (320, 0..161, 32, 64, 64, 0),
+            // The first piece has the end of another file.
+            (200, 10..200, 16, 64, 38, 4),
+            (200, 10..80, 16, 64, 38, 4),
+            (200, 63..200, 64, 64, 1, 0),
         ] {
-            let actual = parts(length, piece, cache, wanted);
-            assert_eq!(actual, expected, "{length} {piece} {wanted}");
+            let file = File {
+                path: String::new(),
+                offset: file.start * MIB,
+                length: (file.end - file.start) * MIB,
+            };
+            let info = Info {
+                name: String::new(),
+                length: torrent * MIB,
+                piece_length: (piece * MIB) as u32,
+                pieces: Box::default(),
+                files: Vec::new(),
+                private: false,
+            };
+            let actual = parts(&info, &file, cache, wanted * MIB);
+            let expected = [0..start * MIB, file.length - end * MIB..file.length];
+            assert_eq!(actual, expected, "{torrent} {piece} {wanted}");
         }
     }
 }

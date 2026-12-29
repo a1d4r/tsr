@@ -324,7 +324,7 @@ impl Settings {
             hosts: list("hosts").unwrap_or_default(),
             cache,
             // More would push out what was fetched first.
-            preload: mib("preload").min(cache / 2),
+            preload: mib("preload").min(cache),
             download_limit: limit("download_limit"),
             upload_limit: limit("upload_limit"),
             connections: number(values, "connections").unwrap_or(0),
