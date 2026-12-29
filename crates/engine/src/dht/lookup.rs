@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use tsr_wire::krpc::{self, Answer, Id, Transaction};
 
-/// What one search may ask of each family. In 13 swarms so many found 98 % of what twice as many
+/// What one search may ask of each family. In 13 swarms so many found 90 % of what twice as many
 /// did.
 const QUERIES: usize = 100;
 /// Queries of one search and family that wait for an answer at a time.
