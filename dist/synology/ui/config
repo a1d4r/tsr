@@ -1,0 +1,14 @@
+{
+    ".url": {
+        "tsr.web": {
+            "type": "url",
+            "title": "TSR",
+            "desc": "Streaming torrent server",
+            "icon": "images/tsr-{0}.png",
+            "protocol": "http",
+            "port": "8090",
+            "url": "/",
+            "allUsers": true
+        }
+    }
+}

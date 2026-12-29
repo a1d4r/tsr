@@ -1,0 +1,16 @@
+[{
+    "step_title": "Удаление TSR",
+    "items": [{
+        "type": "singleselect",
+        "desc": "Сохранённые раздачи, настройки и пароль:",
+        "subitems": [{
+            "key": "wizard_keep_data",
+            "desc": "Оставить для следующей установки",
+            "defaultValue": true
+        }, {
+            "key": "wizard_delete_data",
+            "desc": "Удалить",
+            "defaultValue": false
+        }]
+    }]
+}]

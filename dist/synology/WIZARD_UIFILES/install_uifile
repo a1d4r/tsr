@@ -1,0 +1,32 @@
+[{
+    "step_title": "Sign in to TSR",
+    "invalid_next_disabled": true,
+    "items": [{
+        "type": "textfield",
+        "desc": "TSR asks for this name and password in its web interface and in Lampa or TorrServe. They are not those of DSM.",
+        "subitems": [{
+            "key": "wizard_username",
+            "desc": "Name",
+            "validator": {
+                "allowBlank": false,
+                "regex": {
+                    "expr": "/^[^:]+$/",
+                    "errorText": "A name has no colon."
+                }
+            }
+        }]
+    }, {
+        "type": "password",
+        "subitems": [{
+            "key": "wizard_password",
+            "desc": "Password",
+            "validator": {
+                "allowBlank": false,
+                "regex": {
+                    "expr": "/\\S$/",
+                    "errorText": "A password does not end with a space."
+                }
+            }
+        }]
+    }]
+}]

@@ -1,0 +1,43 @@
+#!/bin/sh
+var=$SYNOPKG_PKGVAR
+pid_file=$var/tsr.pid
+log=$var/tsr.log
+
+# After a reboot the number may belong to another process.
+running() {
+	pid=$(cat "$pid_file" 2>/dev/null) && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = tsr ]
+}
+
+case $1 in
+start)
+	running && exit 0
+	umask 077
+	# Every peer, tracker and player takes a descriptor.
+	ulimit -n "$(ulimit -Hn)"
+	[ -e "$log" ] && mv -f "$log" "$log.old"
+	"$SYNOPKG_PKGDEST/bin/tsr" --dir "$var" </dev/null >"$log" 2>&1 &
+	echo $! >"$pid_file"
+	sleep 1
+	running && exit 0
+	rm -f "$pid_file"
+	tail -n 5 "$log" >"${SYNOPKG_TEMP_LOGFILE:-/dev/null}"
+	exit 1
+	;;
+stop)
+	if running; then
+		kill "$pid"
+		for _ in 1 2 3 4 5 6 7 8 9 10; do
+			running || break
+			sleep 1
+		done
+		running && kill -KILL "$pid"
+	fi
+	rm -f "$pid_file"
+	exit 0
+	;;
+status)
+	running && exit 0
+	exit 3
+	;;
+esac
+exit 0
