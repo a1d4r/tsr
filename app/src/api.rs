@@ -1,6 +1,6 @@
 //! What the server can be asked, by the paths of TorrServer.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
 use std::time::Duration;
@@ -16,9 +16,11 @@ use tsr_wire::range::{self, Answer};
 use tsr_wire::{multipart, torrent};
 
 use crate::access::{self, Accounts};
+use crate::config::{Config, Failure};
 use crate::files::{self, Files};
 use crate::library::{Details, Library};
-use crate::server::{Connection, Connections, Head};
+use crate::server::{self, Connection, Connections, Head};
+use crate::settings::{self, Invalid};
 use crate::{playlist, preload, status};
 
 /// A form with a torrent file of the largest size, and the rest of the form.
@@ -33,13 +35,12 @@ const VERSION: &str = concat!("MatriX.153 TSR/", env!("CARGO_PKG_VERSION"));
 pub struct App {
     pub library: Rc<Library>,
     accounts: Accounts,
-    /// The limit of the cache in bytes.
-    cache: u64,
-    /// In bytes per second.
-    upload_limit: Option<u64>,
+    config: Config,
     /// Forms are read into memory, so not many large ones at a time.
     uploads: Semaphore,
     pub connections: RefCell<Connections>,
+    /// The server is about to end.
+    pub stopping: Cell<bool>,
 }
 
 /// Why a request is not done: a status, and what is told with it.
@@ -52,24 +53,52 @@ fn refuse<T>(status: u16, text: impl Into<String>) -> Outcome<T> {
 }
 
 impl App {
-    pub fn new(library: Library, accounts: Accounts, cache: u64, upload_limit: Option<u64>) -> App {
+    pub fn new(library: Library, accounts: Accounts, config: Config) -> App {
         App {
             library: Rc::new(library),
             accounts,
-            cache,
-            upload_limit,
+            config,
             uploads: Semaphore::new(2),
             connections: RefCell::default(),
+            stopping: Cell::new(false),
         }
+    }
+
+    /// Changes settings, for good and in what runs.
+    async fn configure(&self, changes: &[(String, Value)]) -> Result<(), Failure> {
+        self.config.update(changes).await?;
+        let settings = self.config.settings();
+        let trackers = server::trackers(&settings, self.config.allow_loopback);
+        self.library.engine.configure(settings.limits());
+        self.library.engine.set_trackers(trackers);
+        Ok(())
     }
 }
 
 /// Answers one request.
 pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Result<()> {
-    if !app.accounts.required() && !access::is_ours(request) {
-        let text = "this name may be a stranger's: \
-                    use the IP address of the server, or start it with --auth";
+    let (path, query) = request
+        .target
+        .split_once('?')
+        .unwrap_or((&request.target, ""));
+    let interface = path.starts_with("/api/");
+    to.open_to_sites = !interface;
+    let asked_by_page = request.header("x-requested-with") == Some(b"tsr");
+    to.has_form = interface || asked_by_page;
+    // Those that ask know neither the password nor a name of ours, and learn nothing.
+    if matches!(path, "/healthz" | "/readyz") && matches!(request.method.as_str(), "GET" | "HEAD") {
+        return match path == "/readyz" && app.stopping.get() {
+            true => to.text(503, "stopping").await,
+            false => to.text(200, "ok").await,
+        };
+    }
+    if !app.accounts.required() && !access::is_ours(request, &app.config.settings().hosts) {
+        let text = "this name may be a stranger's: use the IP address of the server, \
+                    or start it with --auth, or with this name in --hosts";
         return to.text(403, text).await;
+    }
+    if interface {
+        return interface_settings(app, to, request, path).await;
     }
     // Browsers ask for leave without the password, so before it is looked at.
     if request.method == "OPTIONS" {
@@ -83,10 +112,6 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
             .header("Access-Control-Max-Age", "43200");
         return to.respond_head(&head).await;
     }
-    let (path, query) = request
-        .target
-        .split_once('?')
-        .unwrap_or((&request.target, ""));
     let under = |place: &str| {
         let rest = path.strip_prefix(place)?;
         (rest.is_empty() || rest.starts_with('/')).then_some(rest)
@@ -132,7 +157,7 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
         let outcome = match json::parse(&body) {
             Ok(body) => match path {
                 "/torrents" => torrents(app, &body).await,
-                "/settings" => settings(app, &body),
+                "/settings" => settings(app, request, &body).await,
                 "/cache" => cache(app, &body),
                 _ => viewed(&body),
             },
@@ -198,10 +223,14 @@ async fn tell(to: &mut Connection, Refusal(status, text): Refusal) -> io::Result
 }
 
 async fn unauthorized(to: &mut Connection) -> io::Result<()> {
-    let head = Head::new(401).header(
-        "WWW-Authenticate",
-        "Basic realm=\"Authorization Required\", charset=\"UTF-8\"",
-    );
+    let mut head = Head::new(401);
+    // With this the browser would open a form of its own.
+    if !to.has_form {
+        head = head.header(
+            "WWW-Authenticate",
+            "Basic realm=\"Authorization Required\", charset=\"UTF-8\"",
+        );
+    }
     to.respond(head, b"").await
 }
 
@@ -286,12 +315,120 @@ async fn torrents(app: &App, body: &Value) -> Outcome<Option<Value>> {
     }
 }
 
-fn settings(app: &App, body: &Value) -> Outcome<Option<Value>> {
-    match text(body, "action").as_str() {
-        "get" => Ok(Some(status::settings(app.cache, app.upload_limit))),
-        "set" | "def" => refuse(400, "settings are the flags tsr is started with"),
-        _ => refuse(400, "action is empty"),
+/// The settings as TorrServer has them.
+async fn settings(app: &App, request: &Request, body: &Value) -> Outcome<Option<Value>> {
+    let now = status::settings(&app.config.settings());
+    let action = text(body, "action");
+    if action == "get" {
+        return Ok(Some(now));
     }
+    // Any page can send such a request, and without a password nothing else would stop it.
+    if matches!(action.as_str(), "set" | "def")
+        && !app.accounts.required()
+        && access::is_foreign(request)
+    {
+        return refuse(403, "a page of another site may not change settings");
+    }
+    let changes = match action.as_str() {
+        "set" => match body.get("sets") {
+            Some(sets @ Value::Object(_)) => settings::from_torrserver(sets, &now),
+            _ => return refuse(400, "sets is empty"),
+        },
+        "def" => {
+            let names = settings::TORRSERVER.into_iter();
+            let names = names.filter(|name| !app.config.is_fixed(name));
+            Ok(names.map(|name| (name.to_string(), Value::Null)).collect())
+        }
+        _ => return refuse(400, "action is empty"),
+    };
+    let done = match changes {
+        Ok(changes) => app.configure(&changes).await,
+        Err(invalid) => Err(invalid.into()),
+    };
+    match done {
+        Ok(()) => Ok(None),
+        Err(failure) => {
+            let (status, Invalid { key, text }) = explain(failure);
+            refuse(
+                status,
+                if key.is_empty() {
+                    text
+                } else {
+                    format!("{key}: {text}")
+                },
+            )
+        }
+    }
+}
+
+/// A status, and which setting is to blame for what.
+fn explain(failure: Failure) -> (u16, Invalid) {
+    match failure {
+        Failure::Invalid(invalid) => (400, invalid),
+        Failure::Fixed(key) => {
+            let text = "it is set by a flag or a variable";
+            (
+                409,
+                Invalid {
+                    key,
+                    text: text.to_string(),
+                },
+            )
+        }
+        Failure::ReadOnly => (
+            403,
+            Invalid::new("", "the file of the settings is read-only"),
+        ),
+        Failure::Io(text) => (500, Invalid::new("", text)),
+    }
+}
+
+/// `/api/settings`, for our own page alone.
+async fn interface_settings(
+    app: &App,
+    to: &mut Connection,
+    request: &Request,
+    path: &str,
+) -> io::Result<()> {
+    if path != "/api/settings" {
+        return error(to, 404, "not found").await;
+    }
+    if !matches!(request.method.as_str(), "GET" | "PUT") {
+        return to
+            .respond(Head::new(405).header("Allow", "GET, PUT"), b"")
+            .await;
+    }
+    if !app.accounts.admit(request) {
+        if request.header("authorization").is_some() {
+            to.delay(WRONG).await;
+        }
+        return unauthorized(to).await;
+    }
+    if request.method == "PUT" {
+        // Pages of other sites cannot send this type without asking first, and are not let.
+        let kind = request.header("content-type").unwrap_or_default();
+        let kind = kind.split(|&byte| byte == b';').next().unwrap_or_default();
+        if !kind.trim_ascii().eq_ignore_ascii_case(b"application/json") {
+            return error(to, 415, "Content-Type is not application/json").await;
+        }
+        let Some(body) = to.body(request, MAX_JSON).await? else {
+            return Ok(());
+        };
+        let changes = match json::parse(&body) {
+            Ok(Value::Object(changes)) => changes,
+            Ok(_) => return error(to, 400, "not a JSON object").await,
+            Err(text) => return error(to, 400, text).await,
+        };
+        if let Err(failure) = app.configure(&changes).await {
+            let (status, Invalid { key, text }) = explain(failure);
+            let mut members = vec![("error".to_string(), text.as_str().into())];
+            if !key.is_empty() {
+                members.push(("key".to_string(), key.as_str().into()));
+            }
+            return json(to, status, &Value::Object(members)).await;
+        }
+    }
+    json(to, 200, &app.config.document()).await
 }
 
 fn cache(app: &App, body: &Value) -> Outcome<Option<Value>> {
@@ -438,13 +575,13 @@ async fn stream(
     let found = match has("preload") && admitted {
         // It goes on when the client hangs up, and clients do so on purpose.
         true => {
-            let (library, cache) = (Rc::clone(&app.library), app.cache);
+            let (library, settings) = (Rc::clone(&app.library), app.config.settings());
             let task = spawn_local(async move {
                 let (hash, files) = found.await?;
                 let number = if files.len() == 1 { Some(1) } else { index };
                 let file = files.position(number.unwrap_or(1));
                 if let Some(file) = file
-                    && let Some(task) = preload::start(&library, hash, &files, file, cache)
+                    && let Some(task) = preload::start(&library, hash, &files, file, &settings)
                 {
                     let _ = task.await;
                 }
@@ -1154,6 +1291,115 @@ mod tests {
                 let (head, _) = library(link).await;
                 assert!(head.starts_with("HTTP/1.1 400"), "{head}");
             }
+        });
+    }
+
+    fn put(body: &str) -> String {
+        let length = body.len();
+        format!(
+            "PUT /api/settings HTTP/1.1\r\nContent-Type: application/json\r\n\
+             Content-Length: {length}\r\n\r\n{body}"
+        )
+    }
+
+    fn setting<'a>(document: &'a Value, name: &str) -> &'a Value {
+        document.get("settings").unwrap().get(name).unwrap()
+    }
+
+    #[test]
+    fn settings_are_changed_and_kept() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let get = "GET /api/settings HTTP/1.1\r\n\r\n";
+            let (head, body) = server.ask(get).await;
+            assert!(!head.contains("Access-Control"), "{head}");
+            let document = json::parse(&body).unwrap();
+            assert_eq!(document.get("writable"), Some(&Value::Bool(true)));
+            assert_eq!(field(setting(&document, "cache"), "source"), "flag");
+            assert_eq!(number(setting(&document, "preload"), "value"), 8);
+
+            let change = r#"{"upload_limit":5,"listen":"127.0.0.1:1","auth":"me:x","dht":null}"#;
+            let (head, body) = server.ask(put(change)).await;
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+            let document = json::parse(&body).unwrap();
+            assert_eq!(field(setting(&document, "auth"), "value"), "***");
+            assert_eq!(field(setting(&document, "upload_limit"), "source"), "file");
+            assert_eq!(field(setting(&document, "dht"), "source"), "default");
+            assert_eq!(document.get("restart_needed"), Some(&Value::Bool(true)));
+            let file = server.directory.0.join("config.json");
+            let saved = "{\n  \"auth\": \"me:x\",\n  \"listen\": \"127.0.0.1:1\",\n  \
+                         \"upload_limit\": 5\n}\n";
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+
+            for (change, status, key) in [
+                (r#"{"connections":4}"#, 400, "connections"),
+                (r#"{"upload_limit":6,"cahce":1}"#, 400, "cahce"),
+                (r#"{"listen":"0.0.0.0:1","auth":null}"#, 400, "auth"),
+                (
+                    r#"{"listen_tls":"[::1]:1","cert":"no","key":"no"}"#,
+                    400,
+                    "cert",
+                ),
+                (r#"{"cache":32}"#, 409, "cache"),
+            ] {
+                let (head, body) = server.ask(put(change)).await;
+                assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{head}");
+                assert_eq!(field(&json::parse(&body).unwrap(), "key"), key);
+            }
+            let plain = put("{}").replace("application/json", "text/plain");
+            assert!(server.ask(plain).await.0.starts_with("HTTP/1.1 415"));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+
+            // Clients of TorrServer send back all they were given.
+            let sets = |from: &str, to: &str| {
+                let sets = status::settings(&server.app.config.settings());
+                let mut body = String::new();
+                sets.write(&mut body);
+                assert!(body.contains(from), "{body}");
+                let body = format!(r#"{{"action":"set","sets":{}}}"#, body.replace(from, to));
+                post("/settings", &body)
+            };
+            let limit = sets("\"UploadRateLimit\":5", "\"UploadRateLimit\":0");
+            let stranger = limit.replace("\r\n\r\n", "\r\nHost: nas\r\nOrigin: http://a\r\n\r\n");
+            assert!(server.ask(stranger).await.0.starts_with("HTTP/1.1 403"));
+            assert!(server.ask(limit).await.0.starts_with("HTTP/1.1 200"));
+            let settings = server.app.config.settings();
+            assert_eq!((settings.upload_limit, settings.cache), (None, 16 << 20));
+            let sets = sets("\"DisableUTP\":false", "\"DisableUTP\":true");
+            assert!(server.ask(sets).await.0.starts_with("HTTP/1.1 200"));
+            assert!(!server.app.config.settings().utp);
+            command(&server, "/settings", r#"{"action":"def"}"#).await;
+            assert!(server.app.config.settings().utp);
+            let kept = std::fs::read_to_string(&file).unwrap();
+            assert!(kept.contains("listen") && !kept.contains("limit"), "{kept}");
+        });
+    }
+
+    #[test]
+    fn our_page_asks_for_the_password_itself() {
+        run(async {
+            let server = Server::new(Directory::new(), Some("me:x"));
+            let list = post("/torrents", r#"{"action":"list"}"#);
+            let page = list.replace("\r\n\r\n", "\r\nX-Requested-With: tsr\r\n\r\n");
+            for (request, status, browser) in [
+                (list.as_str(), 401, true),
+                (&page, 401, false),
+                ("GET /api/settings HTTP/1.1\r\n\r\n", 401, false),
+                ("GET /healthz HTTP/1.1\r\n\r\n", 200, false),
+                ("GET /readyz HTTP/1.1\r\n\r\n", 200, false),
+                ("GET / HTTP/1.1\r\n\r\n", 200, false),
+            ] {
+                let (head, _) = server.ask(request).await;
+                assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{head}");
+                assert_eq!(
+                    head.contains("WWW-Authenticate"),
+                    browser,
+                    "{request}{head}"
+                );
+            }
+            server.app.stopping.set(true);
+            let ready = "GET /readyz HTTP/1.1\r\n\r\n";
+            assert!(server.ask(ready).await.0.starts_with("HTTP/1.1 503"));
         });
     }
 }

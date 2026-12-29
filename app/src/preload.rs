@@ -10,6 +10,7 @@ use tsr_engine::InfoHash;
 
 use crate::files::Files;
 use crate::library::Library;
+use crate::settings::Settings;
 
 /// The cache keeps no more of the end of a file than this, nor than a sixteenth of itself.
 const INDEX: u64 = 4 << 20;
@@ -20,11 +21,11 @@ pub struct Preload {
     pub running: Cell<bool>,
 }
 
-/// The parts of a file to fetch: half of the cache at most, like TorrServer.
-fn parts(length: u64, piece: u64, cache: u64) -> [Range<u64>; 2] {
-    let all = length.min(cache / 2);
+/// The parts of a file to fetch, `wanted` bytes together.
+fn parts(length: u64, piece: u64, cache: u64, wanted: u64) -> [Range<u64>; 2] {
+    let all = length.min(wanted);
     let index = match all < length && piece * 2 <= cache {
-        true => INDEX.min(cache / 16),
+        true => INDEX.min(cache / 16).min(all),
         false => 0,
     };
     [0..all - index, length - index..length]
@@ -36,10 +37,11 @@ pub fn start(
     hash: InfoHash,
     files: &Files,
     file: usize,
-    cache: u64,
+    settings: &Settings,
 ) -> Option<JoinHandle<()>> {
     let length = files.info.files[file].length;
-    let parts = parts(length, files.info.piece_length.into(), cache);
+    let piece = files.info.piece_length.into();
+    let parts = parts(length, piece, settings.cache, settings.preload);
     let preload = library.with(&hash, |entry| {
         if entry
             .preload
@@ -88,14 +90,17 @@ mod tests {
     fn what_is_planned_fits_the_cache() {
         const MIB: u64 = 1 << 20;
         let cache = 64 * MIB;
-        for (length, piece, expected) in [
-            (0, MIB, [0..0, 0..0]),
-            (10, MIB, [0..10, 10..10]),
-            (32 * MIB, MIB, [0..32 * MIB, 32 * MIB..32 * MIB]),
-            (100 * MIB, MIB, [0..28 * MIB, 96 * MIB..100 * MIB]),
-            (100 * MIB, cache, [0..32 * MIB, 100 * MIB..100 * MIB]),
+        let half = cache / 2;
+        for (length, piece, wanted, expected) in [
+            (0, MIB, half, [0..0, 0..0]),
+            (10, MIB, half, [0..10, 10..10]),
+            (32 * MIB, MIB, half, [0..32 * MIB, 32 * MIB..32 * MIB]),
+            (100 * MIB, MIB, half, [0..28 * MIB, 96 * MIB..100 * MIB]),
+            (100 * MIB, cache, half, [0..32 * MIB, 100 * MIB..100 * MIB]),
+            (100 * MIB, MIB, 0, [0..0, 100 * MIB..100 * MIB]),
         ] {
-            assert_eq!(parts(length, piece, cache), expected, "{length} {piece}");
+            let actual = parts(length, piece, cache, wanted);
+            assert_eq!(actual, expected, "{length} {piece} {wanted}");
         }
     }
 }

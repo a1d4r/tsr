@@ -14,7 +14,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::timeout;
-use tsr_engine::{Config, Engine, Rules};
+use tsr_engine::{Engine, Rules};
 use tsr_wire::extension::{self, UT_METADATA};
 use tsr_wire::link::hex;
 use tsr_wire::metadata::Message as Metadata;
@@ -23,7 +23,9 @@ use tsr_wire::torrent::{Torrent, info_hash};
 
 use crate::access::Accounts;
 use crate::api::App;
+use crate::config::Config;
 use crate::library::Library;
+use crate::options::{self, Command};
 use crate::server::{accept, listen};
 
 pub const LENGTH: usize = 300_000;
@@ -193,11 +195,17 @@ pub struct Server {
 impl Server {
     /// A server without torrents that asks for this account, if any.
     pub fn new(directory: Directory, account: Option<&str>) -> Server {
-        let engine = Engine::new(Config {
-            cache: CACHE,
+        let path = directory.0.display();
+        let flags = format!("--allow-loopback --cache {} --dir {path}", CACHE >> 20);
+        let flags = flags.split(' ').map(Into::into);
+        let Ok(Command::Run(options)) = options::parse(flags, |_| None) else {
+            panic!("the flags are refused");
+        };
+        let config = Config::open(options).unwrap();
+        let engine = Engine::new(tsr_engine::Config {
+            limits: config.settings().limits(),
             allow_loopback: true,
             trackers: Vec::new(),
-            upload_limit: None,
         });
         let rules = Rules {
             private: false,
@@ -205,7 +213,7 @@ impl Server {
         };
         let library = Library::open(engine.clone(), &directory.0, rules).unwrap();
         let accounts = account.map_or(Accounts::default(), |text| Accounts::parse(text).unwrap());
-        let app = Rc::new(App::new(library, accounts, CACHE as u64, None));
+        let app = Rc::new(App::new(library, accounts, config));
         let listener = listen("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = listener.local_addr().unwrap();
         let served = Rc::clone(&app);

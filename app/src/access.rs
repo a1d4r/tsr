@@ -62,8 +62,9 @@ impl Accounts {
 
 /// Whether the name in `Host` can be ours. A page of a stranger reaches us under a name of its
 /// own once its DNS server gives our address for it, and may then read what we answer. With
-/// passwords that is harmless: the browser has none for that name.
-pub fn is_ours(request: &Request) -> bool {
+/// passwords that is harmless: the browser has none for that name. `hosts` are names the owner
+/// says are ours.
+pub fn is_ours(request: &Request, hosts: &[String]) -> bool {
     let Some(host) = request.header("host") else {
         return true;
     };
@@ -75,6 +76,21 @@ pub fn is_ours(request: &Request) -> bool {
     name.parse::<IpAddr>().is_ok()
         || !name.contains(['.', ':'])
         || LOCAL_NAMES.iter().any(|local| name.ends_with(local))
+        || hosts
+            .iter()
+            .any(|host| host.trim_end_matches('.').eq_ignore_ascii_case(&name))
+}
+
+/// Whether a page of another site asks.
+pub fn is_foreign(request: &Request) -> bool {
+    let Some(origin) = request.header("origin") else {
+        return false;
+    };
+    let origin = std::str::from_utf8(origin).unwrap_or_default();
+    let host = origin.split_once("://").map(|(_, host)| host.as_bytes());
+    let ours = ["host", "x-forwarded-host"].into_iter();
+    let mut ours = ours.filter_map(|name| request.header(name));
+    host.is_none_or(|host| !ours.any(|ours| ours.eq_ignore_ascii_case(host)))
 }
 
 fn base64(input: &[u8]) -> String {
@@ -149,8 +165,13 @@ mod tests {
             ("a:b:c", false),
         ] {
             let request = request(&format!("Host: {host}"));
-            assert_eq!(is_ours(&request), expected, "{host}");
+            assert_eq!(is_ours(&request, &[]), expected, "{host}");
         }
-        assert!(is_ours(&request("A: b")));
+        assert!(is_ours(&request("A: b"), &[]));
+        let hosts = ["TV.example".to_string()];
+        for (host, expected) in [("tv.example.:80", true), ("a.tv.example", false)] {
+            let request = request(&format!("Host: {host}"));
+            assert_eq!(is_ours(&request, &hosts), expected, "{host}");
+        }
     }
 }
