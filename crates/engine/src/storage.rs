@@ -380,6 +380,24 @@ impl Storage {
         block(&self.operations, 1, work).await
     }
 
+    /// Waits for what was begun by a task that was stopped or has failed since, and learns which
+    /// files that has made: only the notes say so.
+    async fn settle(&self) -> io::Result<()> {
+        let notes = self.notes.clone();
+        let read = move || match fs::read(&notes) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+            read => read.map_err(|error| named(&notes, &error)),
+        };
+        let bytes = block(&self.operations, OPERATIONS, read).await?;
+        if let (Place::Folder(_), Ok((noted, ..))) = (&self.place, Record::parse(&bytes)) {
+            let mut record = self.record.borrow_mut();
+            for (made, noted) in record.made.iter_mut().zip(noted.made) {
+                *made |= noted;
+            }
+        }
+        Ok(())
+    }
+
     /// Finds out what of the torrent is stored, and makes a place for it if there is none. Says
     /// how it lies there, which units are stored and which pieces can be read.
     pub async fn prepare(
@@ -387,9 +405,7 @@ impl Storage {
         info: &Rc<Info>,
         hash: &InfoHash,
     ) -> io::Result<(Rc<Layout>, Vec<bool>, Vec<bool>)> {
-        // What was begun by a task stopped since comes to its end first.
-        let quiet = Arc::clone(&self.operations).acquire_many_owned(OPERATIONS);
-        drop(quiet.await.map_err(io::Error::other)?);
+        self.settle().await?;
         if self.record.borrow().name.is_none() {
             self.claim(info, hash).await?;
         }
@@ -1053,6 +1069,7 @@ impl Storage {
     /// Deletes what was stored, as far as it was stored by us. Nothing may use the storage by
     /// then.
     pub async fn delete(&self, info: &Rc<Info>) -> Result<(), String> {
+        self.settle().await.map_err(|error| error.to_string())?;
         let record = self.record.borrow().clone();
         let Some(name) = &record.name else {
             return Ok(());
@@ -1182,6 +1199,43 @@ mod tests {
         record.made[0] = true;
         assert_eq!(Record::parse(&bytes), Ok((record, 9, false)));
         assert!(Record::parse(b"").is_err() && Record::parse(b"de").is_err());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_file_made_before_an_error_stays_ours() {
+        let root = std::env::temp_dir().join(format!("tsr-storage-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let downloads = root.join("downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        let file = |path: &str, offset| tsr_wire::torrent::File {
+            path: path.to_string(),
+            offset,
+            length: 5,
+        };
+        let info = Rc::new(Info {
+            name: "Show".to_string(),
+            length: 10,
+            piece_length: 10,
+            pieces: vec![[0; 20]].into(),
+            files: vec![file("a", 0), file("b", 5)],
+            private: false,
+        });
+        let place = Place::Folder(downloads.clone());
+        let storage = Storage::open(place, root.join("notes"), Rc::default()).unwrap();
+        let source = |bytes: Range<u64>| Some(vec![1; (bytes.end - bytes.start) as usize]);
+        let (layout, ..) = storage.prepare(&info, &[0; 20]).await.unwrap();
+        fs::write(downloads.join("Show/b"), "theirs").unwrap();
+        assert!(storage.write(&layout, 0, source).await.is_err());
+
+        fs::remove_file(downloads.join("Show/b")).unwrap();
+        let (layout, ..) = storage.prepare(&info, &[0; 20]).await.unwrap();
+        assert!(storage.write(&layout, 0, source).await.unwrap());
+
+        // Its task was stopped before it heard that they were made.
+        storage.record.borrow_mut().made.fill(false);
+        storage.delete(&info).await.unwrap();
+        assert!(!downloads.join("Show").exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
