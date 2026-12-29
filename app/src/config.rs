@@ -16,7 +16,7 @@ use crate::file;
 use crate::memory;
 use crate::options::Options;
 use crate::server;
-use crate::settings::{HIDDEN, Invalid, KEYS, Settings, Values};
+use crate::settings::{ENCRYPTION, HIDDEN, Invalid, KEYS, Settings, Values, encryption};
 
 /// The settings given at the start, each with where: `flag` or `env`.
 pub type Fixed = BTreeMap<&'static str, (&'static str, Value)>;
@@ -215,6 +215,11 @@ fn merge(fixed: &Fixed, file: &Values) -> Values {
 }
 
 fn set(values: &mut Values, name: &str, value: &Value) -> Result<(), Invalid> {
+    // Files of 0.2 have it.
+    if let ("force_encryption", Value::Bool(forced)) = (name, value) {
+        values.insert(ENCRYPTION, encryption(*forced));
+        return Ok(());
+    }
     let key = KEYS.iter().find(|key| key.name == name);
     let key = key.ok_or_else(|| Invalid::new(name, "there is no such setting"))?;
     if *value == Value::Null {
@@ -322,6 +327,17 @@ fn write_in_place(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_of_an_older_version_is_read() {
+        for (old, new) in [("true", "on"), ("false", "auto")] {
+            let file = format!("{{\"force_encryption\": {old}}}");
+            assert_eq!(
+                parse(file.as_bytes()),
+                Ok([(ENCRYPTION, new.into())].into())
+            );
+        }
+    }
 
     // To Windows a directory in the way is a denied file, which is written in place at once.
     #[cfg(unix)]

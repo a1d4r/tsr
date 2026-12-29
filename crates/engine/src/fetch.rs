@@ -192,6 +192,7 @@ mod tests {
     const STAND: Rules = Rules {
         private: false,
         loopback: true,
+        v4_only: false,
     };
 
     fn certificate() -> CertificateDer<'static> {

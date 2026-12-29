@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::path::{self, PathBuf};
 use std::time::Duration;
 
-use tsr_engine::{Bucket, Keys, Limits};
+use tsr_engine::{Bucket, Keys, Limits, Mode};
 use tsr_wire::authority;
 use tsr_wire::json::Value;
 use tsr_wire::tracker::parse_list;
@@ -41,6 +41,8 @@ enum Kind {
     File,
     Account,
     Switch,
+    /// `off`, `auto` or `on`.
+    Mode,
     Folder,
     Endpoint,
     Bucket,
@@ -57,7 +59,7 @@ const fn key(name: &'static str, live: bool, kind: Kind) -> Key {
     Key { name, live, kind }
 }
 
-pub const KEYS: [Key; 26] = [
+pub const KEYS: [Key; 27] = [
     key("listen", false, Kind::Address),
     key("listen_tls", false, Kind::Address),
     key("cert", false, Kind::File),
@@ -83,7 +85,8 @@ pub const KEYS: [Key; 26] = [
     key("dht", true, Kind::Switch),
     key("pex", true, Kind::Switch),
     key("utp", true, Kind::Switch),
-    key("force_encryption", true, Kind::Switch),
+    key("encryption", true, Kind::Mode),
+    key("ipv6", true, Kind::Mode),
     key("trackers", true, Kind::Trackers),
     key("downloads", true, Kind::Folder),
     key("s3_endpoint", true, Kind::Endpoint),
@@ -134,7 +137,8 @@ impl Key {
             "preload" => (number(values, "cache").unwrap_or(0) / 2).into(),
             "connections" => 50.into(),
             "disconnect_timeout" => 30.into(),
-            "no_auth" | "force_encryption" => Value::Bool(false),
+            "no_auth" => Value::Bool(false),
+            "encryption" | "ipv6" => "auto".into(),
             "dht" | "pex" | "utp" => Value::Bool(true),
             "downloads" => {
                 let program = std::env::current_exe().unwrap_or_default();
@@ -164,7 +168,8 @@ impl Key {
                 let list = parse_list(&list);
                 Value::Array(list.iter().map(|url| url.as_str().into()).collect())
             }
-            Kind::Address
+            Kind::Mode
+            | Kind::Address
             | Kind::File
             | Kind::Account
             | Kind::Folder
@@ -216,6 +221,8 @@ impl Key {
             (Kind::File, _) => "the name of a file".to_string(),
             (Kind::Switch, Value::Bool(_)) => return Ok(()),
             (Kind::Switch, _) => "true or false".to_string(),
+            (Kind::Mode, Value::String(text)) if mode(text).is_some() => return Ok(()),
+            (Kind::Mode, _) => "off, auto or on".to_string(),
             (Kind::Number(min, max), Value::Number(text))
                 if text
                     .parse::<u64>()
@@ -239,6 +246,22 @@ impl Key {
         };
         Err(format!("{} is not {expected}", shown(value)))
     }
+}
+
+fn mode(text: &str) -> Option<Mode> {
+    match text {
+        "off" => Some(Mode::Never),
+        "auto" => Some(Mode::Auto),
+        "on" => Some(Mode::Always),
+        _ => None,
+    }
+}
+
+/// The setting that took the place of `force_encryption`, and what that one means for it.
+pub const ENCRYPTION: &str = "encryption";
+
+pub fn encryption(forced: bool) -> Value {
+    if forced { "on" } else { "auto" }.into()
 }
 
 /// Reads what a variable says of a flag that has no value.
@@ -296,7 +319,8 @@ pub struct Settings {
     pub dht: bool,
     pub pex: bool,
     pub utp: bool,
-    pub force_encryption: bool,
+    pub encryption: Mode,
+    pub ipv6: Mode,
     /// None: those built in.
     pub trackers: Option<Vec<String>>,
     /// Where torrents are stored, from the root on.
@@ -332,6 +356,7 @@ impl Settings {
             _ => None,
         };
         let is = |name| values.get(name) == Some(&Value::Bool(true));
+        let mode = |name| text(name).and_then(mode).unwrap_or_default();
         let address = |name| text(name).and_then(|text| text.parse::<SocketAddr>().ok());
         let limit = |name| number(values, name).map(|kib| kib << 10);
         let mib = |name| number(values, name).unwrap_or(0) << 20;
@@ -407,7 +432,8 @@ impl Settings {
             dht: is("dht"),
             pex: is("pex"),
             utp: is("utp"),
-            force_encryption: is("force_encryption"),
+            encryption: mode("encryption"),
+            ipv6: mode("ipv6"),
             trackers: list("trackers"),
             downloads,
             s3,
@@ -427,7 +453,8 @@ impl Settings {
             dht: self.dht,
             pex: self.pex,
             utp: self.utp,
-            force_encryption: self.force_encryption,
+            encryption: self.encryption,
+            ipv6: self.ipv6,
         }
     }
 
@@ -465,7 +492,7 @@ impl Settings {
 }
 
 /// The settings TorrServer has too, but for its lists of trackers.
-pub const TORRSERVER: [&str; 11] = [
+pub const TORRSERVER: [&str; 12] = [
     "cache",
     "read_ahead",
     "preload",
@@ -476,7 +503,8 @@ pub const TORRSERVER: [&str; 11] = [
     "dht",
     "pex",
     "utp",
-    "force_encryption",
+    "encryption",
+    "ipv6",
 ];
 
 /// What to change for the settings of TorrServer to become `sets`, `now` being what they are.
@@ -540,7 +568,11 @@ pub fn from_torrserver(sets: &Value, now: &Value) -> Result<Vec<(String, Value)>
         }
     }
     if changed("ForceEncrypt") {
-        change("force_encryption", Value::Bool(switch("ForceEncrypt")?));
+        change(ENCRYPTION, encryption(switch("ForceEncrypt")?));
+    }
+    if changed("EnableIPv6") {
+        let value = if switch("EnableIPv6")? { "auto" } else { "off" };
+        change("ipv6", value.into());
     }
     Ok(changes)
 }

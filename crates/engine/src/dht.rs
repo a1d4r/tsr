@@ -12,7 +12,7 @@ mod udp;
 
 use std::cell::{Cell, RefCell};
 use std::io;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -22,6 +22,7 @@ use tokio::task::spawn_local;
 use tsr_utp::Endpoint;
 use tsr_wire::krpc::{Id, MAX_PACKET};
 
+use crate::Mode;
 use lookup::Core;
 pub use udp::Udp;
 
@@ -81,7 +82,7 @@ impl Dht {
         let shared = &self.0;
         if !shared.running.get() {
             let v4 = shared.udp.open(false)?;
-            let v6 = has_v6().then(|| shared.udp.open(true)).transpose()?;
+            let v6 = shared.udp.open(true).ok();
             shared.core.borrow_mut().v6 = v6.is_some();
             shared.running.set(true);
             spawn_local(run(Stop(Rc::clone(shared)), [Some(v4), v6]));
@@ -153,7 +154,10 @@ async fn run(stop: Stop, sockets: [Option<Rc<Endpoint>>; 2]) {
                 open.then(|| shared.udp.port(v6 == 1)).flatten()
             });
             core.poll(Instant::now(), |to, packet| {
+                // It may have been turned off since.
+                let off = to.is_ipv6() && shared.udp.ipv6.get() == Mode::Never;
                 let socket = sockets[usize::from(to.is_ipv6())].as_ref();
+                let socket = socket.filter(|_| !off);
                 socket.is_some_and(|socket| socket.socket().try_send_to(packet, to).is_ok())
             });
             for key in core.stuck(shared.routers.len()) {
@@ -193,14 +197,6 @@ async fn resolve(shared: Rc<Shared>, key: u64, name: String) {
         .borrow_mut()
         .resolved(key, found.into_iter().flatten());
     shared.wake.notify_one();
-}
-
-/// Whether there is a way to the Internet over IPv6. Connecting a datagram socket sends nothing: it
-/// only looks the route up.
-fn has_v6() -> bool {
-    let to = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
-    std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))
-        .is_ok_and(|socket| socket.connect((to, 53)).is_ok())
 }
 
 /// Whether an address is one of the Internet: only such addresses are taken from strangers, who

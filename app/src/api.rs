@@ -1557,8 +1557,13 @@ mod tests {
             let encrypt = encrypt.replace("\"ReaderReadAHead\":75", "\"ReaderReadAHead\":3 ");
             assert!(server.ask(encrypt).await.0.starts_with("HTTP/1.1 200"));
             let settings = server.app.config.settings();
-            assert!(settings.force_encryption && !settings.utp);
+            assert!(settings.encryption == tsr_engine::Mode::Always && !settings.utp);
             assert_eq!(settings.read_ahead, 5);
+            assert_eq!(settings.ipv6, tsr_engine::Mode::Auto);
+            let body = r#"{"action":"set","sets":{"EnableIPv6":false}}"#;
+            command(&server, "/settings", body).await;
+            let settings = server.app.config.settings();
+            assert_eq!(settings.ipv6, tsr_engine::Mode::Never);
             let body = r#"{"action":"set","sets":{"PreloadCache":100}}"#;
             command(&server, "/settings", body).await;
             let settings = server.app.config.settings();
@@ -1695,6 +1700,7 @@ mod tests {
         tsr_engine::Rules {
             private: false,
             loopback: true,
+            v4_only: false,
         }
     }
 

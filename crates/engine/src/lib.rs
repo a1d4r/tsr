@@ -80,8 +80,28 @@ pub struct Limits {
     /// Take the addresses that peers name. Turned on, it is offered to peers met from then on.
     pub pex: bool,
     pub utp: bool,
-    /// Exchange nothing with peers but what is encrypted.
-    pub force_encryption: bool,
+    /// As in qBittorrent, where `Auto` is to allow it: a peer is offered it first, and may do
+    /// without.
+    pub encryption: Mode,
+    /// For peers, the DHT and trackers. By itself: if there is a way to the Internet over it.
+    pub ipv6: Mode,
+}
+
+/// Whether to do something.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    Never,
+    /// As far as it is possible.
+    #[default]
+    Auto,
+    Always,
+}
+
+impl Mode {
+    /// Whether what is done, or is not, goes against this.
+    fn forbids(self, done: bool) -> bool {
+        self == if done { Mode::Never } else { Mode::Always }
+    }
 }
 
 impl Default for Limits {
@@ -96,7 +116,8 @@ impl Default for Limits {
             dht: true,
             pex: true,
             utp: true,
-            force_encryption: false,
+            encryption: Mode::Auto,
+            ipv6: Mode::Auto,
         }
     }
 }

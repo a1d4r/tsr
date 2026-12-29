@@ -251,6 +251,7 @@ impl Bucket {
         let rules = Rules {
             private: true,
             loopback: true,
+            v4_only: false,
         };
         let unreachable =
             |error: io::Error| io::Error::new(error.kind(), format!("S3 at {host}: {error}"));

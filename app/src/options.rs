@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use tsr_wire::json::Value;
 
 use crate::config::Fixed;
-use crate::settings::{KEYS, switch};
+use crate::settings::{ENCRYPTION, KEYS, encryption, switch};
 
 pub const USAGE: &str = "\
 Streams video from torrents over HTTP.
@@ -36,8 +36,10 @@ Usage: tsr [OPTIONS]
   --dht true|false           look for peers in the DHT, by default yes
   --pex true|false           ask peers for others, by default yes
   --utp true|false           reach peers over uTP too, by default yes
-  --force-encryption true|false
-                             talk to peers only if all of it is encrypted, by default no
+  --encryption off|auto|on   auto, the default, encrypts with every peer that can; on talks to
+                             no others
+  --ipv6 off|auto|on         for peers, the DHT and trackers; auto, the default, uses it if
+                             there is a way to the Internet over it
   --trackers FILE            ask these trackers about every torrent that is not private,
                              a URL on a line, instead of the few built in
   --downloads PATH           where to store the torrents that are to be downloaded,
@@ -107,6 +109,11 @@ pub fn parse(
             ("--no-auth", Some(key)) => {
                 fixed.insert(key.name, ("flag", Value::Bool(true)));
             }
+            // As it was called in 0.2.
+            ("--force-encryption", _) => {
+                let forced = switch(&value()?).map_err(|error| format!("{name}: {error}"))?;
+                fixed.insert(ENCRYPTION, ("flag", encryption(forced)));
+            }
             (_, Some(key)) => {
                 let value = key.read(&value()?);
                 let value = value.map_err(|error| format!("{name}: {error}"))?;
@@ -139,6 +146,12 @@ pub fn parse(
             fixed.insert(key.name, ("env", value));
         }
     }
+    if !fixed.contains_key(ENCRYPTION)
+        && let Some((name, value)) = variable("force_encryption")?
+    {
+        let forced = switch(&value).map_err(|error| format!("{name}: {error}"))?;
+        fixed.insert(ENCRYPTION, ("env", encryption(forced)));
+    }
     let path = |given: Option<PathBuf>, name| match given {
         Some(path) => Ok(Some(path)),
         None => variable(name).map(|value| value.map(|(_, value)| PathBuf::from(value))),
@@ -163,6 +176,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::settings::Tls;
+    use tsr_engine::Mode;
 
     const NOTHING: &[(&str, &str)] = &[];
 
@@ -213,6 +227,11 @@ mod tests {
             assert_eq!(settings.upload_limit, Some(300 << 10));
             assert!(config.allow_loopback && !settings.dht && settings.pex);
         }
+        let settings = open("--encryption off --ipv6=on", NOTHING).settings();
+        assert_eq!(
+            (settings.encryption, settings.ipv6),
+            (Mode::Never, Mode::Always)
+        );
         let config = open("--listen 0.0.0.0:80 --auth a:b=c", NOTHING);
         assert_eq!(config.settings().auth.as_deref(), Some("a:b=c"));
         assert_eq!(read("--cache 64 --help", NOTHING), Ok(Command::Help));
@@ -233,6 +252,17 @@ mod tests {
         assert_eq!(settings.listen.to_string(), "0.0.0.0:80");
         assert_eq!(settings.hosts, ["tv.example", "b.example"]);
         assert_eq!(settings.cache, 128 << 20);
+        for (line, variables, encryption) in [
+            ("--force-encryption true", NOTHING, Mode::Always),
+            ("", &[("TSR_FORCE_ENCRYPTION", "false")], Mode::Auto),
+            (
+                "--encryption off",
+                &[("TSR_FORCE_ENCRYPTION", "true")],
+                Mode::Never,
+            ),
+        ] {
+            assert_eq!(open(line, variables).settings().encryption, encryption);
+        }
         let error = try_open("", &[("TSR_DHT", "maybe")]).err().unwrap();
         assert!(error.contains("TSR_DHT"), "{error}");
     }
@@ -256,6 +286,7 @@ mod tests {
             ("--connections 201", "--connections"),
             ("--hosts http://a", "--hosts"),
             ("--upload-limit -1", "--upload-limit"),
+            ("--ipv6 true", "--ipv6"),
             ("--upload-limit 99999999999999999", "--upload-limit"),
             ("--no-auth=1", "--no-auth takes no value"),
             ("film.torrent", "film.torrent"),

@@ -1,7 +1,7 @@
 //! Torrents and the cache in the JSON of TorrServer. Like there, counters that are zero are left
 //! out.
 
-use tsr_engine::{InfoHash, PieceView, Place, Status};
+use tsr_engine::{InfoHash, Mode, PieceView, Place, Status};
 use tsr_wire::json::Value;
 use tsr_wire::link::hex;
 
@@ -213,13 +213,13 @@ pub fn settings(settings: &Settings) -> Value {
         ("DisableUpload", settings.upload_limit == Some(0)),
         ("UseDisk", false),
         ("RemoveCacheOnDrop", false),
-        ("ForceEncrypt", settings.force_encryption),
+        ("ForceEncrypt", settings.encryption == Mode::Always),
         ("EnableDebug", false),
         ("EnableDLNA", false),
         ("EnableBonjour", false),
         ("EnableRutorSearch", false),
         ("EnableTorznabSearch", false),
-        ("EnableIPv6", true),
+        ("EnableIPv6", settings.ipv6 != Mode::Never),
         ("DisableTCP", false),
         ("DisableUTP", !settings.utp),
         ("DisableDHT", !settings.dht),

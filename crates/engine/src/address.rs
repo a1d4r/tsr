@@ -12,6 +12,8 @@ pub struct Rules {
     pub private: bool,
     /// This machine is allowed, for test stands.
     pub loopback: bool,
+    /// Of the Internet only IPv4 is allowed.
+    pub v4_only: bool,
 }
 
 impl Rules {
@@ -28,7 +30,7 @@ impl Rules {
                 let unusable =
                     ip.is_unspecified() || ip.is_multicast() || ip.is_unicast_link_local();
                 let inner = embedded(ip).is_none_or(|ip| self.allow(ip.into()));
-                !unusable && inner && (self.private || !ip.is_unique_local())
+                !unusable && inner && !self.v4_only && (self.private || !ip.is_unique_local())
             }
         }
     }
@@ -84,11 +86,11 @@ mod tests {
         let public = Rules::default();
         let local = Rules {
             private: true,
-            loopback: false,
+            ..Rules::default()
         };
         let stand = Rules {
-            private: false,
             loopback: true,
+            ..Rules::default()
         };
         // For each: a public tracker, the local one, a test stand.
         for (address, expected) in [
@@ -121,5 +123,11 @@ mod tests {
                 "{address}"
             );
         }
+        let old = Rules {
+            v4_only: true,
+            ..Rules::default()
+        };
+        assert!(old.allow("8.8.8.8".parse().unwrap()));
+        assert!(!old.allow("2001:4860:4860::8888".parse().unwrap()));
     }
 }

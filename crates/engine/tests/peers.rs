@@ -19,7 +19,7 @@ use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
-use tsr_engine::{Config, Engine, InfoHash, Limits, OpenError, Reader, Source};
+use tsr_engine::{Config, Engine, InfoHash, Limits, Mode, OpenError, Reader, Source};
 use tsr_utp::Endpoint;
 use tsr_wire::extension::{self, UT_HOLEPUNCH, UT_METADATA, UT_PEX};
 use tsr_wire::metadata::Message as Metadata;
@@ -138,7 +138,7 @@ struct Manner {
     private: bool,
 }
 
-/// Starts a peer that has all of the film. It counts its connections.
+/// Starts a peer that has all of the film. It counts the connections it understands.
 async fn seed(film: &Rc<[u8]>, manner: Manner) -> (SocketAddr, Rc<Cell<usize>>) {
     seed_at("127.0.0.1:0", film, manner).await
 }
@@ -151,11 +151,13 @@ async fn seed_at(address: &str, film: &Rc<[u8]>, manner: Manner) -> (SocketAddr,
     let connections = Rc::clone(&count);
     spawn_local(async move {
         loop {
-            let (stream, _) = listener.accept().await.unwrap();
-            connections.set(connections.get() + 1);
-            let film = Rc::clone(&film);
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (film, connections) = (Rc::clone(&film), Rc::clone(&connections));
             spawn_local(async move {
-                let _ = serve(stream, &film, manner).await;
+                if greet(&mut stream).await.is_ok() {
+                    connections.set(connections.get() + 1);
+                    let _ = serve(stream, &film, manner).await;
+                }
             });
         }
     });
@@ -167,15 +169,24 @@ async fn greet(stream: &mut TcpStream) -> io::Result<()> {
     stream.read_exact(&mut hello).await?;
     // One that is called in a language it does not know hangs up.
     let Ok(theirs) = Handshake::parse(&hello) else {
-        return Ok(());
+        return Err(io::ErrorKind::InvalidData.into());
     };
     let ours = Handshake::new(theirs.info_hash, [7; 20]);
     stream.write_all(&ours.encode()).await
 }
 
+/// Waits for a connection that begins with an open handshake.
+async fn accept(listener: &TcpListener) -> TcpStream {
+    loop {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        if greet(&mut stream).await.is_ok() {
+            return stream;
+        }
+    }
+}
+
 async fn serve(mut stream: TcpStream, film: &[u8], manner: Manner) -> io::Result<()> {
     stream.set_nodelay(true)?;
-    greet(&mut stream).await?;
     let mut out = Vec::new();
     let file = torrent_of(film, "", manner.private);
     let info = Torrent::parse(&file).unwrap().info_bytes;
@@ -527,8 +538,7 @@ fn hostile_messages_end_only_their_connection() {
             engine.add_peers(&hash, [listener.local_addr().unwrap()]);
             let still = Rc::clone(&still);
             spawn_local(async move {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                greet(&mut stream).await.unwrap();
+                let mut stream = accept(&listener).await;
                 let _ = stream.write_all(&bytes).await;
                 while stream
                     .read(&mut [0; 1024])
@@ -967,8 +977,8 @@ fn peers_are_reached_whatever_they_speak() {
     run(async {
         let film = film();
         for (utp, method) in [
+            (false, None),
             (false, Some(fronts::RC4)),
-            (false, Some(fronts::PLAIN)),
             (true, None),
             (true, Some(fronts::RC4)),
         ] {
@@ -989,7 +999,7 @@ fn peers_are_reached_whatever_they_speak() {
                 read(&mut reader, &film, 0, LENGTH).await.unwrap();
                 assert_eq!(engine.status(&hash).unwrap().peers.connected, 1);
                 engine.close(&hash);
-                assert_eq!(refused.as_ref().map_or(1, |count| count.get()), 1);
+                assert_eq!(refused.as_ref().map_or(0, |count| count.get()), 0);
             }
         }
     });
@@ -1131,7 +1141,7 @@ fn peers_connect_to_the_port_trackers_are_told() {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let (mut leech, ()) = tokio::join!(
-                async { Leech::greet(listener.accept().await.unwrap().0).await },
+                async { Leech::greet(accept(&listener).await) },
                 fronts::calls(us, address, hash, encrypted)
             );
             assert!(matches!(leech.told(&film).await, Told::Pieces(_)));
@@ -1389,11 +1399,10 @@ impl Leech {
             address = fronts::encrypted(address, hash, method).0;
         }
         engine.add_peers(&hash, [address]);
-        Leech::greet(listener.accept().await.unwrap().0).await
+        Leech::greet(accept(&listener).await)
     }
 
-    async fn greet(mut stream: TcpStream) -> Leech {
-        greet(&mut stream).await.unwrap();
+    fn greet(stream: TcpStream) -> Leech {
         let input = Vec::new();
         let mut leech = Leech { stream, input };
         let ours = extension::Handshake {
@@ -1759,7 +1768,7 @@ fn nothing_is_said_in_the_open_when_all_is_to_be_encrypted() {
         }
         engine.configure(Limits {
             cache: 8 * PIECE,
-            force_encryption: true,
+            encryption: Mode::Always,
             ..Limits::default()
         });
         assert_eq!(connected(), 0);
@@ -1775,6 +1784,41 @@ fn nothing_is_said_in_the_open_when_all_is_to_be_encrypted() {
         let mut reader = open(&engine, &hash, 0..LENGTH).await;
         read(&mut reader, &film, 0, LENGTH).await.unwrap();
         assert_eq!(refused.get(), 0, "an open handshake was tried");
+    });
+}
+
+#[test]
+fn nothing_is_encrypted_when_that_is_turned_off() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let (hash, us) = at_tracker(&engine, &film).await;
+        let connected = || engine.status(&hash).unwrap().peers.connected;
+        let peer = seed(&film, Manner::default()).await.0;
+        let (secret, refused) = fronts::encrypted(peer, hash, fronts::RC4);
+        engine.add_peers(&hash, [secret]);
+        while connected() == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        engine.configure(Limits {
+            cache: 8 * PIECE,
+            encryption: Mode::Never,
+            ..Limits::default()
+        });
+        assert_eq!(connected(), 0);
+
+        fronts::calls(us, peer, hash, true).await;
+        let (secret, tried) = fronts::encrypted(peer, hash, fronts::RC4);
+        engine.add_peers(&hash, [secret]);
+        while tried.get() == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!((connected(), refused.get()), (0, 0));
+
+        engine.add_peers(&hash, [peer]);
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        read(&mut reader, &film, 0, LENGTH).await.unwrap();
     });
 }
 

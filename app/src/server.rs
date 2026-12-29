@@ -88,6 +88,7 @@ pub async fn serve(
         // Whoever has a password may have a server of torrent files at home.
         private: accounts.required(),
         loopback: config.allow_loopback,
+        v4_only: false,
     };
     let library = Library::open(engine, directory, rules)
         .map_err(|error| format!("cannot use the directory {}: {error}", directory.display()))?;

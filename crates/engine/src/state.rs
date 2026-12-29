@@ -27,7 +27,7 @@ use crate::schedule::{MAX_SPARE, Order, Peer, Peers, Swarm};
 use crate::storage::Storage;
 use crate::transport::Transport;
 use crate::upload::{TERM, Upload};
-use crate::{Config, InfoHash, Limits, announce, incoming, keeper, peer};
+use crate::{Config, InfoHash, Limits, Mode, announce, incoming, keeper, peer};
 
 /// With fewer peers than this there may be twice as many connections being made: most addresses are
 /// dead, and a player that has just come waits for the first that is not.
@@ -228,6 +228,7 @@ impl Shared {
         }
         let udp = Rc::<Udp>::default();
         let limits = config.limits;
+        udp.ipv6.set(limits.ipv6);
         let mut cache = Cache::new(limits.cache);
         cache.ahead = limits.ahead;
         cache.allowance = Quota::new(limits.download);
@@ -310,15 +311,23 @@ impl Shared {
         if limits.download != old.download {
             state.cache.allowance = Quota::new(limits.download);
         }
-        if !limits.utp {
-            for socket in self.utp.take().into_iter().flatten() {
+        self.udp.ipv6.set(limits.ipv6);
+        let v6 = self.udp.v6();
+        for (at, socket) in self.utp.borrow_mut().iter_mut().enumerate() {
+            if (!limits.utp || at == 1 && !v6)
+                && let Some(socket) = socket.take()
+            {
                 // The DHT may go on using it.
                 socket.stop_listening();
             }
-        } else if state.torrents.values().any(|torrent| torrent.swarm) {
+        }
+        if limits.utp && state.torrents.values().any(|torrent| torrent.swarm) {
             self.listen();
         }
         for (&id, torrent) in &mut state.torrents {
+            if !v6 {
+                torrent.forget(id, &mut state.cache, now, SocketAddr::is_ipv6);
+            }
             if !torrent.swarm {
                 continue;
             }
@@ -329,9 +338,7 @@ impl Shared {
             if !limits.utp {
                 torrent.leave_utp(id, &mut state.cache, now);
             }
-            if limits.force_encryption {
-                torrent.leave_plain(id, &mut state.cache, now);
-            }
+            torrent.leave_unlike(id, limits.encryption, &mut state.cache, now);
             torrent.shed(id, limits.connections, &mut state.cache, now);
             if limits.dht {
                 self.search(torrent, id);
@@ -672,6 +679,7 @@ impl Shared {
         let rules = Rules {
             private,
             loopback: self.loopback,
+            v4_only: peers.iter().any(SocketAddr::is_ipv6) && !self.udp.v6(),
         };
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
@@ -808,6 +816,7 @@ impl Shared {
         let rules = Rules {
             private: false,
             loopback: self.loopback,
+            v4_only: false,
         };
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
@@ -957,7 +966,7 @@ impl State {
         if !torrent.swarm
             || torrent.peers.len() >= self.limits.connections
             || way.utp && !self.limits.utp
-            || link.cipher.is_none() && self.limits.force_encryption
+            || self.limits.encryption.forbids(link.cipher.is_some())
         {
             return None;
         }
@@ -1157,16 +1166,27 @@ impl Torrent {
         let liar = addresses.find(|(_, address)| address.id == peer);
         if let Some(host) = liar.map(|(address, _)| Host::of(address)) {
             self.banned.insert(host);
-            let same = |address: &SocketAddr, _: &mut Address| Host::of(address) == host;
-            let gone: Vec<_> = self.addresses.extract_if(.., same).collect();
-            for (_, address) in gone {
-                self.disconnect(id, address.id, cache, now);
-                if let Some(task) = address.task {
-                    task.abort();
-                }
-            }
+            self.forget(id, cache, now, |address| Host::of(address) == host);
         }
         cache.distrust(id, peer);
+    }
+
+    /// Leaves the peers at these addresses and calls them no more.
+    fn forget(
+        &mut self,
+        id: TorrentId,
+        cache: &mut Cache,
+        now: Instant,
+        these: impl Fn(&SocketAddr) -> bool,
+    ) {
+        let these = |address: &SocketAddr, _: &mut Address| these(address);
+        let gone: Vec<_> = self.addresses.extract_if(.., these).collect();
+        for (_, address) in gone {
+            self.disconnect(id, address.id, cache, now);
+            if let Some(task) = address.task {
+                task.abort();
+            }
+        }
     }
 
     /// Leaves the peers of least use until there are no more than `most`.
@@ -1195,15 +1215,15 @@ impl Torrent {
         }
     }
 
-    /// Leaves the peers that talk in the open. Most of them can do otherwise.
-    fn leave_plain(&mut self, id: TorrentId, cache: &mut Cache, now: Instant) {
-        let mut plain = Vec::new();
+    /// Leaves the peers that talk against the mode of encryption. Most can do otherwise.
+    fn leave_unlike(&mut self, id: TorrentId, mode: Mode, cache: &mut Cache, now: Instant) {
+        let mut unlike = Vec::new();
         for (&peer, link) in &self.links {
-            if link.transport.cipher.is_none() {
-                plain.push(peer);
+            if mode.forbids(link.transport.cipher.is_some()) {
+                unlike.push(peer);
             }
         }
-        for peer in plain {
+        for peer in unlike {
             self.disconnect(id, peer, cache, now);
         }
     }
@@ -1503,6 +1523,26 @@ mod tests {
             assert!(!incoming.is_listening());
             drop(incoming);
             assert_eq!(shared.udp.port(false), None);
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
+    async fn without_ipv6_its_peers_are_forgotten() {
+        let test = async {
+            let (shared, id) = torrent();
+            let peers = ["8.8.8.8:1", "[2001:4860:4860::8888]:1"].map(|peer| peer.parse().unwrap());
+            let known = || shared.state.borrow().torrents[&id].addresses.len();
+            for (ipv6, left, found) in [(Mode::Always, 0, 2), (Mode::Never, 1, 1)] {
+                shared.configure(Limits {
+                    ipv6,
+                    ..Limits::default()
+                });
+                assert_eq!(known(), left);
+                shared.found(id, &peers, Source::Tracker, false);
+                assert_eq!(known(), found);
+            }
+            assert!(shared.utp(true).is_err() && shared.utp(false).is_ok());
         };
         LocalSet::new().run_until(test).await;
     }

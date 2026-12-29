@@ -134,7 +134,10 @@ async fn seed(listener: TcpListener) -> io::Result<()> {
         let (mut stream, _) = listener.accept().await?;
         let mut hello = [0; Handshake::LEN];
         stream.read_exact(&mut hello).await?;
-        let theirs = Handshake::parse(&hello).unwrap();
+        // It knows nothing of encryption.
+        let Ok(theirs) = Handshake::parse(&hello) else {
+            continue;
+        };
         let mut out = Handshake::new(theirs.info_hash, [7; 20]).encode().to_vec();
         Message::HaveAll.encode(&mut out);
         extended(0, &hello_too, &mut out);
@@ -213,6 +216,7 @@ impl Server {
         let rules = Rules {
             private: false,
             loopback: true,
+            v4_only: false,
         };
         let library = Library::open(engine.clone(), &directory.0, rules).unwrap();
         let accounts = account.map_or(Accounts::default(), |text| Accounts::parse(text).unwrap());

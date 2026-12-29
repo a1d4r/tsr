@@ -146,6 +146,7 @@ async fn ask(
     let rules = |host: &str| Rules {
         private: host == LOCAL_TRACKER,
         loopback: shared.loopback,
+        v4_only: !shared.udp.v6(),
     };
     match tracker? {
         Tracker::Http(url) => {

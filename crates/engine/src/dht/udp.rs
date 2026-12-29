@@ -10,6 +10,8 @@ use std::rc::{Rc, Weak};
 use tokio::sync::Notify;
 use tsr_utp::Endpoint;
 
+use crate::Mode;
+
 /// What the connections of a socket may hold together.
 const MEMORY: usize = 4 << 20;
 /// A port counts when it was named so many times more often than others, and no lead is longer
@@ -21,6 +23,8 @@ pub struct Udp {
     sockets: RefCell<[Weak<Endpoint>; 2]>,
     votes: [Cell<Vote>; 2],
     changed: Notify,
+    /// Whether to use IPv6.
+    pub ipv6: Cell<Mode>,
 }
 
 /// The port most nodes name. Some lie, and some are reached by another way; behind a router that
@@ -43,9 +47,28 @@ impl Vote {
     }
 }
 
+/// Whether there is a way to the Internet over IPv6. Connecting a datagram socket sends nothing: it
+/// only looks the route up.
+fn has_v6() -> bool {
+    let to = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
+    UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).is_ok_and(|socket| socket.connect((to, 53)).is_ok())
+}
+
 impl Udp {
+    /// Whether IPv6 is used now.
+    pub fn v6(&self) -> bool {
+        match self.ipv6.get() {
+            Mode::Never => false,
+            Mode::Auto => has_v6(),
+            Mode::Always => true,
+        }
+    }
+
     /// The socket for a family, opened if nobody holds one. Must be called inside a `LocalSet`.
     pub fn open(&self, v6: bool) -> io::Result<Rc<Endpoint>> {
+        if v6 && !self.v6() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         let at = usize::from(v6);
         if let Some(socket) = self.sockets.borrow()[at].upgrade() {
             return Ok(socket);
