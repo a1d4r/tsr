@@ -87,6 +87,7 @@ pub async fn serve(directory: &Path, config: Config, accounts: Accounts) -> Resu
     let library = Library::open(engine, directory, rules)
         .map_err(|error| format!("cannot use the directory {}: {error}", directory.display()))?;
     let app = Rc::new(App::new(library, accounts, config));
+    app.library.resume();
     eprintln!(
         "tsr {} serves http://{}",
         env!("CARGO_PKG_VERSION"),
@@ -159,6 +160,7 @@ async fn finish(app: &App) {
     let _settled = tokio::join!(app.library.settle(), app.config.settle());
     // Else those who ask for a torrent again and again would open it anew.
     app.connections.borrow_mut().close();
+    app.library.stop();
     let engine = &app.library.engine;
     let torrents = engine.list();
     for torrent in &torrents {

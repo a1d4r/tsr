@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::{Mutex, MutexGuard, Semaphore};
+use tokio::sync::{Mutex, MutexGuard, Notify, Semaphore};
 use tokio::task::{spawn_blocking, spawn_local};
 use tokio::time::timeout;
 use tsr_engine::fetch::{self, Fetched};
@@ -17,6 +17,7 @@ use tsr_engine::{Engine, InfoHash, Rules, Source, Status};
 use tsr_wire::bencode::{self, put_bytes, put_int};
 use tsr_wire::json::Value;
 use tsr_wire::link::{Link, hex};
+use tsr_wire::magnet::Magnet;
 use tsr_wire::torrent::{Info, MAX_SIZE, Torrent};
 
 use crate::file;
@@ -33,6 +34,8 @@ const MAX_FETCHES: usize = 4;
 /// What clients may say of one torrent, and of all: it stays in memory.
 const MAX_DETAILS: usize = 256 << 10;
 const MAX_ALL_DETAILS: usize = 64 << 20;
+/// Magnet links whose files are looked for at a time. The engine keeps few torrents open.
+const MAX_SEARCHES: usize = 4;
 const EXTENSION: &str = "torrent";
 
 /// What clients say of a torrent. `data` is theirs alone and comes back as it was.
@@ -60,6 +63,10 @@ pub struct Entry {
     pub name: String,
     pub length: u64,
     pub saved: bool,
+    /// The link it came from, until its files are known and, if it is saved, on the disk.
+    magnet: Option<String>,
+    /// Its files are looked for, or will be when others are done.
+    searching: bool,
     /// The address of the torrent file it came from.
     address: Option<String>,
     files: Option<Rc<Files>>,
@@ -89,6 +96,9 @@ pub struct Library {
     rules: Rules,
     entries: RefCell<BTreeMap<InfoHash, Entry>>,
     fetches: Semaphore,
+    searches: Semaphore,
+    /// The files of some torrent became known.
+    found: Notify,
     /// Files are changed one at a time, each to what its torrent is by then.
     writing: Mutex<()>,
 }
@@ -120,8 +130,29 @@ impl Library {
             rules,
             entries: RefCell::new(entries),
             fetches: Semaphore::new(MAX_FETCHES),
+            searches: Semaphore::new(MAX_SEARCHES),
+            found: Notify::new(),
             writing: Mutex::new(()),
         })
+    }
+
+    /// Looks on for the files of the magnet links saved.
+    pub fn resume(self: &Rc<Self>) {
+        let entries = self.entries.borrow();
+        let links = entries.iter().filter(|(_, entry)| entry.magnet.is_some());
+        let hashes: Vec<_> = links.map(|(&hash, _)| hash).collect();
+        drop(entries);
+        for hash in hashes {
+            self.search(hash);
+        }
+    }
+
+    /// Looks for no more files, else what the engine is to forget would be opened again.
+    pub fn stop(&self) {
+        self.searches.close();
+        for entry in self.entries.borrow_mut().values_mut() {
+            entry.searching = false;
+        }
     }
 
     pub fn knows(&self, hash: &InfoHash) -> bool {
@@ -147,11 +178,17 @@ impl Library {
     }
 
     /// Opens a known torrent, or keeps it open. `false` if it is not known.
-    pub async fn wake(&self, hash: &InfoHash) -> Result<bool, String> {
+    pub async fn wake(self: &Rc<Self>, hash: &InfoHash) -> Result<bool, String> {
         if !self.knows(hash) {
             return Ok(false);
         }
         if self.engine.status(hash).is_some_and(|status| status.open) {
+            return Ok(true);
+        }
+        if let Some(link) = self.unresolved(hash) {
+            self.tidy(Some(hash));
+            self.engine.add(Source::Magnet(&link))?;
+            self.search(*hash);
             return Ok(true);
         }
         let (info, trackers) = self.origin(hash).await?;
@@ -162,6 +199,12 @@ impl Library {
         self.tidy(Some(hash));
         self.engine.add_saved(&info, trackers)?;
         Ok(true)
+    }
+
+    /// The link to find the files of a torrent by, if they are not known.
+    fn unresolved(&self, hash: &InfoHash) -> Option<String> {
+        let link = self.with(hash, |entry| entry.magnet.clone()).flatten()?;
+        self.engine.info_bytes(hash).is_none().then_some(link)
     }
 
     /// What the torrent can be added by again, from the engine or from its file.
@@ -187,17 +230,21 @@ impl Library {
     fn tidy(&self, but: Option<&InfoHash>) {
         let closed = self.engine.list().into_iter();
         for status in closed.filter(|status| !status.open && Some(&status.hash) != but) {
-            self.close(&status.hash);
+            self.rest(&status.hash);
         }
     }
 
     /// Stops all work on a torrent. It stays known if it is saved.
     pub fn close(&self, hash: &InfoHash) {
+        self.with(hash, |entry| entry.searching = false);
+        self.rest(hash);
+    }
+
+    fn rest(&self, hash: &InfoHash) {
         self.engine.remove(hash);
         let mut entries = self.entries.borrow_mut();
         if let Some(entry) = entries.get_mut(hash) {
-            // One whose files were not known yet cannot be opened again.
-            match entry.saved && entry.length > 0 {
+            match entry.saved {
                 true => entry.rest(),
                 false => {
                     entries.remove(hash);
@@ -253,7 +300,18 @@ impl Library {
         }
         let hash = match magnet {
             Some((hash, _)) if self.wake(&hash).await? => hash,
-            Some((_, link)) => self.insert(Source::Magnet(&link))?,
+            Some((hash, link)) => {
+                if link.len() > MAX_DETAILS {
+                    return Err("the magnet link is too long".to_string());
+                }
+                // One of many added at once waits for its turn: opening it would close another.
+                if !save || self.searches.available_permits() > 0 {
+                    self.insert(Source::Magnet(&link))?;
+                }
+                let mut entries = self.entries.borrow_mut();
+                entries.entry(hash).or_default().magnet = Some(link);
+                hash
+            }
             None => self.insert(Source::File(&file))?,
         };
         if address.is_some() {
@@ -306,42 +364,72 @@ impl Library {
             entry.added = since.map_or(0, |since| since.as_secs());
             entry.saved |= save;
         });
-        let Some(status) = status else {
-            return Ok(());
-        };
-        if let Some(info) = &status.info {
-            self.files(&hash, info);
+        if let Some(info) = status.and_then(|status| status.info) {
+            self.files(&hash, &info);
             return match save {
                 true => self.store(&hash).await,
                 false => Ok(()),
             };
         }
         self.with(&hash, |entry| {
-            if entry.details.title.is_empty() && status.name != hex(&hash) {
-                entry.details.title = heading(&status.name);
+            let link = entry.magnet.as_deref().map(Magnet::parse);
+            if entry.details.title.is_empty()
+                && let Some(Ok(Magnet {
+                    name: Some(name), ..
+                })) = link
+            {
+                entry.details.title = heading(&name);
             }
         });
-        let library = Rc::clone(self);
-        spawn_local(async move {
-            if library.ready(&hash).await.is_none() {
-                library.give_up(&hash);
-            } else if let Err(error) = library.store(&hash).await {
-                eprintln!("{}: {error}", hex(&hash));
-            }
-        });
+        if save {
+            self.store(&hash).await?;
+        }
+        self.search(hash);
         Ok(())
     }
 
-    /// A magnet link nobody has the files of is of no use, saved or not.
-    fn give_up(&self, hash: &InfoHash) {
-        let status = self.engine.status(hash);
-        if status.is_none_or(|status| status.info.is_none()) {
-            self.engine.remove(hash);
-            let mut entries = self.entries.borrow_mut();
-            if entries.get(hash).is_some_and(|entry| entry.length == 0) {
-                entries.remove(hash);
+    /// Has the files of a magnet link found, and saved if it is.
+    fn search(self: &Rc<Self>, hash: InfoHash) {
+        let begun = self.with(&hash, |entry| std::mem::replace(&mut entry.searching, true));
+        if begun != Some(false) {
+            return;
+        }
+        let library = Rc::clone(self);
+        spawn_local(async move {
+            let _turn = loop {
+                tokio::select! {
+                    turn = library.searches.acquire() => break Some(turn),
+                    // Somebody asked for this one, and it was opened before its turn.
+                    () = library.found.notified() => {
+                        if library.engine.info_bytes(&hash).is_some() {
+                            break None;
+                        }
+                    }
+                }
+            };
+            let found = timeout(METADATA, library.find(&hash)).await;
+            let wanted = library.with(&hash, |entry| std::mem::take(&mut entry.searching));
+            if found == Ok(true) {
+                if let Err(error) = library.store(&hash).await {
+                    eprintln!("{}: {error}", hex(&hash));
+                }
+            } else if wanted == Some(true) {
+                library.rest(&hash);
+            }
+        });
+    }
+
+    async fn find(self: &Rc<Self>, hash: &InfoHash) -> bool {
+        while self.with(hash, |entry| entry.searching) == Some(true) {
+            if self.wake(hash).await != Ok(true) {
+                return false;
+            }
+            // The engine forgets it if others need the room.
+            if let Some(info) = self.engine.metadata(hash).await {
+                return self.files(hash, &info).is_some();
             }
         }
+        false
     }
 
     /// The torrent that was added by this address.
@@ -361,6 +449,9 @@ impl Library {
     /// The files in the order clients know. Sorting them takes long when there are thousands.
     pub fn files(&self, hash: &InfoHash, info: &Rc<Info>) -> Option<Rc<Files>> {
         self.with(hash, |entry| {
+            if entry.length == 0 {
+                self.found.notify_waiters();
+            }
             entry.name.clone_from(&info.name);
             entry.length = info.length;
             let files = entry
@@ -460,7 +551,10 @@ impl Library {
     }
 
     async fn write(&self, hash: &InfoHash, path: PathBuf) -> Result<(), String> {
-        let (info, trackers) = self.origin(hash).await?;
+        let origin = match self.unresolved(hash) {
+            Some(_) => None,
+            None => Some(self.origin(hash).await?),
+        };
         let bytes = self.with(hash, |entry| {
             if entry.details.data.is_empty()
                 && let Some(files) = &entry.files
@@ -470,7 +564,8 @@ impl Library {
                     entry.details.data = list;
                 }
             }
-            encode(&info, &trackers, entry)
+            let origin = origin.as_ref();
+            encode(origin.map(|(info, trackers)| (&**info, &**trackers)), entry)
         });
         // Removed while its file was read: whoever did that comes next.
         let Some(bytes) = bytes else {
@@ -481,7 +576,11 @@ impl Library {
         }
         let written = spawn_blocking(move || file::replace(&path, &bytes)).await;
         let written = written.map_err(io::Error::from).flatten();
-        written.map_err(|error| error.to_string())
+        written.map_err(|error| error.to_string())?;
+        if origin.is_some() {
+            self.with(hash, |entry| entry.magnet = None);
+        }
+        Ok(())
     }
 
     fn path(&self, hash: &InfoHash) -> PathBuf {
@@ -503,23 +602,29 @@ fn file_list(files: &Files) -> String {
     out
 }
 
-/// A torrent file with the description in it, under a name of its own.
-fn encode(info: &[u8], trackers: &[Vec<String>], entry: &Entry) -> Vec<u8> {
+/// A torrent file, or the link its files are to be found by, with the description in it under a
+/// name of its own.
+fn encode(origin: Option<(&[u8], &[Vec<String>])>, entry: &Entry) -> Vec<u8> {
     let mut out = b"d".to_vec();
-    if !trackers.is_empty() {
-        put_bytes(&mut out, b"announce-list");
-        out.push(b'l');
-        for tier in trackers {
+    if let Some((info, trackers)) = origin {
+        if !trackers.is_empty() {
+            put_bytes(&mut out, b"announce-list");
             out.push(b'l');
-            for url in tier {
-                put_bytes(&mut out, url.as_bytes());
+            for tier in trackers {
+                out.push(b'l');
+                for url in tier {
+                    put_bytes(&mut out, url.as_bytes());
+                }
+                out.push(b'e');
             }
             out.push(b'e');
         }
-        out.push(b'e');
+        put_bytes(&mut out, b"info");
+        out.extend_from_slice(info);
+    } else if let Some(link) = &entry.magnet {
+        put_bytes(&mut out, b"magnet");
+        put_bytes(&mut out, link.as_bytes());
     }
-    put_bytes(&mut out, b"info");
-    out.extend_from_slice(info);
     put_bytes(&mut out, b"tsr");
     out.push(b'd');
     put_bytes(&mut out, b"added");
@@ -548,16 +653,24 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
 
 fn load(path: &Path) -> Result<(InfoHash, Entry), String> {
     let bytes = read(path)?;
-    let torrent = Torrent::parse(&bytes)?;
-    let hash = torrent.info_hash;
+    let (file, _) = bencode::parse_prefix(&bytes)?;
+    let file = file.dict();
+    let link = file.and_then(|file| file.get("magnet")?.bytes());
+    let magnet = link.map(|link| String::from_utf8_lossy(link).into_owned());
+    let (hash, name, length) = match &magnet {
+        Some(link) => (Magnet::parse(link)?.info_hash, String::new(), 0),
+        None => {
+            let torrent = Torrent::parse(&bytes)?;
+            (torrent.info_hash, torrent.info.name, torrent.info.length)
+        }
+    };
     if path
         .file_stem()
         .is_none_or(|stem| stem != hex(&hash).as_str())
     {
         return Err("its name is not its hash".to_string());
     }
-    let (file, _) = bencode::parse_prefix(&bytes)?;
-    let description = file.dict().and_then(|file| file.get("tsr")?.dict());
+    let description = file.and_then(|file| file.get("tsr")?.dict());
     let text = |name| {
         let text = description.and_then(|description| description.get(name)?.bytes());
         String::from_utf8_lossy(text.unwrap_or_default()).into_owned()
@@ -571,9 +684,10 @@ fn load(path: &Path) -> Result<(InfoHash, Entry), String> {
             data: text("data"),
         },
         added: added.and_then(|added| added.try_into().ok()).unwrap_or(0),
-        name: torrent.info.name,
-        length: torrent.info.length,
+        name,
+        length,
         saved: true,
+        magnet,
         ..Entry::default()
     };
     Ok((hash, entry))
@@ -582,7 +696,49 @@ fn load(path: &Path) -> Result<(InfoHash, Entry), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stand::{Directory, Server, run};
+    use crate::stand::{Directory, Server, run, show};
+    use tokio::time::sleep;
+    use tsr_wire::torrent::info_hash;
+
+    #[test]
+    fn saved_magnets_stay_until_their_files_are_found() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let library = &server.app.library;
+            let add = async |link: &str| {
+                let link = Link::parse(link).unwrap();
+                library.add_link(link, Details::default(), true).await
+            };
+            for at in 0..20 {
+                let link = format!("magnet:?xt=urn:btih:{at:040x}&dn=Film_{at}");
+                add(&link).await.unwrap();
+            }
+            let show = show();
+            let hash = info_hash(Torrent::parse(&show).unwrap().info_bytes);
+            let link = format!("magnet:?xt=urn:btih:{}", hex(&hash));
+            assert_eq!(add(&link).await, Ok(hash));
+            assert_eq!(library.list().len(), 21);
+
+            let again = Library::open(library.engine.clone(), &server.directory.0, library.rules);
+            let again = again.unwrap();
+            assert_eq!(again.list().len(), 21);
+            let mut first = [0; 20];
+            first[19] = 7;
+            let title = again.with(&first, |entry| entry.title().to_string());
+            assert_eq!(title.as_deref(), Some("Film 7"));
+
+            // One that somebody wants does not wait for the others.
+            assert_eq!(library.wake(&hash).await, Ok(true));
+            server.meet_peer(&hash).await;
+            assert!(library.ready(&hash).await.is_some());
+            while library.with(&hash, |entry| entry.magnet.is_some()) == Some(true) {
+                sleep(Duration::from_millis(10)).await;
+            }
+            let (loaded, entry) = load(&library.path(&hash)).unwrap();
+            assert_eq!((loaded, entry.magnet), (hash, None));
+            assert!(entry.length > 0);
+        });
+    }
 
     #[test]
     fn all_descriptions_together_have_a_limit() {

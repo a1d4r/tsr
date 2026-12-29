@@ -542,7 +542,7 @@ fn first(library: &Library, query: &str, hash: &InfoHash) -> Option<usize> {
 }
 
 /// Waits for the files of a torrent.
-async fn ready(library: &Library, hash: InfoHash) -> Outcome<(InfoHash, Rc<Files>)> {
+async fn ready(library: &Rc<Library>, hash: InfoHash) -> Outcome<(InfoHash, Rc<Files>)> {
     match library.wake(&hash).await {
         Ok(true) => match library.ready(&hash).await {
             Some(files) => Ok((hash, files)),
@@ -1223,12 +1223,13 @@ mod tests {
             client.send(play).await;
             sleep(Duration::from_millis(50)).await;
             let file = server.directory.0.join(&hash).with_extension("torrent");
-            assert!(!file.exists());
+            let saved = || Torrent::parse(&std::fs::read(&file).unwrap()).is_ok();
+            assert!(!saved(), "nobody has given the files");
             server.meet_peer(&info).await;
             let head = client.head().await;
             assert!(head.starts_with("HTTP/1.1 206"), "{head}");
             assert_eq!(client.body(8).await, [0, 0, 0, 0, 0, 0, 0, 1]);
-            while !file.exists() {
+            while !saved() {
                 sleep(Duration::from_millis(10)).await;
             }
             let saved = std::fs::read(&file).unwrap();
