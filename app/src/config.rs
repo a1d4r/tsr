@@ -15,7 +15,7 @@ use tsr_wire::json::{self, Value};
 use crate::file;
 use crate::options::Options;
 use crate::server;
-use crate::settings::{Invalid, KEYS, Settings, Values};
+use crate::settings::{HIDDEN, Invalid, KEYS, Settings, Values};
 
 /// The settings given at the start, each with where: `flag` or `env`.
 pub type Fixed = BTreeMap<&'static str, (&'static str, Value)>;
@@ -97,8 +97,10 @@ impl Config {
                 None => "default",
             };
             let value = match value {
-                Value::String(account) if key.name == "auth" && !account.starts_with('@') => {
-                    "***".into()
+                Value::String(text)
+                    if matches!(key.name, "auth" | "s3_secret_key") && !text.starts_with('@') =>
+                {
+                    HIDDEN.into()
                 }
                 value => value.clone(),
             };
@@ -153,6 +155,9 @@ impl Config {
         let changed = |name: &str| self.state.borrow().values[name] != values[name];
         if changed("auth") {
             settings.accounts()?;
+        }
+        if changed("s3_secret_key") {
+            settings.keys()?;
         }
         if let Some(tls) = &settings.tls
             && ["listen_tls", "cert", "key"].into_iter().any(changed)

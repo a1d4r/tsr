@@ -38,6 +38,15 @@ Usage: tsr [OPTIONS]
                              talk to peers only if all of it is encrypted, by default no
   --trackers FILE            ask these trackers about every torrent that is not private,
                              a URL on a line, instead of the few built in
+  --downloads PATH           where to store the torrents that are to be downloaded,
+                             downloads next to this program by default
+  --s3-endpoint URL          the server of an S3 bucket to store torrents in
+  --s3-bucket NAME           the bucket; without these two nothing is stored in S3
+  --s3-region NAME           us-east-1 by default
+  --s3-prefix TEXT           what the names of all objects begin with
+  --s3-access-key TEXT       the key for it
+  --s3-secret-key TEXT       its secret; @FILE has it in it, and keeps it out of the list of
+                             processes
   --dir PATH                 where to keep the torrents saved, ./torrents by default
   --config FILE              the settings, config.json in that directory by default
   --allow-loopback           peers and trackers may be on this machine, for tests

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::Semaphore;
 use tokio::task::spawn_local;
-use tsr_engine::{InfoHash, OpenError};
+use tsr_engine::{InfoHash, OpenError, Place};
 use tsr_wire::head::Request;
 use tsr_wire::json::{self, Value};
 use tsr_wire::link::{Link, decode, hex};
@@ -72,9 +72,30 @@ impl App {
         self.config.update(changes).await?;
         let settings = self.config.settings();
         let trackers = server::trackers(&settings, self.config.allow_loopback);
+        match settings.keys() {
+            Ok(keys) => drop(self.library.account.keys.replace(keys)),
+            Err(error) => eprintln!("{error}"),
+        }
         self.library.engine.configure(settings.limits());
         self.library.engine.set_trackers(trackers);
         Ok(())
+    }
+
+    /// Where a client wants a torrent stored, if at all.
+    fn place(&self, name: &str) -> Result<Option<Place>, String> {
+        let settings = self.config.settings();
+        match name {
+            "" => Ok(None),
+            "folder" if self.library.is_own(&settings.downloads) => {
+                Err("the folder for downloads is the one with the list of torrents".to_string())
+            }
+            "folder" => Ok(Some(Place::Folder(settings.downloads.clone()))),
+            "s3" => match &settings.s3 {
+                Some(bucket) => Ok(Some(Place::S3(bucket.clone()))),
+                None => Err("S3 is not set up".to_string()),
+            },
+            other => Err(format!("unknown storage: {other:?}")),
+        }
     }
 }
 
@@ -277,7 +298,8 @@ async fn torrents(app: &App, body: &Value) -> Outcome<Option<Value>> {
                 Some(Value::String(text)) => text == "true",
                 save => save == Some(&Value::Bool(true)),
             };
-            let added = library.add_link(link, details(body), save).await;
+            let place = app.place(&text(body, "storage")).map_err(bad)?;
+            let added = library.add_link(link, details(body), save, place).await;
             Ok(status::full(library, &added.map_err(bad)?))
         }
         "get" => {
@@ -303,7 +325,8 @@ async fn torrents(app: &App, body: &Value) -> Outcome<Option<Value>> {
         }
         "rem" => {
             if let Some(hash) = named(body)? {
-                library.remove(&[hash]).await.map_err(failed)?;
+                let files = body.get("delete_files") == Some(&Value::Bool(true));
+                library.remove(&[hash], files).await.map_err(failed)?;
             }
             Ok(None)
         }
@@ -507,10 +530,15 @@ async fn upload(app: &App, to: &mut Connection, request: &Request) -> io::Result
         data: field("data").unwrap_or_default(),
     };
     let save = field("save").is_some();
+    let place = match app.place(&field("storage").unwrap_or_default()) {
+        Ok(place) => place,
+        Err(text) => return error(to, 400, &text).await,
+    };
     let mut added = Vec::new();
     let mut failed = "a form without a file".to_string();
     for part in parts.iter().filter(|part| part.file) {
-        let hash = app.library.add_file(part.data, details.clone(), save);
+        let library = &app.library;
+        let hash = library.add_file(part.data, details.clone(), save, place.clone());
         match hash.await {
             Ok(hash) => added.extend(status::full(&app.library, &hash)),
             Err(text) => failed = text,
@@ -567,7 +595,7 @@ async fn find(
     let hash = match known {
         Some(hash) => hash,
         None => {
-            let added = library.add_link(link, details, false).await;
+            let added = library.add_link(link, details, false, None).await;
             added.map_err(|error| Refusal(400, error))?
         }
     };
@@ -808,7 +836,9 @@ async fn give(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stand::{Directory, LENGTH, Server, form, length, post, run, show, start, torrent};
+    use crate::stand::{
+        Directory, LENGTH, Server, film, form, length, post, run, show, start, torrent,
+    };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::time::sleep;
@@ -1529,5 +1559,95 @@ mod tests {
             let ready = "GET /readyz HTTP/1.1\r\n\r\n";
             assert!(server.ask(ready).await.0.starts_with("HTTP/1.1 503"));
         });
+    }
+
+    /// Waits until all of a torrent is stored and gives what is told of it.
+    async fn stored(server: &Server) -> Value {
+        loop {
+            let (_, list) = server.ask(post("/torrents", r#"{"action":"list"}"#)).await;
+            let Ok(Value::Array(list)) = json::parse(&list) else {
+                panic!("not a list");
+            };
+            let all = Value::from(LENGTH as u64);
+            if list.first().and_then(|first| first.get("stored_size")) == Some(&all) {
+                return list[0].clone();
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[test]
+    fn a_torrent_is_stored_in_a_folder_and_played_from_there() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let downloads = server.directory.0.join("downloads");
+            std::fs::create_dir_all(downloads.join("Show")).unwrap();
+            let bad = server.ask(form(&[("storage", "s3")], &show())).await;
+            assert!(bad.0.starts_with("HTTP/1.1 400"), "{}", bad.0);
+            server.ask(form(&[("storage", "folder")], &show())).await;
+            let hash = info_hash(Torrent::parse(&show()).unwrap().info_bytes);
+            server.meet_peer(&hash).await;
+            let about = stored(&server).await;
+            let folder = downloads.join(format!("Show [{}]", &hex(&hash)[..8]));
+            assert_eq!(text(&about, "storage"), "folder");
+            assert_eq!(text(&about, "storage_path"), folder.to_str().unwrap());
+            let film = film();
+            let read = |name: &str| std::fs::read(folder.join(name)).unwrap();
+            assert!(read("e10.mkv") == film[..100_000] && read("e9.mp4") == film[100_000..]);
+
+            // Another server has no peers, and the folder is enough for it.
+            let library = &server.app.library;
+            let is_whole = |entry: &mut crate::library::Entry| {
+                entry.storage.as_ref().is_some_and(|it| it.is_whole())
+            };
+            while library.with(&hash, is_whole) != Some(true) {
+                sleep(Duration::from_millis(10)).await;
+            }
+            server.engine.remove(&hash);
+            let engine = library.engine.clone();
+            let again = Library::open(engine, &server.directory.0, library_rules()).unwrap();
+            let again = Rc::new(again);
+            let play = async || {
+                assert_eq!(again.wake(&hash).await, Ok(true));
+                let mut reader = again.engine.open(&hash, 1, 50_000..200_000).await.unwrap();
+                let mut got = Vec::new();
+                while reader.left() > 0 {
+                    reader.ready().await.unwrap();
+                    let give = reader.give(|parts| {
+                        parts.iter().for_each(|part| got.extend_from_slice(part));
+                        Ok(parts.iter().map(|part| part.len()).sum())
+                    });
+                    give.unwrap();
+                }
+                assert!(got == film[150_000..]);
+            };
+            play().await;
+            assert_eq!(again.engine.cache(&hash).unwrap().filled, 0);
+
+            // Somebody has cut a file: the rest comes from peers, and is stored anew.
+            std::fs::write(folder.join("e9.mp4"), &film[100_000..100_010]).unwrap();
+            server.meet_peer(&hash).await;
+            play().await;
+            while read("e9.mp4") != film[100_000..] {
+                sleep(Duration::from_millis(10)).await;
+            }
+
+            std::fs::write(folder.join("mine"), "").unwrap();
+            again.remove(&[hash], true).await.unwrap();
+            let left: Vec<_> = std::fs::read_dir(&folder).unwrap().collect();
+            assert_eq!(left.len(), 1);
+            assert!(!library_file(&server, &hash, "pieces").exists());
+        });
+    }
+
+    fn library_rules() -> tsr_engine::Rules {
+        tsr_engine::Rules {
+            private: false,
+            loopback: true,
+        }
+    }
+
+    fn library_file(server: &Server, hash: &InfoHash, extension: &str) -> std::path::PathBuf {
+        server.directory.0.join(hex(hash)).with_extension(extension)
     }
 }

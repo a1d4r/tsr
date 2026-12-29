@@ -60,11 +60,13 @@ fn main() -> ExitCode {
 fn run(directory: &Path, config: Config) -> Result<(), String> {
     let accounts = config.settings().accounts();
     let accounts = accounts.map_err(|error| error.to_string())?;
+    let keys = config.settings().keys();
+    let keys = keys.map_err(|error| error.to_string())?;
     let runtime = Builder::new_current_thread()
         .enable_all()
         .build_local(LocalOptions::default())
         .map_err(|error| format!("cannot start: {error}"))?;
-    let served = runtime.block_on(server::serve(directory, config, accounts));
+    let served = runtime.block_on(server::serve(directory, config, accounts, keys));
     // A name being looked up would hold up the end.
     runtime.shutdown_background();
     served

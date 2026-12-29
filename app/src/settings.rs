@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{self, PathBuf};
 use std::time::Duration;
 
-use tsr_engine::Limits;
+use tsr_engine::{Bucket, Keys, Limits};
 use tsr_wire::authority;
 use tsr_wire::json::Value;
 use tsr_wire::tracker::parse_list;
@@ -20,6 +20,9 @@ const MAX_CACHE: u64 = (usize::MAX >> 20) as u64;
 const MAX_KIB: u64 = u64::MAX >> 10;
 const CONNECTIONS: (u64, u64) = (5, 200);
 const DISCONNECT: (u64, u64) = (5, 3600);
+
+/// What is shown in place of a password.
+pub const HIDDEN: &str = "***";
 
 /// The settings somebody has set, by name.
 pub type Values = BTreeMap<&'static str, Value>;
@@ -36,6 +39,12 @@ enum Kind {
     File,
     Account,
     Switch,
+    Folder,
+    Endpoint,
+    Bucket,
+    Text,
+    /// A text that is never shown, or a file with it after a `@`.
+    Secret,
     /// From, to.
     Number(u64, u64),
     Names,
@@ -46,7 +55,7 @@ const fn key(name: &'static str, live: bool, kind: Kind) -> Key {
     Key { name, live, kind }
 }
 
-pub const KEYS: [Key; 18] = [
+pub const KEYS: [Key; 25] = [
     key("listen", false, Kind::Address),
     key("listen_tls", false, Kind::Address),
     key("cert", false, Kind::File),
@@ -73,6 +82,13 @@ pub const KEYS: [Key; 18] = [
     key("utp", true, Kind::Switch),
     key("force_encryption", true, Kind::Switch),
     key("trackers", true, Kind::Trackers),
+    key("downloads", true, Kind::Folder),
+    key("s3_endpoint", true, Kind::Endpoint),
+    key("s3_region", true, Kind::Text),
+    key("s3_bucket", true, Kind::Bucket),
+    key("s3_prefix", true, Kind::Text),
+    key("s3_access_key", true, Kind::Text),
+    key("s3_secret_key", true, Kind::Secret),
 ];
 
 /// Why a setting cannot be what it was to be. The name is empty when it is not about one.
@@ -116,6 +132,11 @@ impl Key {
             "disconnect_timeout" => 30.into(),
             "no_auth" | "force_encryption" => Value::Bool(false),
             "dht" | "pex" | "utp" => Value::Bool(true),
+            "downloads" => {
+                let program = std::env::current_exe().unwrap_or_default();
+                let folder = program.with_file_name("downloads");
+                folder.to_string_lossy().as_ref().into()
+            }
             _ => Value::Null,
         }
     }
@@ -139,7 +160,14 @@ impl Key {
                 let list = parse_list(&list);
                 Value::Array(list.iter().map(|url| url.as_str().into()).collect())
             }
-            Kind::Address | Kind::File | Kind::Account => text.into(),
+            Kind::Address
+            | Kind::File
+            | Kind::Account
+            | Kind::Folder
+            | Kind::Endpoint
+            | Kind::Bucket
+            | Kind::Text
+            | Kind::Secret => text.into(),
         };
         self.check(&value)?;
         Ok(value)
@@ -157,6 +185,25 @@ impl Key {
                 };
             }
             (Kind::Account, _) => return Err("not USER:PASSWORD or @FILE".to_string()),
+            (Kind::Secret, Value::String(text)) => {
+                return match text.as_str() {
+                    "" | "@" => Err("it is empty".to_string()),
+                    HIDDEN => Err("this only stands for the key, which is not shown".to_string()),
+                    _ => Ok(()),
+                };
+            }
+            (Kind::Secret, _) => return Err("not a text or @FILE".to_string()),
+            (Kind::Folder | Kind::Text, Value::String(text)) if is_plain(text) => return Ok(()),
+            (Kind::Folder, _) => "the name of a folder".to_string(),
+            (Kind::Text, _) => "a text of one line".to_string(),
+            (Kind::Bucket, Value::String(text)) if is_plain(text) && !text.contains('/') => {
+                return Ok(());
+            }
+            (Kind::Bucket, _) => "the name of a bucket".to_string(),
+            (Kind::Endpoint, Value::String(text)) => {
+                return Bucket::check(text).map_err(|error| format!("{text:?}: {error}"));
+            }
+            (Kind::Endpoint, _) => "a URL".to_string(),
             (Kind::Address, Value::String(text)) if text.parse::<SocketAddr>().is_ok() => {
                 return Ok(());
             }
@@ -205,6 +252,10 @@ fn shown(value: &Value) -> String {
     out
 }
 
+fn is_plain(text: &str) -> bool {
+    !text.is_empty() && !text.contains(char::is_control)
+}
+
 fn is_host(name: &Value) -> bool {
     matches!(name, Value::String(name) if !name.is_empty() && authority::split(name) == Ok((name, None)))
 }
@@ -242,6 +293,12 @@ pub struct Settings {
     pub force_encryption: bool,
     /// None: those built in.
     pub trackers: Option<Vec<String>>,
+    /// Where torrents are stored, from the root on.
+    pub downloads: PathBuf,
+    /// None: they cannot be stored in S3.
+    pub s3: Option<Bucket>,
+    s3_access_key: String,
+    s3_secret_key: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -316,6 +373,17 @@ impl Settings {
             );
             return Err(Invalid::new("auth", text));
         }
+        let downloads = path::absolute(text("downloads").unwrap_or_default());
+        let downloads = downloads.map_err(|error| Invalid::new("downloads", error.to_string()))?;
+        let owned = |name| text(name).unwrap_or_default().to_string();
+        let s3 = text("s3_endpoint").zip(text("s3_bucket"));
+        let s3 = s3.map(|(endpoint, name)| Bucket {
+            endpoint: endpoint.to_string(),
+            name: name.to_string(),
+            // What servers other than those of Amazon take too.
+            region: text("s3_region").unwrap_or("us-east-1").to_string(),
+            prefix: owned("s3_prefix").trim_matches('/').to_string(),
+        });
         let cache = mib("cache");
         Ok(Settings {
             listen,
@@ -334,6 +402,10 @@ impl Settings {
             utp: is("utp"),
             force_encryption: is("force_encryption"),
             trackers: list("trackers"),
+            downloads,
+            s3,
+            s3_access_key: owned("s3_access_key"),
+            s3_secret_key: owned("s3_secret_key"),
         })
     }
 
@@ -349,6 +421,23 @@ impl Settings {
             utp: self.utp,
             force_encryption: self.force_encryption,
         }
+    }
+
+    /// The keys for S3.
+    pub fn keys(&self) -> Result<Keys, Invalid> {
+        let secret = match self.s3_secret_key.strip_prefix('@') {
+            None => self.s3_secret_key.clone(),
+            Some(path) => {
+                let invalid = |error: &dyn fmt::Display| {
+                    Invalid::new("s3_secret_key", format!("{path}: {error}"))
+                };
+                let bytes = file::read(path.as_ref()).map_err(|error| invalid(&error))?;
+                let text = String::from_utf8(bytes).map_err(|error| invalid(&error))?;
+                text.trim().to_string()
+            }
+        };
+        let access = self.s3_access_key.clone();
+        Ok(Keys { access, secret })
     }
 
     pub fn accounts(&self) -> Result<Accounts, Invalid> {

@@ -196,7 +196,10 @@ impl Server {
     /// A server without torrents that asks for this account, if any.
     pub fn new(directory: Directory, account: Option<&str>) -> Server {
         let path = directory.0.display();
-        let flags = format!("--allow-loopback --cache {} --dir {path}", CACHE >> 20);
+        let flags = format!(
+            "--allow-loopback --cache {} --dir {path} --downloads {path}/downloads",
+            CACHE >> 20
+        );
         let flags = flags.split(' ').map(Into::into);
         let Ok(Command::Run(options)) = options::parse(flags, |_| None) else {
             panic!("the flags are refused");

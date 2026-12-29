@@ -18,7 +18,7 @@ use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 use tsr_engine::fetch::cryptography;
-use tsr_engine::{Engine, Reader, Rules};
+use tsr_engine::{Engine, Keys, Reader, Rules};
 use tsr_wire::chunked::{Chunked, Next};
 use tsr_wire::head::{Error, Request};
 
@@ -65,7 +65,12 @@ const FAREWELL: Duration = Duration::from_secs(2);
 const TURN: usize = 4 << 20;
 
 /// Serves until the system or a user asks it to stop.
-pub async fn serve(directory: &Path, config: Config, accounts: Accounts) -> Result<(), String> {
+pub async fn serve(
+    directory: &Path,
+    config: Config,
+    accounts: Accounts,
+    keys: Keys,
+) -> Result<(), String> {
     let mut stop = signals().map_err(|error| format!("cannot wait for signals: {error}"))?;
     let settings = config.settings();
     let open = |address| listen(address).map_err(|error| error.to_string());
@@ -86,6 +91,7 @@ pub async fn serve(directory: &Path, config: Config, accounts: Accounts) -> Resu
     };
     let library = Library::open(engine, directory, rules)
         .map_err(|error| format!("cannot use the directory {}: {error}", directory.display()))?;
+    library.account.keys.replace(keys);
     let app = Rc::new(App::new(library, accounts, config));
     app.library.resume();
     eprintln!(
