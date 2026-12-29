@@ -23,3 +23,4 @@ exe=$target/windows/x86_64-pc-windows-gnu/release/tsr.exe
 cp "$exe" "$target/dist/tsr-windows-x86_64.exe"
 rm -f "$target/dist/tsr-windows-x86_64.zip"
 zip -j "$target/dist/tsr-windows-x86_64.zip" "$exe" README.md LICENSE NOTICE LICENSES/*
+zip -r "$target/dist/tsr-windows-x86_64.zip" docs

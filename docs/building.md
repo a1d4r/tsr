@@ -1,0 +1,36 @@
+# Сборка
+
+Нужны `clang` и `rustup`; нужную версию Rust он поставит сам. Всё собранное лежит в `target/dist`:
+
+```sh
+dist/build.sh                                       # Linux: x86_64, aarch64, armv7 и SHA256SUMS
+dist/windows.sh                                     # .exe и .zip для Windows; нужны Docker и zip
+dist/synology/build.py target/dist/tsr-linux-*      # .spk для Synology; нужен Python 3.11
+docker build -t tsr .                               # образ; берёт файлы, собранные первой командой
+```
+
+Страница интерфейса уже собрана и лежит в `app/ui/dist`. После правки `app/ui/src` соберите её заново, нужны
+Node 24 и pnpm:
+
+```sh
+cd app/ui
+pnpm install --frozen-lockfile
+pnpm check
+pnpm build
+```
+
+Проверки:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo deny check
+# тесты для ARM64
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64-static
+cargo test --workspace --locked --target aarch64-unknown-linux-musl
+```
+
+Фаззинг разборщиков: `libs/wire/fuzz/run.sh 60` и `libs/utp/fuzz/run.sh 60` (нужны `cargo-fuzz` и nightly).
+Обмен по uTP с libtorrent в Docker: `libs/utp/interop/run.sh`. Стенд для сравнения с TorrServer - в
+[tests/bench](../tests/bench/README.md).
