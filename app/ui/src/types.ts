@@ -22,11 +22,20 @@ export type Torrent = {
   active_peers?: number;
   connected_seeders?: number;
   half_open_peers?: number;
+  /** Where it is stored; not there if only in memory. */
+  storage?: Storage;
+  /** Bytes of it stored so far. */
+  stored_size?: number;
+  storage_path?: string;
+  /** Why storing or reading fails now. The server goes on trying. */
+  storage_error?: string;
   bytes_written?: number;
   bytes_read?: number;
   /** Known once the torrent is open and peers have described it. */
   file_stats?: Array<TorrentFile>;
 };
+
+export type Storage = "folder" | "s3";
 
 /** 1 asks peers for the files, 2 preloads, 3 works, 5 is closed and only kept in the list. */
 export type TorrentState = 1 | 2 | 3 | 5;
@@ -105,6 +114,13 @@ export type Settings = {
   utp: boolean;
   force_encryption: boolean;
   trackers: Array<string> | null;
+  downloads: string;
+  s3_endpoint: string | null;
+  s3_region: string | null;
+  s3_bucket: string | null;
+  s3_prefix: string | null;
+  s3_access_key: string | null;
+  s3_secret_key: string | null;
 };
 
 export type SettingKey = keyof Settings;

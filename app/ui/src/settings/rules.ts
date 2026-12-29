@@ -45,6 +45,11 @@ export function mistakes(now: Read): Mistakes {
   if (auth !== null && !/^(@.+|[^:]*:.+|\*\*\*)$/s.test(auth)) {
     found.auth = t().accountForm;
   }
+  if (now("s3_endpoint") !== null && !/^https?:\/\/[^/?#@\s]+(\/[^?#\s]*)?$/i.test(now("s3_endpoint") ?? "")) {
+    found.s3_endpoint = t().endpointForm;
+  } else if ((now("s3_endpoint") === null) !== (now("s3_bucket") === null)) {
+    found[now("s3_bucket") === null ? "s3_bucket" : "s3_endpoint"] = t().bucketToo;
+  }
   const secure = (["listen_tls", "cert", "key"] as const).filter((name) => now(name) === null);
   if (secure.length < 3) {
     for (const name of secure) {

@@ -12,7 +12,18 @@ import { t } from "./text.ts";
 
 type NumberKey = "cache" | "read_ahead" | "preload" | "connections" | "disconnect_timeout" | "download_limit" | "upload_limit";
 type SwitchKey = "no_auth" | "dht" | "pex" | "utp" | "force_encryption";
-type TextKey = "listen" | "listen_tls" | "cert" | "key";
+type TextKey =
+  | "listen"
+  | "listen_tls"
+  | "cert"
+  | "key"
+  | "downloads"
+  | "s3_endpoint"
+  | "s3_bucket"
+  | "s3_region"
+  | "s3_prefix"
+  | "s3_access_key";
+type HiddenKey = "auth" | "s3_secret_key";
 type ListKey = "hosts" | "trackers";
 
 const unitOf = (name: SettingKey): string | undefined =>
@@ -205,21 +216,21 @@ export function TextRow(props: { form: Form; name: TextKey }): JSX.Element {
 // What the server says instead of a password.
 const HIDDEN = "***";
 
-export function AccountRow(props: { form: Form }): JSX.Element {
-  const isHidden = (): boolean => props.form.now("auth") === HIDDEN;
-  const kept = (): string => (isLocked(props.form, "auth") ? t().authSet : t().authKept);
+export function HiddenRow(props: { form: Form; name: HiddenKey }): JSX.Element {
+  const isHidden = (): boolean => props.form.now(props.name) === HIDDEN;
+  const kept = (): string => (isLocked(props.form, props.name) ? t().authSet : t()[`${props.name}Kept`]);
   return (
-    <Row form={props.form} name="auth" label={t().auth}>
+    <Row form={props.form} name={props.name} label={t()[props.name]}>
       <TextField
-        label={t().auth}
-        hint={t().authHint}
-        error={errors().auth}
-        disabled={isLocked(props.form, "auth")}
-        placeholder={isHidden() ? kept() : t().authExample}
-        value={isHidden() ? "" : (props.form.now("auth") ?? "")}
+        label={t()[props.name]}
+        hint={t()[`${props.name}Hint`]}
+        error={errors()[props.name]}
+        disabled={isLocked(props.form, props.name)}
+        placeholder={isHidden() ? kept() : t()[`${props.name}Example`]}
+        value={isHidden() ? "" : (props.form.now(props.name) ?? "")}
         onValue={(next) => {
           // Emptied after a change of mind, the field keeps the password there was.
-          props.form.change("auth", next || (props.form.saved("auth") === HIDDEN ? HIDDEN : null));
+          props.form.change(props.name, next || (props.form.saved(props.name) === HIDDEN ? HIDDEN : null));
         }}
       />
     </Row>

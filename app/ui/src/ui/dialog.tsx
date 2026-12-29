@@ -77,6 +77,8 @@ export type Question = {
   /** What the button that agrees says. */
   action: string;
   danger?: boolean;
+  /** What else there is to choose. */
+  more?: () => JSX.Element;
 };
 
 type Asked = Question & { answer: (yes: boolean) => void };
@@ -115,6 +117,7 @@ export function ConfirmHost(): JSX.Element {
           }
         >
           {question.text}
+          {question.more?.()}
         </Dialog>
       )}
     </Show>

@@ -46,6 +46,13 @@
   font-size: 1rem;
   text-wrap: wrap;
 }
+.card .bad {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
 .card .facts,
 .card .now {
   display: flex;

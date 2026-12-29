@@ -7,7 +7,26 @@ export const nameOf = (torrent: Torrent): string => torrent.title || torrent.nam
 /** How much of what is preloaded is there, from 0 to 1. */
 export const preloaded = (torrent: Torrent): number => Math.min(1, (torrent.preloaded_bytes ?? 0) / (torrent.preload_size || 1));
 
+/** How much of it is stored, from 0 to 1. */
+export const stored = (torrent: Torrent): number => Math.min(1, (torrent.stored_size ?? 0) / (torrent.torrent_size || 1));
+
+export const isStored = (torrent: Torrent): boolean => torrent.storage !== undefined && stored(torrent) === 1;
+
+/** Whether the server has more of it to store. */
+export const isDownload = (torrent: Torrent): boolean => torrent.storage !== undefined && !isStored(torrent);
+
 export function stateOf(torrent: Torrent): string {
+  // Until its files are known there is nothing to store.
+  if (isDownload(torrent) && torrent.torrent_size) {
+    const share = percent(Math.floor(stored(torrent) * 100) / 100);
+    if (torrent.storage_error) {
+      return t().stuck(share);
+    }
+    return torrent.stat === 5 ? t().queued(share) : t().downloading(share);
+  }
+  if (isStored(torrent) && torrent.stat !== 2) {
+    return t().stored;
+  }
   switch (torrent.stat) {
     case 1:
       return t().metadata;

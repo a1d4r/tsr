@@ -3,10 +3,11 @@ import { Show } from "solid-js";
 import { size, speed } from "../format.ts";
 import { torrentHref } from "../nav.ts";
 import { t as common } from "../text.ts";
-import { nameOf, stateOf } from "../torrent.ts";
+import { isDownload, nameOf, stateOf, stored } from "../torrent.ts";
 import type { Torrent } from "../types.ts";
 import { Icon } from "../ui/icons.tsx";
 import { Poster } from "../ui/poster.tsx";
+import { Progress } from "../ui/status.tsx";
 import { TorrentMenu } from "./menu.tsx";
 import { categoryName, t } from "./text.ts";
 
@@ -26,6 +27,10 @@ export function Card(props: CardProps): JSX.Element {
           <Show when={props.torrent.torrent_size}>{(bytes) => <span>{size(bytes())}</span>}</Show>
           <Show when={props.torrent.category}>{(category) => <span>{categoryName(category())}</span>}</Show>
         </p>
+        <Show when={props.torrent.torrent_size && isDownload(props.torrent)}>
+          <Progress value={stored(props.torrent)} label={stateOf(props.torrent)} />
+        </Show>
+        <Show when={props.torrent.storage_error}>{(text) => <p class="note bad">{text()}</p>}</Show>
       </div>
       <div class="now">
         <span class="state">{stateOf(props.torrent)}</span>

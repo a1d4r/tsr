@@ -1,11 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
-import { addTorrent, errorMessage, isApiError, locked, uploadTorrent } from "../api.ts";
+import type { Keeping } from "../api.ts";
+import { addTorrent, errorMessage, getSettings, isApiError, locked, uploadTorrent } from "../api.ts";
 import { size } from "../format.ts";
-import type { Details as Description, Torrent } from "../types.ts";
+import type { Details as Description, Settings, Storage, Torrent } from "../types.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
-import { Switch, TextArea } from "../ui/field.tsx";
+import { Select, Switch, TextArea } from "../ui/field.tsx";
 import { notify, notifyError } from "../ui/notice.tsx";
 import { Progress } from "../ui/status.tsx";
 import { DescriptionFields, trimmed } from "./fields.tsx";
@@ -25,6 +26,10 @@ const [text, setText] = createSignal("");
 const [files, setFiles] = createSignal<ReadonlyArray<File>>([]);
 const [value, setValue] = createSignal(BLANK);
 const [save, setSave] = createSignal(true);
+const [download, setDownload] = createSignal(false);
+const [place, setPlace] = createSignal<Storage>("folder");
+/** Where the server can store torrents, once it has told. */
+const [places, setPlaces] = createSignal<Pick<Settings, "downloads" | "s3_bucket"> | undefined>();
 const [problems, setProblems] = createSignal<ReadonlyArray<Problem>>([]);
 const [missing, setMissing] = createSignal(false);
 const [progress, setProgress] = createSignal<{ done: number; all: number } | undefined>();
@@ -35,7 +40,20 @@ export const openAdd = (): void => void setAdding(true);
 const sources = (): Array<string | File> => [...readLinks(text()), ...files()];
 const busy = (): boolean => progress() !== undefined;
 
-async function send(source: string | File, details: Description, saved: boolean): Promise<Torrent> {
+async function askPlaces(): Promise<void> {
+  try {
+    const { settings } = await getSettings();
+    const { downloads, s3_endpoint: endpoint, s3_bucket: bucket } = settings;
+    setPlaces({ downloads: downloads.value, s3_bucket: endpoint.value && bucket.value });
+    if (!endpoint.value || !bucket.value) {
+      setPlace("folder");
+    }
+  } catch {
+    // The folder is there in any case.
+  }
+}
+
+async function send(source: string | File, details: Description, keeping: Keeping): Promise<Torrent> {
   if (typeof source === "string" && !isLink(source)) {
     throw new Error(/^magnet:/i.test(source) ? t().badMagnet : t().notLink);
   }
@@ -44,7 +62,7 @@ async function send(source: string | File, details: Description, saved: boolean)
     throw new Error(t().notFile);
   }
   try {
-    return await (typeof source === "string" ? addTorrent(source, details, saved) : uploadTorrent(source, details, saved));
+    return await (typeof source === "string" ? addTorrent(source, details, keeping) : uploadTorrent(source, details, keeping));
   } catch (error) {
     throw isApiError(error) && error.status !== 401 ? new Error(t().refused(error.message)) : error;
   }
@@ -64,7 +82,7 @@ async function add(): Promise<void> {
   setProblems([]);
   setProgress({ done: 0, all: all.length });
   const details = all.length === 1 ? trimmed(value()) : { ...BLANK, category: value().category };
-  const saved = save();
+  const keeping: Keeping = { save: save(), storage: download() ? place() : undefined };
   const failed = new Map<string | File, string>();
   let done = 0;
   let old = 0;
@@ -72,7 +90,7 @@ async function add(): Promise<void> {
   const work = async (): Promise<void> => {
     for (let source = queue.shift(); source !== undefined; source = queue.shift()) {
       try {
-        const { hash } = await send(source, details, saved);
+        const { hash } = await send(source, details, keeping);
         old += isListed(hash) ? 1 : 0;
         expect(hash);
       } catch (error) {
@@ -104,6 +122,7 @@ async function add(): Promise<void> {
   if (left.length === 0 && waiting.length === 0) {
     setValue(BLANK);
     setSave(true);
+    setDownload(false);
     setAdding(false);
   }
 }
@@ -114,6 +133,7 @@ function AddDialog(): JSX.Element {
 
   // It makes the form longer, and may end up below the window.
   createEffect(problems, () => report?.scrollIntoView({ block: "nearest" }));
+  onSettled(() => void askPlaces());
 
   return (
     <Dialog title={t().addTitle} onClose={() => setAdding(false)}>
@@ -172,7 +192,26 @@ function AddDialog(): JSX.Element {
           </ul>
         </Show>
         <DescriptionFields value={value()} onValue={setValue} many={sources().length > 1} disabled={busy()} />
-        <Switch label={t().save} hint={t().saveHint} checked={save()} onChange={setSave} disabled={busy()} />
+        <Switch label={t().download} hint={t().downloadHint} checked={download()} onChange={setDownload} disabled={busy()} />
+        <Show when={download() && places()}>
+          {(known) => (
+            <Show when={known().s3_bucket} fallback={<p class="note where">{known().downloads}</p>}>
+              {(bucket) => (
+                <Select
+                  label={t().where}
+                  hint={place() === "s3" ? bucket() : known().downloads}
+                  value={place()}
+                  options={(["folder", "s3"] as const).map((value) => ({ value, label: t()[value] }))}
+                  onValue={setPlace}
+                  disabled={busy()}
+                />
+              )}
+            </Show>
+          )}
+        </Show>
+        <Show when={!download()}>
+          <Switch label={t().save} hint={t().saveHint} checked={save()} onChange={setSave} disabled={busy()} />
+        </Show>
         <Show when={problems().length > 0}>
           <div class="problems" role="alert" ref={report}>
             <strong>{t().failedCount(problems().length)}</strong>

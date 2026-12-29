@@ -11,7 +11,7 @@ import { notify } from "../ui/notice.tsx";
 import { ErrorNote, Loaded } from "../ui/status.tsx";
 import { About } from "./about.tsx";
 import { createForm, discard, edits, setErrors, settle } from "./form.ts";
-import { AccountRow, HostsRow, NumberRow, SwitchRow, TextRow, TrackersRow } from "./rows.tsx";
+import { HiddenRow, HostsRow, NumberRow, SwitchRow, TextRow, TrackersRow } from "./rows.tsx";
 import { dangers, mistakes } from "./rules.ts";
 import "./settings.css";
 import { t } from "./text.ts";
@@ -126,9 +126,18 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
           <NumberRow form={form} name="upload_limit" />
           <NumberRow form={form} name="disconnect_timeout" />
         </Group>
+        <Group id="downloading" title={t().downloading}>
+          <TextRow form={form} name="downloads" />
+          <TextRow form={form} name="s3_endpoint" />
+          <TextRow form={form} name="s3_bucket" />
+          <TextRow form={form} name="s3_region" />
+          <TextRow form={form} name="s3_prefix" />
+          <TextRow form={form} name="s3_access_key" />
+          <HiddenRow form={form} name="s3_secret_key" />
+        </Group>
         <Group id="access" title={t().access}>
           <TextRow form={form} name="listen" />
-          <AccountRow form={form} />
+          <HiddenRow form={form} name="auth" />
           <SwitchRow form={form} name="no_auth" />
           <HostsRow form={form} />
           <TextRow form={form} name="listen_tls" />

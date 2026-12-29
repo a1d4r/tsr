@@ -25,6 +25,13 @@ const DEFAULTS: Settings = {
   utp: true,
   force_encryption: false,
   trackers: null,
+  downloads: "/downloads",
+  s3_endpoint: null,
+  s3_region: null,
+  s3_bucket: null,
+  s3_prefix: null,
+  s3_access_key: null,
+  s3_secret_key: null,
 };
 
 const having =
@@ -46,6 +53,10 @@ void test("what the server would refuse is found at its field", () => {
   assert.deepEqual(keys({ listen_tls: "[::]:443", cert: "a", key: "b" }), ["auth"]);
   assert.deepEqual(keys({ listen: "0.0.0.0:8090", auth: "***" }), []);
   assert.deepEqual(keys({ no_auth: true, auth: "***" }), ["no_auth"]);
+  assert.deepEqual(keys({ s3_endpoint: "http://nas:9000" }), ["s3_bucket"]);
+  assert.deepEqual(keys({ s3_bucket: "films" }), ["s3_endpoint"]);
+  assert.deepEqual(keys({ s3_bucket: "films", s3_endpoint: "nas:9000" }), ["s3_endpoint"]);
+  assert.deepEqual(keys({ s3_bucket: "films", s3_endpoint: "https://s3.example/base" }), []);
 });
 
 void test("losing access is warned of", () => {

@@ -6,7 +6,7 @@ import { date, size, speed } from "../format.ts";
 import { go, TORRENTS } from "../nav.ts";
 import { createPoll } from "../state.ts";
 import { t as common } from "../text.ts";
-import { nameOf, preloaded, stateOf } from "../torrent.ts";
+import { isDownload, nameOf, preloaded, stateOf, stored } from "../torrent.ts";
 import { EditDialog } from "../torrents/edit.tsx";
 import { TorrentMenu } from "../torrents/menu.tsx";
 import type { Torrent, TorrentFile } from "../types.ts";
@@ -139,6 +139,17 @@ export function Details(props: { hash: string }): JSX.Element {
                 <Show when={torrent().stat === 2}>
                   <Progress value={preloaded(torrent())} label={stateOf(torrent())} />
                 </Show>
+                <Show when={torrent().torrent_size && isDownload(torrent())}>
+                  <Progress value={stored(torrent())} label={stateOf(torrent())} />
+                </Show>
+                <Show when={torrent().torrent_size && torrent().storage_path}>
+                  {(path) => (
+                    <p class="muted where">
+                      {t().storedOf(size(torrent().stored_size ?? 0), size(torrent().torrent_size ?? 0))} <code>{path()}</code>
+                    </p>
+                  )}
+                </Show>
+                <ErrorNote text={torrent().storage_error ?? ""} />
                 <p class="muted">
                   {t().size} {size(torrent().torrent_size ?? 0)} · {t().added} {date(torrent().timestamp)}
                 </p>

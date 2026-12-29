@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 import { forget, keep, recall } from "./storage.ts";
 import { t } from "./text.ts";
-import type { Cache, Details, SettingsChange, SettingsDocument, Torrent, Viewed } from "./types.ts";
+import type { Cache, Details, SettingsChange, SettingsDocument, Storage, Torrent, Viewed } from "./types.ts";
 
 const KEY = "tsr-auth";
 const TIMEOUT_MS = 15_000;
@@ -131,11 +131,19 @@ export const listTorrents = (): Promise<Array<Torrent>> => ask("/torrents", { js
 /** Everything about a torrent, with its files. Opens it, and keeps it open while asked again. */
 export const getTorrent = (hash: string): Promise<Torrent> => ask("/torrents", { json: { action: "get", hash } });
 
-/** Adds by a magnet link, the address of a torrent file or a hash. One that is not saved is forgotten once it closes. */
-export const addTorrent = (link: string, details: Details, save = true): Promise<Torrent> =>
-  ask("/torrents", { json: { action: "add", link, save_to_db: save, ...details }, slow: true });
+/** What becomes of a torrent that is added. */
+export type Keeping = {
+  /** Else it is forgotten once it closes. */
+  save: boolean;
+  /** Where to store it, if not only in memory. */
+  storage?: Storage;
+};
 
-export function uploadTorrent(file: File, details: Details, save = true): Promise<Torrent> {
+/** Adds by a magnet link, the address of a torrent file or a hash. */
+export const addTorrent = (link: string, details: Details, { save, storage }: Keeping): Promise<Torrent> =>
+  ask("/torrents", { json: { action: "add", link, save_to_db: save, ...(storage && { storage }), ...details }, slow: true });
+
+export function uploadTorrent(file: File, details: Details, { save, storage }: Keeping): Promise<Torrent> {
   const form = new FormData();
   for (const [name, value] of Object.entries(details)) {
     form.append(name, value);
@@ -143,6 +151,9 @@ export function uploadTorrent(file: File, details: Details, save = true): Promis
   // The server looks only for the field, whatever is in it.
   if (save) {
     form.append("save", "true");
+  }
+  if (storage) {
+    form.append("storage", storage);
   }
   form.append("file", file);
   return ask("/torrent/upload", { form, slow: true });
@@ -153,8 +164,9 @@ export async function editTorrent(hash: string, details: Details): Promise<void>
   await command("/torrents", { action: "set", hash, ...details });
 }
 
-export async function removeTorrent(hash: string): Promise<void> {
-  await command("/torrents", { action: "rem", hash });
+/** With `files` also deletes what the server has stored of it. */
+export async function removeTorrent(hash: string, files = false): Promise<void> {
+  await request("/torrents", { json: { action: "rem", hash, delete_files: files }, slow: files });
 }
 
 /** Disconnects from the peers and frees the cache; the torrent stays in the list. */

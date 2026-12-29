@@ -1,10 +1,12 @@
 import type { JSX } from "@solidjs/web";
+import { createSignal } from "solid-js";
 import { dropTorrent, errorMessage, magnetUrl, removeTorrent } from "../api.ts";
 import { t as common } from "../text.ts";
-import { nameOf } from "../torrent.ts";
+import { isDownload, nameOf } from "../torrent.ts";
 import type { Torrent } from "../types.ts";
 import { copyAndTell } from "../ui/copy.ts";
 import { confirm } from "../ui/dialog.tsx";
+import { Switch } from "../ui/field.tsx";
 import { Menu } from "../ui/menu.tsx";
 import { notifyError } from "../ui/notice.tsx";
 import { dismiss } from "./listed.ts";
@@ -36,8 +38,11 @@ export function TorrentMenu(props: TorrentMenuProps): JSX.Element {
     }
   };
   const remove = async (): Promise<void> => {
-    if (await confirm({ title: t().removeTitle, text: name(), action: t().remove, danger: true })) {
-      await act(removeTorrent);
+    const [files, setFiles] = createSignal(false);
+    const path = props.torrent.stored_size ? props.torrent.storage_path : undefined;
+    const more = path ? () => <Switch label={t().removeFiles} hint={path} checked={files()} onChange={setFiles} /> : undefined;
+    if (await confirm({ title: t().removeTitle, text: name(), action: t().remove, danger: true, more })) {
+      await act((hash) => removeTorrent(hash, files()));
     }
   };
   return (
@@ -46,7 +51,7 @@ export function TorrentMenu(props: TorrentMenuProps): JSX.Element {
       items={[
         { label: t().edit, icon: "edit", onSelect: () => props.onEdit() },
         { label: common().copyMagnet, icon: "link", onSelect: () => void copyAndTell(magnetUrl(props.torrent.hash, name())) },
-        { label: t().drop, icon: "stop", disabled: props.torrent.stat === 5, onSelect: () => void drop() },
+        { label: t().drop, icon: "stop", disabled: props.torrent.stat === 5 || isDownload(props.torrent), onSelect: () => void drop() },
         { label: t().remove, icon: "trash", danger: true, onSelect: () => void remove() },
       ]}
     />
