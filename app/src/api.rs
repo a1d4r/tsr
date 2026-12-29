@@ -33,6 +33,10 @@ pub const WRONG: Duration = Duration::from_secs(1);
 /// Clients look for `MatriX` and the number of the version whose API they may use.
 const VERSION: &str = concat!("MatriX.153 TSR/", env!("CARGO_PKG_VERSION"));
 
+/// A browser lets any page send the commands of TorrServer, but the clients on such pages know
+/// nothing of the disk.
+const FOREIGN: &str = "a page of another site may not store or delete files";
+
 pub struct App {
     pub library: Rc<Library>,
     accounts: Accounts,
@@ -180,7 +184,7 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
         // Lampa sends JSON without saying so: the type is not looked at.
         let outcome = match json::parse(&body) {
             Ok(body) => match path {
-                "/torrents" => torrents(app, &body).await,
+                "/torrents" => torrents(app, request, &body).await,
                 "/settings" => settings(app, request, &body).await,
                 "/cache" => cache(app, &body),
                 _ => viewed(app, &body).await,
@@ -282,8 +286,13 @@ fn named(body: &Value) -> Outcome<Option<InfoHash>> {
     }
 }
 
-async fn torrents(app: &App, body: &Value) -> Outcome<Option<Value>> {
+async fn torrents(app: &App, request: &Request, body: &Value) -> Outcome<Option<Value>> {
     let library = &app.library;
+    let files = body.get("delete_files") == Some(&Value::Bool(true));
+    let place = text(body, "storage");
+    if (files || !place.is_empty()) && access::is_foreign(request) {
+        return refuse(403, FOREIGN);
+    }
     let failed = |text| Refusal(500, text);
     match text(body, "action").as_str() {
         "add" => {
@@ -298,7 +307,7 @@ async fn torrents(app: &App, body: &Value) -> Outcome<Option<Value>> {
                 Some(Value::String(text)) => text == "true",
                 save => save == Some(&Value::Bool(true)),
             };
-            let place = app.place(&text(body, "storage")).map_err(bad)?;
+            let place = app.place(&place).map_err(bad)?;
             let added = library.add_link(link, details(body), save, place).await;
             Ok(status::full(library, &added.map_err(bad)?))
         }
@@ -325,7 +334,6 @@ async fn torrents(app: &App, body: &Value) -> Outcome<Option<Value>> {
         }
         "rem" => {
             if let Some(hash) = named(body)? {
-                let files = body.get("delete_files") == Some(&Value::Bool(true));
                 library.remove(&[hash], files).await.map_err(failed)?;
             }
             Ok(None)
@@ -537,7 +545,11 @@ async fn upload(app: &App, to: &mut Connection, request: &Request) -> io::Result
         data: field("data").unwrap_or_default(),
     };
     let save = field("save").is_some();
-    let place = match app.place(&field("storage").unwrap_or_default()) {
+    let place = field("storage").unwrap_or_default();
+    if !place.is_empty() && access::is_foreign(request) {
+        return error(to, 403, FOREIGN).await;
+    }
+    let place = match app.place(&place) {
         Ok(place) => place,
         Err(text) => return error(to, 400, &text).await,
     };
@@ -1608,6 +1620,15 @@ mod tests {
             std::fs::create_dir_all(downloads.join("Show")).unwrap();
             let bad = server.ask(form(&[("storage", "s3")], &show())).await;
             assert!(bad.0.starts_with("HTTP/1.1 400"), "{}", bad.0);
+            for body in [
+                r#"{"action":"add","link":"magnet:","storage":"folder"}"#,
+                r#"{"action":"rem","hash":"1","delete_files":true}"#,
+            ] {
+                let request = post("/torrents", body);
+                let request = request.replacen("\r\n", "\r\nHost: a\r\nOrigin: http://b\r\n", 1);
+                let bad = server.ask(request).await;
+                assert!(bad.0.starts_with("HTTP/1.1 403"), "{}", bad.0);
+            }
             server.ask(form(&[("storage", "folder")], &show())).await;
             let hash = info_hash(Torrent::parse(&show()).unwrap().info_bytes);
             server.meet_peer(&hash).await;
