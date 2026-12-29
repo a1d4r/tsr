@@ -1,0 +1,427 @@
+//! What can be set: names, bounds and defaults, and what all of it comes to.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use tsr_engine::Limits;
+use tsr_wire::authority;
+use tsr_wire::json::Value;
+use tsr_wire::tracker::parse_list;
+
+use crate::access::Accounts;
+
+/// Less would not hold a piece of most films.
+const MIN_CACHE: u64 = 16;
+const MAX_CACHE: u64 = (usize::MAX >> 20) as u64;
+const MAX_KIB: u64 = u64::MAX >> 10;
+const CONNECTIONS: (u64, u64) = (5, 200);
+const DISCONNECT: (u64, u64) = (5, 3600);
+
+/// The settings somebody has set, by name.
+pub type Values = BTreeMap<&'static str, Value>;
+
+pub struct Key {
+    pub name: &'static str,
+    /// It works at once, not from the next start on.
+    pub live: bool,
+    kind: Kind,
+}
+
+enum Kind {
+    Address,
+    File,
+    Account,
+    Switch,
+    /// From, to.
+    Number(u64, u64),
+    Names,
+    Trackers,
+}
+
+const fn key(name: &'static str, live: bool, kind: Kind) -> Key {
+    Key { name, live, kind }
+}
+
+pub const KEYS: [Key; 17] = [
+    key("listen", false, Kind::Address),
+    key("listen_tls", false, Kind::Address),
+    key("cert", false, Kind::File),
+    key("key", false, Kind::File),
+    key("auth", false, Kind::Account),
+    key("no_auth", false, Kind::Switch),
+    key("hosts", true, Kind::Names),
+    key("cache", true, Kind::Number(MIN_CACHE, MAX_CACHE)),
+    key("preload", true, Kind::Number(0, MAX_CACHE)),
+    key(
+        "connections",
+        true,
+        Kind::Number(CONNECTIONS.0, CONNECTIONS.1),
+    ),
+    key(
+        "disconnect_timeout",
+        true,
+        Kind::Number(DISCONNECT.0, DISCONNECT.1),
+    ),
+    key("download_limit", true, Kind::Number(0, MAX_KIB)),
+    key("upload_limit", true, Kind::Number(0, MAX_KIB)),
+    key("dht", true, Kind::Switch),
+    key("pex", true, Kind::Switch),
+    key("utp", true, Kind::Switch),
+    key("trackers", true, Kind::Trackers),
+];
+
+/// Why a setting cannot be what it was to be. The name is empty when it is not about one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Invalid {
+    pub key: String,
+    pub text: String,
+}
+
+impl Invalid {
+    pub fn new(key: &str, text: impl Into<String>) -> Invalid {
+        let (key, text) = (key.to_string(), text.into());
+        Invalid { key, text }
+    }
+}
+
+impl fmt::Display for Invalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.key.as_str() {
+            "" => f.write_str(&self.text),
+            key => write!(f, "{key}: {}", self.text),
+        }
+    }
+}
+
+impl Key {
+    /// Its flag, without the dashes before it.
+    pub fn flag(&self) -> String {
+        self.name.replace('_', "-")
+    }
+
+    /// What it is when nobody has set it, next to the settings before it.
+    pub fn default(&self, values: &Values) -> Value {
+        match self.name {
+            "listen" => "127.0.0.1:8090".into(),
+            "hosts" => Value::Array(Vec::new()),
+            "cache" => 64.into(),
+            // As TorrServer does.
+            "preload" => (number(values, "cache").unwrap_or(0) / 2).into(),
+            "connections" => 50.into(),
+            "disconnect_timeout" => 30.into(),
+            "no_auth" => Value::Bool(false),
+            "dht" | "pex" | "utp" => Value::Bool(true),
+            _ => Value::Null,
+        }
+    }
+
+    /// Reads what a flag or a variable says.
+    pub fn read(&self, text: &str) -> Result<Value, String> {
+        let value = match self.kind {
+            Kind::Switch => Value::Bool(switch(text)?),
+            Kind::Number(..) => match text.parse::<u64>() {
+                Ok(number) => number.into(),
+                Err(_) => text.into(),
+            },
+            Kind::Names => {
+                let names = text.split(',').map(str::trim);
+                let names = names.filter(|name| !name.is_empty());
+                Value::Array(names.map(Value::from).collect())
+            }
+            Kind::Trackers => {
+                let list = std::fs::read_to_string(text);
+                let list = list.map_err(|error| format!("{text}: {error}"))?;
+                let list = parse_list(&list);
+                Value::Array(list.iter().map(|url| url.as_str().into()).collect())
+            }
+            Kind::Address | Kind::File | Kind::Account => text.into(),
+        };
+        self.check(&value)?;
+        Ok(value)
+    }
+
+    /// Whether it may be this.
+    pub fn check(&self, value: &Value) -> Result<(), String> {
+        let expected = match (&self.kind, value) {
+            // The value is not shown, it may be a password.
+            (Kind::Account, Value::String(text)) => {
+                return match text.strip_prefix('@') {
+                    Some("") => Err("no file is named after the @".to_string()),
+                    Some(_) => Ok(()),
+                    None => Accounts::parse(text).map(drop),
+                };
+            }
+            (Kind::Account, _) => return Err("not USER:PASSWORD or @FILE".to_string()),
+            (Kind::Address, Value::String(text)) if text.parse::<SocketAddr>().is_ok() => {
+                return Ok(());
+            }
+            (Kind::Address, _) => "ADDRESS:PORT".to_string(),
+            (Kind::File, Value::String(text)) if !text.is_empty() => return Ok(()),
+            (Kind::File, _) => "the name of a file".to_string(),
+            (Kind::Switch, Value::Bool(_)) => return Ok(()),
+            (Kind::Switch, _) => "true or false".to_string(),
+            (Kind::Number(min, max), Value::Number(text))
+                if text
+                    .parse::<u64>()
+                    .is_ok_and(|number| (*min..=*max).contains(&number)) =>
+            {
+                return Ok(());
+            }
+            (Kind::Number(min, max), _) => format!("a whole number from {min} to {max}"),
+            (Kind::Names, Value::Array(names)) => match names.iter().find(|name| !is_host(name)) {
+                Some(name) => return Err(format!("{} is not the name of a host", shown(name))),
+                None => return Ok(()),
+            },
+            (Kind::Names, _) => "a list of names".to_string(),
+            (Kind::Trackers, Value::Array(urls)) => {
+                return match urls.iter().find(|url| !is_tracker(url)) {
+                    Some(url) => Err(format!("{} is not the URL of a tracker", shown(url))),
+                    None => Ok(()),
+                };
+            }
+            (Kind::Trackers, _) => "a list of URLs".to_string(),
+        };
+        Err(format!("{} is not {expected}", shown(value)))
+    }
+}
+
+/// Reads what a variable says of a flag that has no value.
+pub fn switch(text: &str) -> Result<bool, String> {
+    match text {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => Err(format!("{text:?} is not true or false")),
+    }
+}
+
+fn shown(value: &Value) -> String {
+    let mut out = String::new();
+    value.write(&mut out);
+    out
+}
+
+fn is_host(name: &Value) -> bool {
+    matches!(name, Value::String(name) if !name.is_empty() && authority::split(name) == Ok((name, None)))
+}
+
+fn is_tracker(url: &Value) -> bool {
+    matches!(url, Value::String(url) if parse_list(url) == [url.as_str()])
+}
+
+fn number(values: &Values, name: &str) -> Option<u64> {
+    match values.get(name) {
+        Some(Value::Number(number)) => number.parse().ok(),
+        _ => None,
+    }
+}
+
+/// What all settings come to.
+pub struct Settings {
+    pub listen: SocketAddr,
+    pub tls: Option<Tls>,
+    /// An account, or a file of them after a `@`.
+    pub auth: Option<String>,
+    /// Names to answer to without a password, besides those only a local network gives out.
+    pub hosts: Vec<String>,
+    /// In bytes, and so are the next ones.
+    pub cache: u64,
+    pub preload: u64,
+    pub download_limit: Option<u64>,
+    pub upload_limit: Option<u64>,
+    pub connections: u64,
+    /// In seconds.
+    pub disconnect_timeout: u64,
+    pub dht: bool,
+    pub pex: bool,
+    pub utp: bool,
+    /// None: those built in.
+    pub trackers: Option<Vec<String>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Tls {
+    pub listen: SocketAddr,
+    pub certificate: PathBuf,
+    pub key: PathBuf,
+}
+
+impl Settings {
+    /// Reads values that are good each, all of them there, and sees whether they go together.
+    pub fn new(values: &Values) -> Result<Settings, Invalid> {
+        let text = |name| match values.get(name) {
+            Some(Value::String(text)) => Some(text.as_str()),
+            _ => None,
+        };
+        let list = |name| match values.get(name) {
+            Some(Value::Array(items)) => {
+                let texts = items.iter().filter_map(|item| match item {
+                    Value::String(text) => Some(text.clone()),
+                    _ => None,
+                });
+                Some(texts.collect::<Vec<_>>())
+            }
+            _ => None,
+        };
+        let is = |name| values.get(name) == Some(&Value::Bool(true));
+        let address = |name| text(name).and_then(|text| text.parse::<SocketAddr>().ok());
+        let limit = |name| number(values, name).map(|kib| kib << 10);
+        let mib = |name| number(values, name).unwrap_or(0) << 20;
+
+        let listen = address("listen").ok_or_else(|| Invalid::new("listen", "is missing"))?;
+        let tls = match (address("listen_tls"), text("cert"), text("key")) {
+            (None, None, None) => None,
+            (Some(listen), Some(certificate), Some(key)) => Some(Tls {
+                listen,
+                certificate: certificate.into(),
+                key: key.into(),
+            }),
+            _ => {
+                let text = "--listen-tls, --cert and --key go together";
+                return Err(Invalid::new("listen_tls", text));
+            }
+        };
+        let auth = text("auth").map(str::to_string);
+        if is("no_auth") && auth.is_some() {
+            let text = "--auth and --no-auth contradict each other";
+            return Err(Invalid::new("no_auth", text));
+        }
+        let listens = [Some(listen), tls.as_ref().map(|tls| tls.listen)];
+        let open = listens
+            .into_iter()
+            .flatten()
+            .find(|address| !address.ip().is_loopback());
+        if let Some(open) = open
+            && !is("no_auth")
+            && auth.is_none()
+        {
+            let text = format!(
+                "at {open} anyone who can reach it may add torrents: \
+                 set a password with --auth, or confirm with --no-auth"
+            );
+            return Err(Invalid::new("auth", text));
+        }
+        let cache = mib("cache");
+        Ok(Settings {
+            listen,
+            tls,
+            auth,
+            hosts: list("hosts").unwrap_or_default(),
+            cache,
+            // More would push out what was fetched first.
+            preload: mib("preload").min(cache / 2),
+            download_limit: limit("download_limit"),
+            upload_limit: limit("upload_limit"),
+            connections: number(values, "connections").unwrap_or(0),
+            disconnect_timeout: number(values, "disconnect_timeout").unwrap_or(0),
+            dht: is("dht"),
+            pex: is("pex"),
+            utp: is("utp"),
+            trackers: list("trackers"),
+        })
+    }
+
+    pub fn limits(&self) -> Limits {
+        Limits {
+            cache: self.cache as usize,
+            connections: self.connections as usize,
+            idle: Duration::from_secs(self.disconnect_timeout),
+            download: self.download_limit,
+            upload: self.upload_limit,
+            dht: self.dht,
+            pex: self.pex,
+            utp: self.utp,
+        }
+    }
+
+    pub fn accounts(&self) -> Result<Accounts, Invalid> {
+        let accounts = match self.auth.as_deref() {
+            None => Ok(Accounts::default()),
+            Some(account) => match account.strip_prefix('@') {
+                None => Accounts::parse(account),
+                Some(path) => std::fs::read_to_string(path)
+                    .map_err(|error| error.to_string())
+                    .and_then(|text| Accounts::parse(&text))
+                    .map_err(|error| format!("{path}: {error}")),
+            },
+        };
+        accounts.map_err(|text| Invalid::new("auth", text))
+    }
+}
+
+/// The settings TorrServer has too, but for its lists of trackers.
+pub const TORRSERVER: [&str; 9] = [
+    "cache",
+    "preload",
+    "connections",
+    "disconnect_timeout",
+    "download_limit",
+    "upload_limit",
+    "dht",
+    "pex",
+    "utp",
+];
+
+/// What to change for the settings of TorrServer to become `sets`, `now` being what they are.
+/// Clients send all of them back: one that is the same was not touched. Like there, numbers out
+/// of bounds become the nearest good ones.
+pub fn from_torrserver(sets: &Value, now: &Value) -> Result<Vec<(String, Value)>, Invalid> {
+    let given = |name: &str| sets.get(name).filter(|value| **value != Value::Null);
+    let changed = |name: &str| given(name).is_some_and(|value| Some(value) != now.get(name));
+    let either = |name: &str| given(name).or_else(|| now.get(name));
+    let number = |name: &str| match either(name) {
+        Some(Value::Number(number)) => {
+            let number = number.parse::<u64>();
+            number.map_err(|_| Invalid::new(name, "not a whole number"))
+        }
+        _ => Err(Invalid::new(name, "not a whole number")),
+    };
+    let switch = |name: &str| match either(name) {
+        Some(Value::Bool(value)) => Ok(*value),
+        _ => Err(Invalid::new(name, "not true or false")),
+    };
+    let limit = |kib: u64| match kib {
+        0 => Value::Null,
+        kib => kib.min(MAX_KIB).into(),
+    };
+    let mut changes = Vec::new();
+    let mut change = |name: &str, value: Value| changes.push((name.to_string(), value));
+    let cache = (number("CacheSize")? >> 20).clamp(MIN_CACHE, MAX_CACHE);
+    if changed("CacheSize") {
+        change("cache", cache.into());
+    }
+    if changed("PreloadCache") {
+        let percent = number("PreloadCache")?.min(100);
+        change("preload", (cache.saturating_mul(percent) / 100).into());
+    }
+    for (name, theirs, (min, max)) in [
+        ("connections", "ConnectionsLimit", CONNECTIONS),
+        ("disconnect_timeout", "TorrentDisconnectTimeout", DISCONNECT),
+    ] {
+        if changed(theirs) {
+            change(name, number(theirs)?.clamp(min, max).into());
+        }
+    }
+    if changed("DownloadRateLimit") {
+        change("download_limit", limit(number("DownloadRateLimit")?));
+    }
+    if changed("UploadRateLimit") || changed("DisableUpload") {
+        let value = match switch("DisableUpload")? {
+            true => 0.into(),
+            false => limit(number("UploadRateLimit")?),
+        };
+        change("upload_limit", value);
+    }
+    for (name, theirs) in [
+        ("dht", "DisableDHT"),
+        ("pex", "DisablePEX"),
+        ("utp", "DisableUTP"),
+    ] {
+        if changed(theirs) {
+            change(name, Value::Bool(!switch(theirs)?));
+        }
+    }
+    Ok(changes)
+}

@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use tsr_wire::authority;
 use tsr_wire::head::Request;
 
 use crate::files::Files;
@@ -38,10 +39,16 @@ pub fn origin(request: &Request, https: bool) -> String {
         let value = request.header(name)?;
         std::str::from_utf8(value)
             .ok()
+            // Each proxy on the way may add its own: the first is the one the client asked.
+            .map(|value| value.split(',').next().unwrap_or_default().trim())
             .filter(|value| (1..=MAX_HOST).contains(&value.len()))
     };
-    let scheme = header("x-forwarded-proto").unwrap_or(if https { "https" } else { "http" });
-    let host = header("x-forwarded-host").or_else(|| header("host"));
+    let scheme = header("x-forwarded-proto")
+        .filter(|scheme| ["http", "https"].contains(scheme))
+        .unwrap_or(if https { "https" } else { "http" });
+    let host = header("x-forwarded-host")
+        .filter(|host| authority::split(host).is_ok())
+        .or_else(|| header("host"));
     format!("{scheme}://{}", host.unwrap_or("localhost"))
 }
 

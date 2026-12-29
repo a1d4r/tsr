@@ -18,15 +18,15 @@ use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 use tsr_engine::fetch::cryptography;
-use tsr_engine::{Config, Engine, Limits, Reader, Rules};
+use tsr_engine::{Engine, Reader, Rules};
 use tsr_wire::chunked::{Chunked, Next};
 use tsr_wire::head::{Error, Request};
-use tsr_wire::tracker::parse_list;
 
 use crate::access::Accounts;
 use crate::api::{self, App};
+use crate::config::Config;
 use crate::library::Library;
-use crate::options::Options;
+use crate::settings::Settings;
 use crate::socket::Socket;
 
 /// A player has two or three connections, a page of Lampa a few more.
@@ -64,50 +64,33 @@ const FAREWELL: Duration = Duration::from_secs(2);
 const TURN: usize = 4 << 20;
 
 /// Serves until the system or a user asks it to stop.
-pub async fn serve(options: &Options, accounts: Accounts) -> Result<(), String> {
+pub async fn serve(directory: &Path, config: Config, accounts: Accounts) -> Result<(), String> {
     let mut stop = signals().map_err(|error| format!("cannot wait for signals: {error}"))?;
-    let listener = listen(options.listen)?;
-    let secret = match &options.tls {
+    let settings = config.settings();
+    let listener = listen(settings.listen)?;
+    let secret = match &settings.tls {
         Some(tls) => Some((listen(tls.listen)?, acceptor(&tls.certificate, &tls.key)?)),
         None => None,
     };
-    let trackers = match &options.trackers {
-        Some(path) => std::fs::read_to_string(path)
-            .map(|text| parse_list(&text))
-            .map_err(|error| format!("--trackers: {}: {error}", path.display()))?,
-        // A test stand asks nobody outside.
-        None if options.allow_loopback => Vec::new(),
-        None => TRACKERS.map(str::to_string).into(),
-    };
-    let engine = Engine::new(Config {
-        limits: Limits {
-            cache: options.cache,
-            upload: options.upload_limit,
-            ..Limits::default()
-        },
-        allow_loopback: options.allow_loopback,
-        trackers,
+    let engine = Engine::new(tsr_engine::Config {
+        limits: settings.limits(),
+        allow_loopback: config.allow_loopback,
+        trackers: trackers(&settings, config.allow_loopback),
     });
     let rules = Rules {
         // Whoever has a password may have a server of torrent files at home.
         private: accounts.required(),
-        loopback: options.allow_loopback,
+        loopback: config.allow_loopback,
     };
-    let directory = &options.directory;
     let library = Library::open(engine, directory, rules)
         .map_err(|error| format!("cannot use the directory {}: {error}", directory.display()))?;
-    let app = Rc::new(App::new(
-        library,
-        accounts,
-        options.cache as u64,
-        options.upload_limit,
-    ));
+    let app = Rc::new(App::new(library, accounts, config));
     eprintln!(
         "tsr {} serves http://{}",
         env!("CARGO_PKG_VERSION"),
-        options.listen
+        settings.listen
     );
-    if let Some(tls) = &options.tls {
+    if let Some(tls) = &settings.tls {
         eprintln!("and https://{}", tls.listen);
     }
     let secret = secret.map(|(listener, acceptor)| {
@@ -158,8 +141,19 @@ fn signals() -> io::Result<impl AsyncFnMut()> {
     })
 }
 
+/// The trackers asked about every torrent that is not private.
+pub fn trackers(settings: &Settings, allow_loopback: bool) -> Vec<String> {
+    match &settings.trackers {
+        Some(trackers) => trackers.clone(),
+        // A test stand asks nobody outside.
+        None if allow_loopback => Vec::new(),
+        None => TRACKERS.map(str::to_string).into(),
+    }
+}
+
 /// Ends all work in good order: what was to be saved is, and the trackers know that we are gone.
 async fn finish(app: &App) {
+    app.stopping.set(true);
     let _settled = app.library.settle().await;
     // Else those who ask for a torrent again and again would open it anew.
     app.connections.borrow_mut().close();
@@ -197,7 +191,7 @@ pub fn listen(address: SocketAddr) -> Result<TcpListener, String> {
 }
 
 /// Reads a certificate, with those that vouch for it, and its key, all in PEM.
-fn acceptor(certificate: &Path, key: &Path) -> Result<TlsAcceptor, String> {
+pub fn acceptor(certificate: &Path, key: &Path) -> Result<TlsAcceptor, String> {
     let shown = |path: &Path, error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let chain = CertificateDer::pem_file_iter(certificate)
         .and_then(Iterator::collect)
@@ -353,6 +347,10 @@ pub struct Connection {
     keep: bool,
     /// The current request was made by `HEAD`: no body is sent.
     bodiless: bool,
+    /// Pages of other sites may read the answer to it.
+    pub open_to_sites: bool,
+    /// A page made it that asks its user for the password itself.
+    pub has_form: bool,
     body: Unread,
 }
 
@@ -363,6 +361,8 @@ impl Connection {
             place,
             keep: true,
             bodiless: false,
+            open_to_sites: true,
+            has_form: false,
             body: Unread::Length(0),
         }
     }
@@ -603,7 +603,9 @@ impl Connection {
             404 => "Not Found",
             405 => "Method Not Allowed",
             408 => "Request Timeout",
+            409 => "Conflict",
             413 => "Content Too Large",
+            415 => "Unsupported Media Type",
             416 => "Range Not Satisfiable",
             431 => "Request Header Fields Too Large",
             500 => "Internal Server Error",
@@ -621,10 +623,10 @@ impl Connection {
         }
         let connection = if self.keep { "keep-alive" } else { "close" };
         // Lampa is a page of another site to us, and has to read errors too.
-        let _ = write!(
-            out,
-            "Access-Control-Allow-Origin: *\r\nConnection: {connection}\r\n\r\n"
-        );
+        if self.open_to_sites {
+            out.push_str("Access-Control-Allow-Origin: *\r\n");
+        }
+        let _ = write!(out, "Connection: {connection}\r\n\r\n");
         out
     }
 

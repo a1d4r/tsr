@@ -1,8 +1,12 @@
-//! The command line.
+//! The command line and the variables that stand for its flags.
 
 use std::ffi::OsString;
-use std::net::SocketAddr;
 use std::path::PathBuf;
+
+use tsr_wire::json::Value;
+
+use crate::config::Fixed;
+use crate::settings::{KEYS, switch};
 
 pub const USAGE: &str = "\
 Streams video from torrents over HTTP.
@@ -16,68 +20,53 @@ Usage: tsr [OPTIONS]
   --auth USER:PASSWORD       ask for a password; @FILE has one or more of these, a
                              line each, and keeps them out of the list of processes
   --no-auth                  serve other machines without a password
+  --hosts NAME,NAME          without a password, answer to these names too
   --cache MIB                memory for pieces, 64 by default
-  --dir PATH                 where to keep the torrents saved, ./torrents by default
-  --trackers FILE            ask these trackers about every torrent that is not private,
-                             a URL on a line, instead of the few built in
+  --preload MIB              how much to fetch before a player asks; half of the memory
+                             for pieces by default, and at most
+  --connections NUMBER       peers of one torrent, 5 to 200, 50 by default
+  --disconnect-timeout SECONDS
+                             how long a torrent nobody uses keeps its peers, 5 to 3600,
+                             30 by default
+  --download-limit KIB       take no more from peers per second
   --upload-limit KIB         give peers no more per second; 0 is nothing, and without this
                              there is no limit
+  --dht true|false           look for peers in the DHT, by default yes
+  --pex true|false           ask peers for others, by default yes
+  --utp true|false           reach peers over uTP too, by default yes
+  --trackers FILE            ask these trackers about every torrent that is not private,
+                             a URL on a line, instead of the few built in
+  --dir PATH                 where to keep the torrents saved, ./torrents by default
+  --config FILE              the settings, config.json in that directory by default
   --allow-loopback           peers and trackers may be on this machine, for tests
   --version                  print the version
   --help                     print this help
+
+A variable stands for each flag: TSR_UPLOAD_LIMIT for --upload-limit, TSR_NO_AUTH=true for
+--no-auth. Flags go before variables, and variables before the file.
 ";
 
-/// Less would not hold a piece of most films.
-const MIN_CACHE: usize = 16;
-
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Command {
-    Run(Box<Options>),
+    Run(Options),
     Help,
     Version,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct Options {
-    pub listen: SocketAddr,
-    pub tls: Option<Tls>,
-    /// An account, or a file of them after a `@`.
-    pub auth: Option<String>,
-    /// In bytes.
-    pub cache: usize,
     pub directory: PathBuf,
-    /// A file of trackers for all torrents.
-    pub trackers: Option<PathBuf>,
-    /// In bytes per second.
-    pub upload_limit: Option<u64>,
+    pub config: Option<PathBuf>,
     pub allow_loopback: bool,
+    pub fixed: Fixed,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Tls {
-    pub listen: SocketAddr,
-    pub certificate: PathBuf,
-    pub key: PathBuf,
-}
-
-fn address(name: &str, value: &str) -> Result<SocketAddr, String> {
-    let address = value.parse();
-    address.map_err(|_| format!("{name}: {value:?} is not ADDRESS:PORT"))
-}
-
-pub fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, String> {
-    let mut options = Options {
-        listen: SocketAddr::from(([127, 0, 0, 1], 8090)),
-        tls: None,
-        auth: None,
-        cache: 64 << 20,
-        directory: PathBuf::from("torrents"),
-        trackers: None,
-        upload_limit: None,
-        allow_loopback: false,
-    };
-    let mut no_auth = false;
-    let (mut listen_tls, mut certificate, mut key) = (None, None, None);
+pub fn parse(
+    arguments: impl Iterator<Item = OsString>,
+    variable: impl Fn(&str) -> Option<OsString>,
+) -> Result<Command, String> {
+    let mut fixed = Fixed::new();
+    let (mut directory, mut config, mut allow_loopback) = (None, None, None);
     let mut arguments = arguments.map(|argument| {
         let shown = |argument: OsString| format!("argument {argument:?} is not UTF-8");
         argument.into_string().map_err(shown)
@@ -94,116 +83,145 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, Strin
                 .transpose()?
                 .ok_or(format!("{name} needs a value")),
         };
-        match name {
-            "--listen" => options.listen = address(name, &value()?)?,
-            "--listen-tls" => listen_tls = Some(address(name, &value()?)?),
-            "--cert" => certificate = Some(PathBuf::from(value()?)),
-            "--key" => key = Some(PathBuf::from(value()?)),
-            "--auth" => options.auth = Some(value()?),
-            "--cache" => {
-                let value = value()?;
-                options.cache = value
-                    .parse()
-                    .ok()
-                    .filter(|&mib| mib >= MIN_CACHE)
-                    .and_then(|mib: usize| mib.checked_mul(1 << 20))
-                    .ok_or(format!(
-                        "--cache: {value:?} is not a number of MiB from {MIN_CACHE}"
-                    ))?;
+        let flag = name.strip_prefix("--").unwrap_or_default();
+        let key = KEYS.iter().find(|key| key.flag() == flag);
+        match (name, key) {
+            ("--dir", _) => directory = Some(PathBuf::from(value()?)),
+            ("--config", _) => config = Some(PathBuf::from(value()?)),
+            ("--allow-loopback", _) => allow_loopback = Some(true),
+            ("--help" | "-h", _) => return Ok(Command::Help),
+            ("--version" | "-V", _) => return Ok(Command::Version),
+            ("--no-auth", Some(key)) => {
+                fixed.insert(key.name, ("flag", Value::Bool(true)));
             }
-            "--upload-limit" => {
-                let value = value()?;
-                let limit = value
-                    .parse()
-                    .ok()
-                    .and_then(|kib: u64| kib.checked_mul(1 << 10));
-                options.upload_limit =
-                    Some(limit.ok_or(format!("--upload-limit: {value:?} is not a number of KiB"))?);
+            (_, Some(key)) => {
+                let value = key.read(&value()?);
+                let value = value.map_err(|error| format!("{name}: {error}"))?;
+                fixed.insert(key.name, ("flag", value));
             }
-            "--dir" => options.directory = PathBuf::from(value()?),
-            "--trackers" => options.trackers = Some(PathBuf::from(value()?)),
-            "--no-auth" => no_auth = true,
-            "--allow-loopback" => options.allow_loopback = true,
-            "--help" | "-h" => return Ok(Command::Help),
-            "--version" | "-V" => return Ok(Command::Version),
-            _ => return Err(format!("unknown argument {name:?}")),
+            (_, None) => return Err(format!("unknown argument {name:?}")),
         }
         if inline.is_some() {
             return Err(format!("{name} takes no value"));
         }
     }
-    options.tls = match (listen_tls, certificate, key) {
-        (None, None, None) => None,
-        (Some(listen), Some(certificate), Some(key)) => Some(Tls {
-            listen,
-            certificate,
-            key,
-        }),
-        _ => return Err("--listen-tls, --cert and --key go together".to_string()),
+    // Others with such names are none of ours: Kubernetes has some for a service called `tsr`.
+    let variable = |name: &str| {
+        let name = format!("TSR_{}", name.to_ascii_uppercase());
+        // Compose files leave variables empty that nobody has set.
+        match variable(&name).filter(|value| !value.is_empty()) {
+            Some(value) => match value.into_string() {
+                Ok(value) => Ok(Some((name, value))),
+                Err(_) => Err(format!("{name} is not UTF-8")),
+            },
+            None => Ok(None),
+        }
     };
-    if no_auth && options.auth.is_some() {
-        return Err("--auth and --no-auth contradict each other".to_string());
+    for key in &KEYS {
+        if !fixed.contains_key(key.name)
+            && let Some((name, value)) = variable(key.name)?
+        {
+            let value = key.read(&value);
+            let value = value.map_err(|error| format!("{name}: {error}"))?;
+            fixed.insert(key.name, ("env", value));
+        }
     }
-    let mut listens = [Some(options.listen), listen_tls].into_iter().flatten();
-    if let Some(open) = listens.find(|address| !address.ip().is_loopback())
-        && !no_auth
-        && options.auth.is_none()
-    {
-        return Err(format!(
-            "at {open} anyone who can reach it may add torrents: \
-             set a password with --auth, or confirm with --no-auth"
-        ));
-    }
-    Ok(Command::Run(Box::new(options)))
+    let path = |given: Option<PathBuf>, name| match given {
+        Some(path) => Ok(Some(path)),
+        None => variable(name).map(|value| value.map(|(_, value)| PathBuf::from(value))),
+    };
+    let allow_loopback = match (allow_loopback, variable("allow_loopback")?) {
+        (Some(allow), _) => allow,
+        (None, Some((name, value))) => {
+            switch(&value).map_err(|error| format!("{name}: {error}"))?
+        }
+        (None, None) => false,
+    };
+    Ok(Command::Run(Options {
+        directory: path(directory, "dir")?.unwrap_or_else(|| PathBuf::from("torrents")),
+        config: path(config, "config")?,
+        allow_loopback,
+        fixed,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
+    use crate::settings::Tls;
 
-    fn read(line: &str) -> Result<Command, String> {
-        parse(line.split_whitespace().map(OsString::from))
+    const NOTHING: &[(&str, &str)] = &[];
+
+    fn read(line: &str, variables: &[(&str, &str)]) -> Result<Command, String> {
+        let arguments = line.split_whitespace().map(OsString::from);
+        let variable = |name: &str| {
+            let mut variables = variables.iter();
+            variables.find_map(|(known, value)| (*known == name).then(|| value.into()))
+        };
+        parse(arguments, variable)
+    }
+
+    fn try_open(line: &str, variables: &[(&str, &str)]) -> Result<Config, String> {
+        match read(line, variables)? {
+            Command::Run(options) => Config::open(options),
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+
+    fn open(line: &str, variables: &[(&str, &str)]) -> Config {
+        try_open(line, variables).unwrap_or_else(|error| panic!("{line}: {error}"))
     }
 
     #[test]
     fn options_have_defaults_and_two_spellings() {
-        let Ok(Command::Run(options)) = read("") else {
-            panic!("the defaults are refused");
-        };
-        assert_eq!(options.listen.to_string(), "127.0.0.1:8090");
-        assert_eq!((options.cache, options.allow_loopback), (64 << 20, false));
-        assert_eq!(options.upload_limit, None);
-        let expected = Options {
-            listen: "0.0.0.0:80".parse().unwrap(),
-            tls: Some(Tls {
+        let config = open("", NOTHING);
+        let settings = config.settings();
+        assert_eq!(settings.listen.to_string(), "127.0.0.1:8090");
+        assert_eq!((settings.cache, settings.preload), (64 << 20, 32 << 20));
+        assert_eq!(settings.limits(), tsr_engine::Limits::default());
+        assert!(settings.trackers.is_none() && !config.allow_loopback);
+        for line in [
+            "--listen 0.0.0.0:80 --no-auth --cache 128 --allow-loopback --upload-limit 300 \
+             --listen-tls [::]:443 --cert c --key k --dht false",
+            "--upload-limit=300 --no-auth --cache=128 --listen=0.0.0.0:80 --allow-loopback \
+             --key=k --cert=c --listen-tls=[::]:443 --dht=false",
+        ] {
+            let config = open(line, NOTHING);
+            let settings = config.settings();
+            assert_eq!(settings.listen.to_string(), "0.0.0.0:80");
+            let tls = Tls {
                 listen: "[::]:443".parse().unwrap(),
                 certificate: "c".into(),
                 key: "k".into(),
-            }),
-            auth: None,
-            cache: 128 << 20,
-            directory: "x".into(),
-            trackers: Some("t".into()),
-            upload_limit: Some(300 << 10),
-            allow_loopback: true,
-        };
-        for line in [
-            "--listen 0.0.0.0:80 --no-auth --cache 128 --allow-loopback --upload-limit 300 --dir x \
-             --listen-tls [::]:443 --cert c --key k --trackers t",
-            "--upload-limit=300 --no-auth --cache=128 --listen=0.0.0.0:80 --allow-loopback --dir=x \
-             --key=k --cert=c --listen-tls=[::]:443 --trackers=t",
-        ] {
-            let Ok(Command::Run(options)) = read(line) else {
-                panic!("{line} is refused");
             };
-            assert_eq!(*options, expected, "{line}");
+            assert_eq!(settings.tls, Some(tls));
+            assert_eq!(settings.cache, 128 << 20);
+            assert_eq!(settings.upload_limit, Some(300 << 10));
+            assert!(config.allow_loopback && !settings.dht && settings.pex);
         }
-        let Ok(Command::Run(options)) = read("--listen 0.0.0.0:80 --auth a:b=c") else {
-            panic!("a password is not enough");
-        };
-        assert_eq!(options.auth.as_deref(), Some("a:b=c"));
-        assert_eq!(read("--cache 64 --help"), Ok(Command::Help));
-        assert_eq!(read("--version"), Ok(Command::Version));
+        let config = open("--listen 0.0.0.0:80 --auth a:b=c", NOTHING);
+        assert_eq!(config.settings().auth.as_deref(), Some("a:b=c"));
+        assert_eq!(read("--cache 64 --help", NOTHING), Ok(Command::Help));
+        assert_eq!(read("--version", NOTHING), Ok(Command::Version));
+    }
+
+    #[test]
+    fn variables_stand_for_flags() {
+        let variables = [
+            ("TSR_LISTEN", "0.0.0.0:80"),
+            ("TSR_NO_AUTH", "1"),
+            ("TSR_CACHE", "32"),
+            ("TSR_HOSTS", "tv.example, b.example"),
+            ("TSR_AUTH", ""),
+            ("TSR_PORT", "tcp://10.0.0.1:80"),
+        ];
+        let settings = open("--cache 128", &variables).settings();
+        assert_eq!(settings.listen.to_string(), "0.0.0.0:80");
+        assert_eq!(settings.hosts, ["tv.example", "b.example"]);
+        assert_eq!(settings.cache, 128 << 20);
+        let error = try_open("", &[("TSR_DHT", "maybe")]).err().unwrap();
+        assert!(error.contains("TSR_DHT"), "{error}");
     }
 
     #[test]
@@ -215,17 +233,21 @@ mod tests {
             ("--listen-tls 127.0.0.1:80 --cert a", "go together"),
             ("--key b", "go together"),
             ("--auth a:b --no-auth", "contradict"),
+            ("--auth secret", "--auth: an account is not"),
             ("--listen localhost", "--listen"),
             ("--listen", "--listen needs a value"),
+            ("--listen_tls [::1]:1", "--listen_tls"),
             ("--cache 15", "--cache"),
             ("--cache -1", "--cache"),
             ("--cache 99999999999999999", "--cache"),
+            ("--connections 201", "--connections"),
+            ("--hosts http://a", "--hosts"),
             ("--upload-limit -1", "--upload-limit"),
             ("--upload-limit 99999999999999999", "--upload-limit"),
             ("--no-auth=1", "--no-auth takes no value"),
             ("film.torrent", "film.torrent"),
         ] {
-            let actual = read(line).unwrap_err();
+            let actual = try_open(line, NOTHING).err().unwrap();
             assert!(actual.contains(error), "{line}: {actual}");
         }
     }
