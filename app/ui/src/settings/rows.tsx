@@ -10,7 +10,7 @@ import { edits, errors } from "./form.ts";
 import { t } from "./text.ts";
 
 type NumberKey = "cache" | "preload" | "connections" | "disconnect_timeout" | "download_limit" | "upload_limit";
-type SwitchKey = "no_auth" | "dht" | "pex" | "utp";
+type SwitchKey = "no_auth" | "dht" | "pex" | "utp" | "force_encryption";
 type TextKey = "listen" | "listen_tls" | "cert" | "key";
 type ListKey = "hosts" | "trackers";
 

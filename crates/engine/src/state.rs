@@ -321,6 +321,9 @@ impl Shared {
             if !limits.utp {
                 torrent.leave_utp(id, &mut state.cache, now);
             }
+            if limits.force_encryption {
+                torrent.leave_plain(id, &mut state.cache, now);
+            }
             torrent.shed(id, limits.connections, &mut state.cache, now);
             if limits.dht {
                 self.search(torrent, id);
@@ -860,6 +863,7 @@ impl State {
         if !torrent.open
             || torrent.peers.len() >= self.limits.connections
             || way.utp && !self.limits.utp
+            || link.cipher.is_none() && self.limits.force_encryption
         {
             return None;
         }
@@ -1088,6 +1092,19 @@ impl Torrent {
             }
         }
         for peer in peers {
+            self.disconnect(id, peer, cache, now);
+        }
+    }
+
+    /// Leaves the peers that talk in the open. Most of them can do otherwise.
+    fn leave_plain(&mut self, id: TorrentId, cache: &mut Cache, now: Instant) {
+        let mut plain = Vec::new();
+        for (&peer, link) in &self.links {
+            if link.transport.cipher.is_none() {
+                plain.push(peer);
+            }
+        }
+        for peer in plain {
             self.disconnect(id, peer, cache, now);
         }
     }

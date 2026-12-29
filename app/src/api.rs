@@ -1483,6 +1483,16 @@ mod tests {
             let sets = sets("\"DisableUTP\":false", "\"DisableUTP\":true");
             assert!(server.ask(sets).await.0.starts_with("HTTP/1.1 200"));
             assert!(!server.app.config.settings().utp);
+            let sets = |now| {
+                let mut body = String::new();
+                status::settings(&server.app.config.settings()).write(&mut body);
+                let body = body.replace("\"ForceEncrypt\":false", now);
+                post("/settings", &format!(r#"{{"action":"set","sets":{body}}}"#))
+            };
+            let encrypt = sets("\"ForceEncrypt\":true");
+            assert!(server.ask(encrypt).await.0.starts_with("HTTP/1.1 200"));
+            let settings = server.app.config.settings();
+            assert!(settings.force_encryption && !settings.utp);
             command(&server, "/settings", r#"{"action":"def"}"#).await;
             assert!(server.app.config.settings().utp);
             let kept = std::fs::read_to_string(&file).unwrap();

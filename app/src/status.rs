@@ -200,7 +200,7 @@ pub fn settings(settings: &Settings) -> Value {
         ("DisableUpload", settings.upload_limit == Some(0)),
         ("UseDisk", false),
         ("RemoveCacheOnDrop", false),
-        ("ForceEncrypt", false),
+        ("ForceEncrypt", settings.force_encryption),
         ("EnableDebug", false),
         ("EnableDLNA", false),
         ("EnableBonjour", false),

@@ -34,6 +34,8 @@ Usage: tsr [OPTIONS]
   --dht true|false           look for peers in the DHT, by default yes
   --pex true|false           ask peers for others, by default yes
   --utp true|false           reach peers over uTP too, by default yes
+  --force-encryption true|false
+                             talk to peers only if all of it is encrypted, by default no
   --trackers FILE            ask these trackers about every torrent that is not private,
                              a URL on a line, instead of the few built in
   --dir PATH                 where to keep the torrents saved, ./torrents by default

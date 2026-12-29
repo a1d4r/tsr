@@ -99,6 +99,7 @@ export type Settings = {
   dht: boolean;
   pex: boolean;
   utp: boolean;
+  force_encryption: boolean;
   trackers: Array<string> | null;
 };
 

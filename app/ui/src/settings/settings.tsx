@@ -117,6 +117,7 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
           <SwitchRow form={form} name="dht" />
           <SwitchRow form={form} name="pex" />
           <SwitchRow form={form} name="utp" />
+          <SwitchRow form={form} name="force_encryption" />
           <TrackersRow form={form} />
         </Group>
         <Group id="sharing" title={t().sharing}>

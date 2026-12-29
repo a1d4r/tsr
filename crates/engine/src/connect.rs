@@ -47,15 +47,17 @@ pub async fn meet(
     ours: &Handshake,
     known: Option<Way>,
 ) -> io::Result<Met> {
-    if let Some(way) = known {
+    let forced = shared.state.borrow().limits.force_encryption;
+    if let Some(mut way) = known {
+        way.encrypted |= forced;
         let stream = connect(shared, peer, ours, way.utp).await?;
-        return greet(stream, ours, way).await?;
+        return greet(stream, ours, way, forced).await?;
     }
     // Some clients take the second of two handshakes and hang up on the first, while we do the
     // reverse: whichever gets through later waits until the other has failed.
     let turn = Mutex::new(());
-    let mut tcp = pin!(persuade(shared, peer, ours, false, &turn));
-    let mut utp = pin!(persuade(shared, peer, ours, true, &turn));
+    let mut tcp = pin!(persuade(shared, peer, ours, false, forced, &turn));
+    let mut utp = pin!(persuade(shared, peer, ours, true, forced, &turn));
     tokio::select! {
         Ok(met) = &mut tcp => Ok(met),
         Ok(met) = &mut utp => Ok(met),
@@ -70,15 +72,16 @@ async fn persuade(
     peer: SocketAddr,
     ours: &Handshake,
     utp: bool,
+    forced: bool,
     turn: &Mutex<()>,
 ) -> io::Result<Met> {
     let way = |encrypted| Way { utp, encrypted };
     let stream = connect(shared, peer, ours, utp).await?;
     let _turn = turn.lock().await;
-    match greet(stream, ours, way(false)).await? {
-        Err(error) if error.kind() != ErrorKind::InvalidData => {
+    match greet(stream, ours, way(forced), forced).await? {
+        Err(error) if !forced && error.kind() != ErrorKind::InvalidData => {
             let stream = connect(shared, peer, ours, utp).await?;
-            greet(stream, ours, way(true)).await?
+            greet(stream, ours, way(true), forced).await?
         }
         met => met,
     }
@@ -115,15 +118,25 @@ async fn connect(
 
 /// The outer error is that of a peer that did not answer, the inner of one that hung up or
 /// answered something else.
-async fn greet(stream: Stream, ours: &Handshake, way: Way) -> io::Result<io::Result<Met>> {
-    let shake = shake_hands(Transport::new(stream), ours, way);
+async fn greet(
+    stream: Stream,
+    ours: &Handshake,
+    way: Way,
+    forced: bool,
+) -> io::Result<io::Result<Met>> {
+    let shake = shake_hands(Transport::new(stream), ours, way, forced);
     Ok(timeout(HANDSHAKE, shake).await?)
 }
 
-async fn shake_hands(mut transport: Transport, ours: &Handshake, way: Way) -> io::Result<Met> {
+async fn shake_hands(
+    mut transport: Transport,
+    ours: &Handshake,
+    way: Way,
+    forced: bool,
+) -> io::Result<Met> {
     let mut input = Vec::new();
     if way.encrypted {
-        input = encrypt(&mut transport, ours).await?;
+        input = encrypt(&mut transport, ours, forced).await?;
     } else {
         transport.write_all(&ours.encode()).await?;
     }
@@ -157,8 +170,12 @@ pub async fn answer(shared: &Shared, stream: tsr_utp::Stream) -> io::Result<(Tor
             transport.read_more(&mut input, KEY).await?;
         }
         let encrypted = !input.starts_with(b"\x13BitTorrent protocol");
+        let forced = shared.state.borrow().limits.force_encryption;
+        if forced && !encrypted {
+            return Err(invalid("not encrypted"));
+        }
         if encrypted {
-            input = decrypt(shared, &mut transport, input).await?;
+            input = decrypt(shared, &mut transport, input, forced).await?;
         }
         while input.len() < Handshake::LEN {
             transport.read_more(&mut input, Handshake::LEN).await?;
@@ -206,6 +223,7 @@ async fn decrypt(
     shared: &Shared,
     transport: &mut Transport,
     mut input: Vec<u8>,
+    forced: bool,
 ) -> io::Result<Vec<u8>> {
     let key = loop {
         if let Some(key) = input.first_chunk::<KEY>() {
@@ -224,7 +242,8 @@ async fn decrypt(
             let open = state.torrents.values().filter(|torrent| torrent.open);
             open.map(|torrent| torrent.hash).collect()
         };
-        if let Some(accepted) = accepting.finish(&input, hashes, &pad).map_err(invalid)? {
+        let accepted = accepting.finish(&input, hashes, !forced, &pad);
+        if let Some(accepted) = accepted.map_err(invalid)? {
             break accepted;
         }
     };
@@ -251,7 +270,7 @@ fn secret() -> [u8; 20] {
 }
 
 /// Sends our handshake encrypted. Gives what has come of the peer's stream after its choice.
-async fn encrypt(transport: &mut Transport, ours: &Handshake) -> io::Result<Vec<u8>> {
+async fn encrypt(transport: &mut Transport, ours: &Handshake, forced: bool) -> io::Result<Vec<u8>> {
     let (begun, hello) = mse::begin(secret(), &pad());
     transport.write_all(&hello).await?;
     let mut input = Vec::new();
@@ -261,7 +280,7 @@ async fn encrypt(transport: &mut Transport, ours: &Handshake) -> io::Result<Vec<
         }
         transport.read_more(&mut input, KEY).await?;
     };
-    let (offered, offer) = begun.answer(&key, ours, &pad());
+    let (offered, offer) = begun.answer(&key, ours, !forced, &pad());
     transport.write_all(&offer).await?;
     input.clear();
     let agreed = loop {

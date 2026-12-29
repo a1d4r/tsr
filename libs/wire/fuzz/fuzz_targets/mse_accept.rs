@@ -28,7 +28,7 @@ fuzz_target!(|data: &[u8]| {
     let wire = [pad, &hash(&[b"req1", &key]), &which, &sealed].concat();
 
     let (begun, _) = accept([1; 20], &key, &[]);
-    let finish = |input: &[u8]| begun.finish(input, [[8; 20], TORRENT], &[]);
+    let finish = |input: &[u8]| begun.finish(input, [[8; 20], TORRENT], true, &[]);
     match finish(&wire) {
         Ok(None) => assert!(wire.len() < MAX_OFFER),
         Ok(Some(whole)) => {

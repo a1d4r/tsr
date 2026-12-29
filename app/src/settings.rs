@@ -46,7 +46,7 @@ const fn key(name: &'static str, live: bool, kind: Kind) -> Key {
     Key { name, live, kind }
 }
 
-pub const KEYS: [Key; 17] = [
+pub const KEYS: [Key; 18] = [
     key("listen", false, Kind::Address),
     key("listen_tls", false, Kind::Address),
     key("cert", false, Kind::File),
@@ -71,6 +71,7 @@ pub const KEYS: [Key; 17] = [
     key("dht", true, Kind::Switch),
     key("pex", true, Kind::Switch),
     key("utp", true, Kind::Switch),
+    key("force_encryption", true, Kind::Switch),
     key("trackers", true, Kind::Trackers),
 ];
 
@@ -113,7 +114,7 @@ impl Key {
             "preload" => (number(values, "cache").unwrap_or(0) / 2).into(),
             "connections" => 50.into(),
             "disconnect_timeout" => 30.into(),
-            "no_auth" => Value::Bool(false),
+            "no_auth" | "force_encryption" => Value::Bool(false),
             "dht" | "pex" | "utp" => Value::Bool(true),
             _ => Value::Null,
         }
@@ -238,6 +239,7 @@ pub struct Settings {
     pub dht: bool,
     pub pex: bool,
     pub utp: bool,
+    pub force_encryption: bool,
     /// None: those built in.
     pub trackers: Option<Vec<String>>,
 }
@@ -330,6 +332,7 @@ impl Settings {
             dht: is("dht"),
             pex: is("pex"),
             utp: is("utp"),
+            force_encryption: is("force_encryption"),
             trackers: list("trackers"),
         })
     }
@@ -344,6 +347,7 @@ impl Settings {
             dht: self.dht,
             pex: self.pex,
             utp: self.utp,
+            force_encryption: self.force_encryption,
         }
     }
 
@@ -364,7 +368,7 @@ impl Settings {
 }
 
 /// The settings TorrServer has too, but for its lists of trackers.
-pub const TORRSERVER: [&str; 9] = [
+pub const TORRSERVER: [&str; 10] = [
     "cache",
     "preload",
     "connections",
@@ -374,6 +378,7 @@ pub const TORRSERVER: [&str; 9] = [
     "dht",
     "pex",
     "utp",
+    "force_encryption",
 ];
 
 /// What to change for the settings of TorrServer to become `sets`, `now` being what they are.
@@ -434,6 +439,9 @@ pub fn from_torrserver(sets: &Value, now: &Value) -> Result<Vec<(String, Value)>
         if changed(theirs) {
             change(name, Value::Bool(!switch(theirs)?));
         }
+    }
+    if changed("ForceEncrypt") {
+        change("force_encryption", Value::Bool(switch("ForceEncrypt")?));
     }
     Ok(changes)
 }

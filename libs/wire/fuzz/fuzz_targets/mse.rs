@@ -19,7 +19,7 @@ fuzz_target!(|data: &[u8]| {
     let mut key = [0; KEY];
     key[KEY - 1] = 1;
     let ours = Handshake::new([7; 20], [8; 20]);
-    let (offered, _) = begin([1; 20], &[]).0.answer(&key, &ours, &[]);
+    let (offered, _) = begin([1; 20], &[]).0.answer(&key, &ours, true, &[]);
     let hash = Sha1::new()
         .chain_update(b"keyB")
         .chain_update(key)

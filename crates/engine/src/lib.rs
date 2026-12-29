@@ -74,6 +74,8 @@ pub struct Limits {
     /// Take the addresses that peers name. Turned on, it is offered to peers met from then on.
     pub pex: bool,
     pub utp: bool,
+    /// Exchange nothing with peers but what is encrypted.
+    pub force_encryption: bool,
 }
 
 impl Default for Limits {
@@ -87,6 +89,7 @@ impl Default for Limits {
             dht: true,
             pex: true,
             utp: true,
+            force_encryption: false,
         }
     }
 }

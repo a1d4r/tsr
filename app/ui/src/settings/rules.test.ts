@@ -22,6 +22,7 @@ const DEFAULTS: Settings = {
   dht: true,
   pex: true,
   utp: true,
+  force_encryption: false,
   trackers: null,
 };
 

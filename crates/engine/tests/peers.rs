@@ -1738,6 +1738,39 @@ fn peers_over_the_limit_are_left() {
     });
 }
 
+#[test]
+fn nothing_is_said_in_the_open_when_all_is_to_be_encrypted() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+        let connected = || engine.status(&hash).unwrap().peers.connected;
+        let plain = seed(&film, Manner::default()).await.0;
+        engine.add_peers(&hash, [plain]);
+        while connected() == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        engine.configure(Limits {
+            cache: 8 * PIECE,
+            force_encryption: true,
+            ..Limits::default()
+        });
+        assert_eq!(connected(), 0);
+
+        let peer = seed(&film, Manner::default()).await.0;
+        let (half, _) = fronts::encrypted(peer, hash, fronts::PLAIN);
+        engine.add_peers(&hash, [plain, half]);
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!(connected(), 0, "one takes only the handshake encrypted");
+
+        let (whole, refused) = fronts::encrypted(peer, hash, fronts::RC4);
+        engine.add_peers(&hash, [whole, fronts::utp(whole).await]);
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        read(&mut reader, &film, 0, LENGTH).await.unwrap();
+        assert_eq!(refused.get(), 0, "an open handshake was tried");
+    });
+}
+
 /// Every unchoke is answered with requests, whether the peer reads them or not.
 #[test]
 fn a_peer_that_does_not_read_is_left() {
