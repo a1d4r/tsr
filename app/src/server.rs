@@ -1,6 +1,6 @@
 //! The HTTP/1.1 server: connections, requests and their limits, and sending what a reader has.
 
-use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
@@ -14,7 +14,8 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use socket2::{SockRef, TcpKeepalive};
 use tokio::net::{TcpListener, TcpSocket};
-use tokio::time::{sleep, timeout};
+use tokio::task::AbortHandle;
+use tokio::time::{Instant, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 use tsr_engine::fetch::cryptography;
 use tsr_engine::{Config, Engine, Reader, Rules};
@@ -30,7 +31,8 @@ use crate::socket::Socket;
 
 /// A player has two or three connections, a page of Lampa a few more.
 const MAX_CONNECTIONS: usize = 64;
-/// How long a head may take to come, and how long a connection may wait for the next one.
+/// How long a head may take to come, and how long a connection may wait: for the first one as
+/// long, for the next ones longer.
 const HEAD: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(120);
 /// How long a body or a short response may take between two parts of it.
@@ -147,7 +149,8 @@ pub async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, app: Rc<App
                 continue;
             }
         };
-        if app.connections.get() >= MAX_CONNECTIONS {
+        let full = app.connections.borrow_mut().make_room().is_err();
+        if full {
             if tls.is_none() {
                 let _ = stream.try_write(
                     b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -155,10 +158,10 @@ pub async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, app: Rc<App
             }
             continue;
         }
-        let place = Place::take(&app.connections);
-        let (app, tls) = (Rc::clone(&app), tls.clone());
-        tokio::task::spawn_local(async move {
-            let _place = place;
+        let place = Place::new(&app);
+        let id = place.id;
+        let (served, tls) = (Rc::clone(&app), tls.clone());
+        let task = tokio::task::spawn_local(async move {
             let _ = stream.set_nodelay(true);
             let socket = match tls {
                 None => Socket::plain(stream),
@@ -168,24 +171,64 @@ pub async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, app: Rc<App
                 },
             };
             // The client is gone or was told what is wrong.
-            let _ = Connection::new(socket).run(&app).await;
+            let _ = Connection::new(socket, place).run(&served).await;
         });
+        let mut connections = app.connections.borrow_mut();
+        connections.next = id + 1;
+        let since = Some(Instant::now());
+        connections.open.insert(id, (since, task.abort_handle()));
     }
 }
 
-/// One of the connections allowed, until dropped.
-struct Place(Rc<Cell<usize>>);
+/// The connections there are: since when each has had nothing asked, if so, and its task.
+#[derive(Default)]
+pub struct Connections {
+    next: u64,
+    open: BTreeMap<u64, (Option<Instant>, AbortHandle)>,
+}
+
+impl Connections {
+    /// Sees to it that there may be one more. The one that has asked for nothing the longest makes
+    /// way for it: else whoever can connect could keep all others out by saying nothing.
+    fn make_room(&mut self) -> Result<(), ()> {
+        if self.open.len() < MAX_CONNECTIONS {
+            return Ok(());
+        }
+        let silent = self.open.iter();
+        let silent = silent.filter_map(|(&id, (since, _))| Some(((*since)?, id)));
+        let (_, id) = silent.min().ok_or(())?;
+        if let Some((_, task)) = self.open.remove(&id) {
+            task.abort();
+        }
+        Ok(())
+    }
+}
+
+/// One of the connections, until dropped.
+struct Place {
+    app: Rc<App>,
+    id: u64,
+}
 
 impl Place {
-    fn take(open: &Rc<Cell<usize>>) -> Place {
-        open.set(open.get() + 1);
-        Place(Rc::clone(open))
+    fn new(app: &Rc<App>) -> Place {
+        let id = app.connections.borrow().next;
+        let app = Rc::clone(app);
+        Place { app, id }
+    }
+
+    /// Says whether the client is one that has asked for nothing.
+    fn set_silent(&self, silent: bool) {
+        let mut connections = self.app.connections.borrow_mut();
+        if let Some((since, _)) = connections.open.get_mut(&self.id) {
+            *since = silent.then(Instant::now);
+        }
     }
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
-        self.0.set(self.0.get() - 1);
+        self.app.connections.borrow_mut().open.remove(&self.id);
     }
 }
 
@@ -221,6 +264,7 @@ enum Unread {
 
 pub struct Connection {
     socket: Socket,
+    place: Place,
     /// The connection stays after the current request.
     keep: bool,
     /// The current request was made by `HEAD`: no body is sent.
@@ -229,9 +273,10 @@ pub struct Connection {
 }
 
 impl Connection {
-    fn new(socket: Socket) -> Connection {
+    fn new(socket: Socket, place: Place) -> Connection {
         Connection {
             socket,
+            place,
             keep: true,
             bodiless: false,
             body: Unread::Length(0),
@@ -243,10 +288,14 @@ impl Connection {
     }
 
     async fn run(&mut self, app: &App) -> io::Result<()> {
+        let mut patience = HEAD;
         while self.keep {
-            let Some(request) = self.request().await? else {
+            self.place.set_silent(true);
+            let Some(request) = self.request(patience).await? else {
                 break;
             };
+            self.place.set_silent(false);
+            patience = IDLE;
             api::answer(app, self, &request).await?;
             // The rest of a body nobody read would pass for the next request.
             self.keep &= self.body == Unread::Length(0);
@@ -273,10 +322,10 @@ impl Connection {
 
     /// Reads the next request but for its body. `None` when the connection is over, a bad request
     /// answered.
-    async fn request(&mut self) -> io::Result<Option<Request>> {
+    async fn request(&mut self, patience: Duration) -> io::Result<Option<Request>> {
         if self.socket.buffer.is_empty() {
             self.socket.buffer = Vec::new();
-            match timeout(IDLE, self.socket.read()).await {
+            match timeout(patience, self.socket.read()).await {
                 Ok(Ok(count)) if count > 0 => {}
                 _ => return Ok(None),
             }
@@ -716,6 +765,35 @@ mod tests {
     }
 
     #[test]
+    fn silent_connections_do_not_keep_a_client_out() {
+        run(async {
+            let (server, link) = start().await;
+            // Not silent for long, though it came first.
+            let mut player = Client::new(server.address).await;
+            let mut silent = Vec::new();
+            for number in 0..MAX_CONNECTIONS - 1 {
+                let mut client = Client::new(server.address).await;
+                // Neither is a head that does not end a request.
+                if number % 2 == 0 {
+                    client.send("GET /echo HTTP/1.1\r\n").await;
+                }
+                silent.push(client);
+            }
+            let play = format!("GET /stream?{link}&index=1&play HTTP/1.1\r\n\r\n");
+            player.send(&play).await;
+            player.head().await;
+            for _ in 0..3 {
+                let (head, _) = server
+                    .ask("GET /echo HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                    .await;
+                assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+            }
+            assert!(player.body(200_000).await == film()[100_000..]);
+            assert!(silent[0].is_closed().await);
+        });
+    }
+
+    #[test]
     fn requests_are_answered_in_the_order_they_come() {
         run(async {
             let (server, link) = start().await;
@@ -890,9 +968,9 @@ mod tests {
                 client.send(&play).await;
                 assert_eq!(length(&client.head().await), 200_000);
                 client.send("G").await;
-                assert!(server.app.connections.get() > 0);
+                assert!(!server.app.connections.borrow().open.is_empty());
             }
-            while server.app.connections.get() > 0 {
+            while !server.app.connections.borrow().open.is_empty() {
                 sleep(Duration::from_millis(10)).await;
             }
         });
@@ -953,11 +1031,15 @@ mod tests {
         run(async {
             let (server, link) = start().await;
             let address = server.address;
+            // More than fits on the way to a client.
+            let much = "GET /download/99 HTTP/1.1\r\n\r\n";
             let mut idle = Vec::new();
             for _ in 0..MAX_CONNECTIONS - 1 {
                 let mut client = Client::new(address).await;
                 client
-                    .send(format!("GET /stream?{link}&index=1&play HTTP/1.1\r\n\r\n"))
+                    .send(format!(
+                        "GET /stream?{link}&index=1&play HTTP/1.1\r\n\r\n{much}"
+                    ))
                     .await;
                 idle.push(client);
             }
@@ -967,6 +1049,8 @@ mod tests {
                 .await;
             let head = client.head().await;
             assert!(client.body(length(&head)).await == film()[..100_000]);
+            client.send(much).await;
+            client.head().await;
             let mut one_more = Client::new(address).await;
             assert!(one_more.head().await.starts_with("HTTP/1.1 503"));
             drop(idle);

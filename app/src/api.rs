@@ -1,6 +1,6 @@
 //! What the server can be asked, by the paths of TorrServer.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::io;
 use std::rc::Rc;
 
@@ -17,7 +17,7 @@ use tsr_wire::{multipart, torrent};
 use crate::access::{self, Accounts};
 use crate::files::{self, Files};
 use crate::library::{Details, Library};
-use crate::server::{Connection, Head};
+use crate::server::{Connection, Connections, Head};
 use crate::{playlist, preload, status};
 
 /// A form with a torrent file of the largest size, and the rest of the form.
@@ -34,8 +34,7 @@ pub struct App {
     cache: u64,
     /// Forms are read into memory, so not many at a time.
     uploads: Semaphore,
-    /// How many connections there are.
-    pub connections: Rc<Cell<usize>>,
+    pub connections: RefCell<Connections>,
 }
 
 /// Why a request is not done: a status, and what is told with it.
@@ -54,7 +53,7 @@ impl App {
             accounts,
             cache,
             uploads: Semaphore::new(2),
-            connections: Rc::default(),
+            connections: RefCell::default(),
         }
     }
 }
@@ -611,7 +610,6 @@ async fn give(
 mod tests {
     use super::*;
     use crate::stand::{Directory, LENGTH, Server, form, length, post, run, show, start, torrent};
-    use std::cell::RefCell;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
