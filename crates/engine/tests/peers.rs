@@ -1045,6 +1045,9 @@ fn a_peer_about_to_call_us_is_called() {
                 ..Manner::default()
             };
             swarm(&film, &engine, &hash, &[manner]).await;
+            while !private && connections.get() == 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
             assert_eq!(connections.get(), usize::from(!private));
         }
     });

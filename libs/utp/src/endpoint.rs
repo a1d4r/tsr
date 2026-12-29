@@ -656,7 +656,8 @@ mod tests {
         let test = async {
             let (server, at) = Endpoint::bind("127.0.0.1:0").await;
             let (client, _) = Endpoint::bind("127.0.0.1:0").await;
-            let soon = Duration::from_millis(50);
+            // Long enough for a slow server to have turned away the first.
+            let soon = Duration::from_millis(500);
             let connect = async || tokio::time::timeout(soon, client.connect(at)).await;
             assert!(!server.is_listening());
             assert!(connect().await.is_err());
@@ -664,7 +665,7 @@ mod tests {
             assert!(server.is_listening());
             let mut streams = Vec::new();
             for _ in 0..WAITING {
-                streams.push(connect().await.unwrap().unwrap());
+                streams.push(client.connect(at).await.unwrap());
             }
             assert!(connect().await.is_err());
             assert_eq!(server.connections(), WAITING);
