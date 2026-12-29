@@ -983,4 +983,19 @@ mod tests {
         torrent.addresses.pop_first();
         assert_eq!(torrent.useless(now + CHOKED * 2), []);
     }
+
+    #[test]
+    fn a_liar_is_left_before_the_files_are_known() {
+        let (shared, id) = torrent();
+        shared.found(id, &[address(1)], Source::Dht, false);
+        let mut state = shared.state.borrow_mut();
+        let State {
+            torrents, cache, ..
+        } = &mut *state;
+        // The cache has no such torrent until the info dictionary has come.
+        let torrent = torrents.get_mut(&id).unwrap();
+        let liar = torrent.addresses[&address(1)].id;
+        torrent.ban(id, liar, cache, Instant::now());
+        assert!(torrent.addresses[&address(1)].banned);
+    }
 }

@@ -1439,6 +1439,10 @@ impl Cache {
     /// Drops what a peer sent that was not checked yet: it has been caught sending wrong bytes.
     /// Readers that were given some of that are closed.
     pub fn distrust(&mut self, torrent: TorrentId, peer: PeerId) {
+        // Some lie before it is known what the torrent consists of.
+        if !self.torrents.contains_key(&torrent) {
+            return;
+        }
         let length = self.piece_length(torrent);
         for key in self.keys(torrent) {
             let Some(piece) = self.pieces.get_mut(&key) else {

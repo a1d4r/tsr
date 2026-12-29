@@ -7,7 +7,9 @@ use std::collections::VecDeque;
 use std::io;
 use std::net::SocketAddr;
 use std::ops::Range;
+use std::panic;
 use std::rc::Rc;
+use std::sync::Once;
 use std::time::Duration;
 
 use sha1::{Digest, Sha1};
@@ -25,14 +27,28 @@ use tsr_wire::torrent::Torrent;
 const PIECE: usize = 64 << 10;
 const LENGTH: usize = 40 * PIECE + 12_345;
 
-/// Runs a test the way the program runs, and not forever.
+thread_local! {
+    static PANICS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Runs a test the way the program runs, and not forever. A panic in any of its tasks fails it.
 fn run(test: impl Future<Output = ()>) {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let report = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            PANICS.set(PANICS.get() + 1);
+            report(info);
+        }));
+    });
+    PANICS.set(0);
     let runtime = Builder::new_current_thread()
         .enable_all()
         .build_local(LocalOptions::default())
         .unwrap();
     let test = async { timeout(Duration::from_secs(20), test).await };
     runtime.block_on(test).expect("the test hangs");
+    assert_eq!(PANICS.get(), 0, "a task has panicked");
 }
 
 fn film() -> Rc<[u8]> {
