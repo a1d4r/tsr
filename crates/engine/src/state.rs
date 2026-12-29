@@ -391,6 +391,8 @@ impl Shared {
             if let Some(task) = address.task.take() {
                 task.abort();
             }
+            // The task ends later, and is not to say then when the next call is due.
+            address.attempt = 0;
             address.failures = 0;
             address.next = Instant::now();
         }
@@ -1115,6 +1117,22 @@ mod tests {
             let open = |id: &&TorrentId| state.torrents[id].open;
             let left: Vec<_> = ids.iter().filter(open).copied().collect();
             assert_eq!(left, [&ids[..2], &ids[5..]].concat());
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
+    async fn a_torrent_opened_again_calls_its_peers_at_once() {
+        let test = async {
+            let (shared, id) = torrent();
+            shared.found(id, &[address(1)], Source::Dht, false);
+            let mut state = shared.state.borrow_mut();
+            shared.open(&mut state, id, Instant::now());
+            let attempt = state.torrents[&id].addresses[&address(1)].attempt;
+            shared.close(&mut state, id);
+            state.leave(id, address(1), attempt, None, Instant::now());
+            let address = &state.torrents[&id].addresses[&address(1)];
+            assert!(address.is_due(false, Instant::now()));
         };
         LocalSet::new().run_until(test).await;
     }
