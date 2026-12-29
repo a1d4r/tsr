@@ -8,6 +8,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use tokio::net::TcpSocket;
+use tokio::sync::Mutex;
 use tokio::time::timeout;
 use tsr_wire::mse::{self, KEY, MAX_CHOICE, MAX_OFFER, MAX_PAD};
 use tsr_wire::peer::Handshake;
@@ -47,10 +48,14 @@ pub async fn meet(
     known: Option<Way>,
 ) -> io::Result<Met> {
     if let Some(way) = known {
-        return attempt(shared, peer, ours, way).await?;
+        let stream = connect(shared, peer, way.utp).await?;
+        return greet(stream, ours, way).await?;
     }
-    let mut tcp = pin!(persuade(shared, peer, ours, false));
-    let mut utp = pin!(persuade(shared, peer, ours, true));
+    // Some clients take the second of two handshakes and hang up on the first, while we do the
+    // reverse: whichever gets through later waits until the other has failed.
+    let turn = Mutex::new(());
+    let mut tcp = pin!(persuade(shared, peer, ours, false, &turn));
+    let mut utp = pin!(persuade(shared, peer, ours, true, &turn));
     tokio::select! {
         Ok(met) = &mut tcp => Ok(met),
         Ok(met) = &mut utp => Ok(met),
@@ -65,26 +70,23 @@ async fn persuade(
     peer: SocketAddr,
     ours: &Handshake,
     utp: bool,
+    turn: &Mutex<()>,
 ) -> io::Result<Met> {
     let way = |encrypted| Way { utp, encrypted };
-    match attempt(shared, peer, ours, way(false)).await? {
+    let stream = connect(shared, peer, utp).await?;
+    let _turn = turn.lock().await;
+    match greet(stream, ours, way(false)).await? {
         Err(error) if error.kind() != ErrorKind::InvalidData => {
-            attempt(shared, peer, ours, way(true)).await?
+            let stream = connect(shared, peer, utp).await?;
+            greet(stream, ours, way(true)).await?
         }
         met => met,
     }
 }
 
-/// The outer error is that of a peer that did not answer, the inner of one that hung up or
-/// answered something else.
-async fn attempt(
-    shared: &Shared,
-    peer: SocketAddr,
-    ours: &Handshake,
-    way: Way,
-) -> io::Result<io::Result<Met>> {
-    let stream = timeout(CONNECT, async {
-        Ok::<_, io::Error>(match way.utp {
+async fn connect(shared: &Shared, peer: SocketAddr, utp: bool) -> io::Result<Stream> {
+    timeout(CONNECT, async {
+        Ok(match utp {
             false => {
                 let socket = match peer.is_ipv6() {
                     true => TcpSocket::new_v6()?,
@@ -98,7 +100,12 @@ async fn attempt(
             true => Stream::Utp(shared.utp(peer.is_ipv6())?.connect(peer).await?),
         })
     })
-    .await??;
+    .await?
+}
+
+/// The outer error is that of a peer that did not answer, the inner of one that hung up or
+/// answered something else.
+async fn greet(stream: Stream, ours: &Handshake, way: Way) -> io::Result<io::Result<Met>> {
     let shake = shake_hands(Transport::new(stream), ours, way);
     Ok(timeout(HANDSHAKE, shake).await?)
 }

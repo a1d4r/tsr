@@ -4,7 +4,7 @@ mod fronts;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::io;
+use std::io::{self, IoSlice, IoSliceMut};
 use std::net::SocketAddr;
 use std::ops::Range;
 use std::panic;
@@ -19,6 +19,7 @@ use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
 use tsr_engine::{Config, Engine, InfoHash, OpenError, Reader, Source};
+use tsr_utp::Endpoint;
 use tsr_wire::extension::{self, UT_HOLEPUNCH, UT_METADATA, UT_PEX};
 use tsr_wire::metadata::Message as Metadata;
 use tsr_wire::peer::{Block, Frame, Handshake, Message, parse, piece_header};
@@ -912,6 +913,37 @@ fn peers_are_reached_whatever_they_speak() {
                 engine.close(&hash);
                 assert_eq!(refused.as_ref().map_or(1, |count| count.get()), 1);
             }
+        }
+    });
+}
+
+/// Clients that take the second of two connections for the good one leave us with none if we do
+/// the reverse.
+#[test]
+fn a_peer_is_not_greeted_over_two_ways_at_once() {
+    run(async {
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(Source::File(&torrent(&film(), ""))).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let endpoint = Endpoint::new(UdpSocket::bind(address).await.unwrap(), 1 << 20);
+        let mut incoming = endpoint.listen();
+        engine.add_peers(&hash, [address]);
+        let (tcp, utp) = tokio::join!(listener.accept(), incoming.recv());
+        let (mut tcp, utp) = (tcp.unwrap().0, utp.unwrap());
+        let mut hello = [0; Handshake::LEN];
+        sleep(Duration::from_millis(200)).await;
+        let first = tcp.try_read(&mut hello).is_ok();
+        let second = utp.try_read_vectored(&mut [IoSliceMut::new(&mut hello)]);
+        assert_ne!(first, second.is_ok());
+        // Nothing of use comes from the first, so the other gets its turn.
+        if first {
+            tcp.write_all(&[0; Handshake::LEN]).await.unwrap();
+            utp.readable().await.unwrap();
+        } else {
+            utp.try_write_vectored(&[IoSlice::new(&[0; Handshake::LEN])])
+                .unwrap();
+            tcp.read_exact(&mut hello).await.unwrap();
         }
     });
 }
