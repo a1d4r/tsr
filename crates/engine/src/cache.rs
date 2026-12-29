@@ -1858,7 +1858,7 @@ mod tests {
         // The reader leaves a quarter to what is stored: the pieces that are here go first.
         let reader = open(&mut cache, 80);
         assert_eq!(held(&cache), [0, 1, 40, 41, 42, 43, 44, 45]);
-        assert_eq!(cache.next_write(TORRENT), Some(0));
+        assert_eq!(cache.next_write(TORRENT), Ok(Some(0)));
         let bytes = cache.copy(TORRENT, 100..2 * SLOT as u64).unwrap();
         assert!(bytes.len() == 2 * SLOT - 100 && bytes.iter().all(|&byte| byte == 0));
         assert!(cache.copy(TORRENT, 0..5 * SLOT as u64).is_none());
@@ -1866,12 +1866,14 @@ mod tests {
         cache.set_readable(TORRENT, 0..1, true);
         cache.plan(Instant::now());
         assert!(!held(&cache).contains(&0) && held(&cache).contains(&1));
-        assert_eq!(cache.next_write(TORRENT), Some(1));
+        assert_eq!(cache.next_write(TORRENT), Ok(Some(1)));
         // Nothing is held for a disk that takes nothing.
         cache.pause(TORRENT, true);
         cache.plan(Instant::now());
         assert_eq!(held(&cache), [40, 41, 42, 43, 44, 45, 46, 47]);
         assert!(cache.admitted(reader));
+        cache.resize(SLOT);
+        assert!(cache.next_write(TORRENT).is_err());
     }
 
     #[test]

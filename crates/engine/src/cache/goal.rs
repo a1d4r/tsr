@@ -375,9 +375,13 @@ impl Cache {
         }
     }
 
-    /// What to write next. It is held until [`Cache::written`].
-    pub fn next_write(&mut self, torrent: TorrentId) -> Option<usize> {
-        let goal = self.goal(torrent)?;
+    /// What to write next. It is held until [`Cache::written`]. An error if the cache has become
+    /// too small for it.
+    pub fn next_write(&mut self, torrent: TorrentId) -> Result<Option<usize>, String> {
+        let Some(goal) = self.goal(torrent) else {
+            return Ok(None);
+        };
+        self.fits_goal(goal)?;
         let whole = self.range(torrent, 0..u32::MAX);
         let mut whole = whole.filter(|(_, piece)| piece.is_whole());
         let unit = whole.find_map(|(&key, _)| {
@@ -385,9 +389,10 @@ impl Cache {
             units.find(|&unit| self.is_here(torrent, &goal.units[unit]))
         });
         drop(whole);
-        let unit = unit?;
-        self.goal_mut(torrent)?.writing = Some(unit);
-        Some(unit)
+        if let Some(goal) = self.goal_mut(torrent) {
+            goal.writing = unit;
+        }
+        Ok(unit)
     }
 
     /// The bytes of a torrent, if all of them are here and checked.

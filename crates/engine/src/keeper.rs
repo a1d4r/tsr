@@ -76,7 +76,7 @@ async fn store(
             noted = Instant::now();
         }
         let next = shared.state.borrow_mut().cache.next_write(id);
-        let Some(unit) = next else {
+        let Some(unit) = next.map_err(io::Error::other)? else {
             let _ = timeout(SNAPSHOT, changed.notified()).await;
             continue;
         };
