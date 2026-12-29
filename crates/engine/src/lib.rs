@@ -68,6 +68,8 @@ pub struct Limits {
     pub cache: usize,
     /// The percentage of it for what readers come to; the rest keeps what they have passed.
     pub ahead: u8,
+    /// Instead of that, keep no more than a film needs for this long.
+    pub time: Option<Time>,
     /// The most peers of one torrent.
     pub connections: usize,
     /// A torrent nobody reads or asks about is closed after this long.
@@ -85,6 +87,13 @@ pub struct Limits {
     pub encryption: Mode,
     /// For peers, the DHT and trackers. By itself: if there is a way to the Internet over it.
     pub ipv6: Mode,
+}
+
+/// Seconds of a film, at the pace its player takes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Time {
+    pub ahead: u16,
+    pub behind: u16,
 }
 
 /// Whether to do something.
@@ -109,6 +118,7 @@ impl Default for Limits {
         Limits {
             cache: 64 << 20,
             ahead: 75,
+            time: None,
             connections: 50,
             idle: Duration::from_secs(30),
             download: None,

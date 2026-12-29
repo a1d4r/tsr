@@ -24,6 +24,10 @@ Usage: tsr [OPTIONS]
   --cache MIB                memory for pieces, 64 by default
   --read-ahead PERCENT       how much of it is for what comes next, from 5 to 100; the rest keeps
                              what was watched, for a step back; 75 by default
+  --by-time true|false       keep the seconds of a film the next two say, and no more memory than
+                             that takes, up to --cache; by default no
+  --seconds-ahead SECONDS    for how long it is to go on without peers, 10 to 600, 45 by default
+  --seconds-behind SECONDS   how much of what was watched is kept, up to 600, 15 by default
   --preload MIB              how much to fetch before a player asks; half of the memory
                              for pieces by default, all of it at most
   --connections NUMBER       peers of one torrent, 5 to 200, 50 by default
@@ -176,7 +180,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::settings::Tls;
-    use tsr_engine::Mode;
+    use tsr_engine::{Mode, Time};
 
     const NOTHING: &[(&str, &str)] = &[];
 
@@ -231,6 +235,13 @@ mod tests {
         assert_eq!(
             (settings.encryption, settings.ipv6),
             (Mode::Never, Mode::Always)
+        );
+        let time = |line| open(line, NOTHING).settings().limits().time;
+        let (ahead, behind) = (60, 15);
+        assert_eq!(time("--seconds-ahead 60"), None);
+        assert_eq!(
+            time("--by-time true --seconds-ahead 60"),
+            Some(Time { ahead, behind })
         );
         let config = open("--listen 0.0.0.0:80 --auth a:b=c", NOTHING);
         assert_eq!(config.settings().auth.as_deref(), Some("a:b=c"));

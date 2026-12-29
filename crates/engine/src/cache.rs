@@ -19,6 +19,7 @@ use sha1::{Digest, Sha1};
 use tsr_wire::peer::Block;
 use tsr_wire::torrent::{BLOCK, Info};
 
+use crate::Time;
 use crate::pool::{Pool, SLOT};
 use crate::quota::Quota;
 
@@ -48,6 +49,15 @@ const ZONE: Duration = Duration::from_secs(3);
 const CHECKED: u32 = 4;
 /// Versions of the blocks of a wrong piece that are remembered, as many times all its blocks.
 const ATTEMPTS: usize = 4;
+/// Seconds the pace of a reader is averaged over, and after how many it is known.
+const TERM: u32 = 32;
+const KNOWN: u32 = 8;
+/// A client that takes nothing for so many seconds is paused, which says nothing of its pace.
+const PAUSE: u32 = 60;
+/// A window by time is for this much until the pace is known, and never for less than that: peers
+/// need something to be asked for.
+const UNKNOWN: u64 = 64 << 20;
+const FLOOR: u64 = 8 << 20;
 /// The most blocks handed to one write.
 pub const SLICES: usize = 64;
 
@@ -277,11 +287,41 @@ struct Reader {
     /// Bytes per second it takes, and where it was when that was last measured.
     rate: u64,
     measured: u64,
+    /// Bytes per second of the film, over how many seconds that was seen, and for how many its
+    /// client has taken nothing. `None` until the client once had enough: before that it fills
+    /// itself as fast as it can.
+    pace: Option<(u64, u32, u32)>,
+    /// It had to wait in the last second, and how often its window by time was doubled for that.
+    stalled: bool,
+    doubled: u32,
     waker: Option<Waker>,
     closed: bool,
 }
 
 impl Reader {
+    /// Notes how much it took in a second.
+    fn pace(&mut self, taken: u64) {
+        let Some((pace, known, still)) = &mut self.pace else {
+            self.pace = self.blocked.map(|_| (0, 0, 0));
+            return;
+        };
+        let stalled = *known >= KNOWN && self.waiting.is_some();
+        self.doubled += u32::from(stalled && !self.stalled);
+        self.stalled = stalled;
+        if taken == 0 {
+            *still += 1;
+            return;
+        }
+        // Players take in bursts: the seconds before one belong to it.
+        let span = std::mem::take(still) + 1;
+        if span <= PAUSE && self.waiting.is_none() {
+            let all = (*known + span).min(TERM);
+            let new = span.min(all);
+            let sum = *pace * u64::from(all - new) + taken / u64::from(span) * u64::from(new);
+            (*pace, *known) = (sum / u64::from(all), all);
+        }
+    }
+
     /// Whether it still wants something.
     fn is_open(&self) -> bool {
         !self.closed && self.pos < self.end
@@ -411,6 +451,8 @@ pub struct Cache {
     /// The percentage of its share a reader has for what it comes to. The rest keeps what it has
     /// passed.
     pub ahead: u8,
+    /// Instead of that, for how long a film goes on with what a reader has.
+    pub time: Option<Time>,
 }
 
 fn slots(bytes: usize) -> u32 {
@@ -436,6 +478,7 @@ impl Cache {
             lost: Vec::new(),
             allowance: Quota::new(None),
             ahead: 100,
+            time: None,
         }
     }
 
@@ -553,6 +596,9 @@ impl Cache {
             unchecked: Vec::new(),
             rate: RATE,
             measured: range.start,
+            pace: None,
+            stalled: false,
+            doubled: 0,
             waker: None,
             closed: false,
         });
@@ -572,6 +618,7 @@ impl Cache {
         self.pool.settle();
         self.rotate();
         for reader in &mut self.readers {
+            reader.pace(reader.pos - reader.measured);
             reader.rate = (reader.rate + reader.pos - reader.measured) / 2;
             reader.measured = reader.pos;
         }
@@ -690,7 +737,56 @@ impl Cache {
         self.admit_ahead(&mut victims);
         self.awaited = 0;
         self.admit_kept(&mut victims);
+        if self.time.is_some() {
+            self.leave();
+        }
         std::mem::take(&mut self.shift)
+    }
+
+    /// How much of its share a reader needs, and how much of that is for what it has passed.
+    fn portion(&self, reader: &Reader, share: u64) -> (u64, u64) {
+        let Some(time) = self.time else {
+            return (share, share * u64::from(100 - self.ahead.min(100)) / 100);
+        };
+        let (behind, all) = (u64::from(time.behind), u64::from(time.ahead + time.behind));
+        let least = FLOOR.max(2 * self.piece_length(reader.torrent));
+        let wanted = match reader.pace {
+            Some((pace, known, _)) if known >= KNOWN => pace
+                .saturating_mul(all)
+                .saturating_mul(1 << reader.doubled.min(16)),
+            _ => UNKNOWN,
+        };
+        let wanted = wanted.max(least).min(share);
+        (wanted, wanted / all.max(1) * behind)
+    }
+
+    /// Lets go of what lies outside the windows: behind them, and ahead where nothing leads to it.
+    /// What was fetched ahead of a reader stays when its window shrinks.
+    fn leave(&mut self) {
+        let mut near: Vec<Range<Key>> = Vec::new();
+        for reader in self.readers.iter().filter(|reader| reader.is_open()) {
+            let torrent = reader.torrent;
+            let key = |piece| Key { torrent, piece };
+            // One without a pace may fetch for those to come.
+            let mut pieces = 0..u32::MAX;
+            if reader.pace.is_some() {
+                let window = reader.pos..reader.window.end.max(reader.pos + 1);
+                pieces = pieces_of(&window, self.piece_length(torrent));
+                while self.pieces.contains_key(&key(pieces.end)) {
+                    pieces.end += 1;
+                }
+            }
+            near.push(key(pieces.start)..key(pieces.end));
+        }
+        let read = |key: &Key| self.of(key.torrent).next().is_some();
+        let closed = self.pieces.iter().filter(|(_, piece)| !piece.open);
+        let left: Vec<Key> = closed
+            .map(|(&key, _)| key)
+            .filter(|key| read(key) && !near.iter().any(|near| near.contains(key)))
+            .collect();
+        for key in left {
+            self.trim_piece(key);
+        }
     }
 
     /// How much of what a reader has passed is kept, out of its share: no more than there is, so
@@ -698,7 +794,7 @@ impl Cache {
     /// read and the next one always have their place. What is stored needs none.
     fn passed(&self, reader: &Reader, share: u64) -> u64 {
         let length = self.piece_length(reader.torrent);
-        let most = share * u64::from(100 - self.ahead.min(100)) / 100;
+        let (share, most) = self.portion(reader, share);
         let most = most.min(share.saturating_sub(2 * length));
         if self.reads(self.current(reader)) {
             return 0;
@@ -737,7 +833,8 @@ impl Cache {
         let mut open: Vec<(u64, usize, u64)> = open
             .map(|(index, reader)| {
                 let passed = self.passed(reader, share);
-                (self.lacking(reader, all), index, passed)
+                let wanted = self.portion(reader, all).0 - passed;
+                (self.lacking(reader, all).min(wanted), index, passed)
             })
             .collect();
         open.sort_unstable();
@@ -2057,6 +2154,71 @@ mod tests {
         let away = open(&mut cache, 40);
         assert_eq!(held(&cache), Vec::from_iter(20..28));
         cache.close(away);
+    }
+
+    #[test]
+    fn a_window_by_time_follows_the_pace_of_the_player() {
+        const MIB: u64 = 1 << 20;
+        let mut cache = cache(8 << 10, 8 << 10);
+        cache.time = Some(Time {
+            ahead: 10,
+            behind: 5,
+        });
+        let reader = open(&mut cache, 0);
+        let fetch = |cache: &mut Cache| {
+            let open = cache.pieces.iter().filter(|(_, piece)| piece.open);
+            let open: Vec<u32> = open.map(|(key, _)| key.piece).collect();
+            for piece in open {
+                for block in 0..2 {
+                    fill(cache, piece, block);
+                }
+            }
+        };
+        // In MiB around the reader.
+        let around = |cache: &Cache| {
+            let pos = (cache.reader(reader).unwrap().pos / MIB) as i64;
+            let held = held(cache);
+            let at = |piece: u32| i64::from(piece) / 32 - pos;
+            (at(held[0]), at(held[held.len() - 1] + 1))
+        };
+        fetch(&mut cache);
+        assert_eq!(around(&cache), (0, 64), "its pace is not known");
+        for _ in 0..80 {
+            cache.advance(reader, MIB);
+            cache.block_reader(reader, Instant::now());
+            cache.measure();
+            cache.plan(Instant::now());
+            fetch(&mut cache);
+        }
+        assert_eq!(around(&cache), (-5, 10));
+        assert!(cache.pool.slabs() <= 17, "{}", cache.pool.slabs());
+
+        // A pause is no slower pace.
+        for _ in 0..2 * PAUSE {
+            cache.measure();
+        }
+        cache.plan(Instant::now());
+        assert_eq!(around(&cache), (-5, 10));
+
+        // One that had to wait gets twice as much, once.
+        for _ in 0..3 {
+            cache.starve(reader, Instant::now());
+            cache.measure();
+        }
+        cache.plan(Instant::now());
+        assert_eq!(
+            around(&cache),
+            (-5, 25),
+            "what was let go is not fetched again"
+        );
+
+        // Nothing is left of where it was, once another one has jumped away and settled.
+        cache.close(reader);
+        let away = open(&mut cache, 200 * 64);
+        cache.block_reader(away, Instant::now());
+        cache.measure();
+        cache.plan(Instant::now());
+        assert!(held(&cache)[0] >= 200 * 32);
     }
 
     #[test]

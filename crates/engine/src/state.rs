@@ -230,7 +230,7 @@ impl Shared {
         let limits = config.limits;
         udp.ipv6.set(limits.ipv6);
         let mut cache = Cache::new(limits.cache);
-        cache.ahead = limits.ahead;
+        (cache.ahead, cache.time) = (limits.ahead, limits.time);
         cache.allowance = Quota::new(limits.download);
         Rc::new(Shared {
             state: RefCell::new(State {
@@ -289,7 +289,7 @@ impl Shared {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
         let old = std::mem::replace(&mut state.limits, limits);
-        state.cache.ahead = limits.ahead;
+        (state.cache.ahead, state.cache.time) = (limits.ahead, limits.time);
         if limits.cache != old.cache {
             state.cache.resize(limits.cache);
             let mut large = Vec::new();

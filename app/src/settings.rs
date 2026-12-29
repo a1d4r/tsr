@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::path::{self, PathBuf};
 use std::time::Duration;
 
-use tsr_engine::{Bucket, Keys, Limits, Mode};
+use tsr_engine::{Bucket, Keys, Limits, Mode, Time};
 use tsr_wire::authority;
 use tsr_wire::json::Value;
 use tsr_wire::tracker::parse_list;
@@ -20,6 +20,8 @@ const MAX_CACHE: u64 = (usize::MAX >> 20) as u64;
 const MAX_KIB: u64 = u64::MAX >> 10;
 /// As in TorrServer.
 const AHEAD: (u64, u64) = (5, 100);
+const SECONDS_AHEAD: (u64, u64) = (10, 600);
+const SECONDS_BEHIND: (u64, u64) = (0, 600);
 const CONNECTIONS: (u64, u64) = (5, 200);
 const DISCONNECT: (u64, u64) = (5, 3600);
 
@@ -59,7 +61,7 @@ const fn key(name: &'static str, live: bool, kind: Kind) -> Key {
     Key { name, live, kind }
 }
 
-pub const KEYS: [Key; 27] = [
+pub const KEYS: [Key; 30] = [
     key("listen", false, Kind::Address),
     key("listen_tls", false, Kind::Address),
     key("cert", false, Kind::File),
@@ -69,6 +71,17 @@ pub const KEYS: [Key; 27] = [
     key("hosts", true, Kind::Names),
     key("cache", true, Kind::Number(MIN_CACHE, MAX_CACHE)),
     key("read_ahead", true, Kind::Number(AHEAD.0, AHEAD.1)),
+    key("by_time", true, Kind::Switch),
+    key(
+        "seconds_ahead",
+        true,
+        Kind::Number(SECONDS_AHEAD.0, SECONDS_AHEAD.1),
+    ),
+    key(
+        "seconds_behind",
+        true,
+        Kind::Number(SECONDS_BEHIND.0, SECONDS_BEHIND.1),
+    ),
     key("preload", true, Kind::Number(0, MAX_CACHE)),
     key(
         "connections",
@@ -133,11 +146,13 @@ impl Key {
             "hosts" => Value::Array(Vec::new()),
             "cache" => 64.into(),
             "read_ahead" => 75.into(),
+            "seconds_ahead" => 45.into(),
+            "seconds_behind" => 15.into(),
             // As TorrServer does.
             "preload" => (number(values, "cache").unwrap_or(0) / 2).into(),
             "connections" => 50.into(),
             "disconnect_timeout" => 30.into(),
-            "no_auth" => Value::Bool(false),
+            "no_auth" | "by_time" => Value::Bool(false),
             "encryption" | "ipv6" => "auto".into(),
             "dht" | "pex" | "utp" => Value::Bool(true),
             "downloads" => {
@@ -311,6 +326,8 @@ pub struct Settings {
     pub cache: u64,
     /// The percentage of the cache for what is not watched yet.
     pub read_ahead: u64,
+    /// Instead of that: the seconds of a film to keep.
+    pub time: Option<Time>,
     pub preload: u64,
     pub download_limit: Option<u64>,
     pub upload_limit: Option<u64>,
@@ -361,6 +378,7 @@ impl Settings {
         let address = |name| text(name).and_then(|text| text.parse::<SocketAddr>().ok());
         let limit = |name| number(values, name).map(|kib| kib << 10);
         let mib = |name| number(values, name).unwrap_or(0) << 20;
+        let seconds = |name| number(values, name).unwrap_or(0) as u16;
 
         let listen = address("listen").ok_or_else(|| Invalid::new("listen", "is missing"))?;
         let tls = match (address("listen_tls"), text("cert"), text("key")) {
@@ -424,6 +442,10 @@ impl Settings {
             hosts: list("hosts").unwrap_or_default(),
             cache,
             read_ahead: number(values, "read_ahead").unwrap_or(0),
+            time: is("by_time").then(|| Time {
+                ahead: seconds("seconds_ahead"),
+                behind: seconds("seconds_behind"),
+            }),
             // More would push out what was fetched first.
             preload: mib("preload").min(cache),
             download_limit: limit("download_limit"),
@@ -447,6 +469,7 @@ impl Settings {
         Limits {
             cache: self.cache as usize,
             ahead: self.read_ahead as u8,
+            time: self.time,
             connections: self.connections as usize,
             idle: Duration::from_secs(self.disconnect_timeout),
             download: self.download_limit,
