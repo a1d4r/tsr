@@ -209,8 +209,12 @@ impl Library {
                 let Ok(turn) = library.downloads.acquire().await else {
                     break;
                 };
-                if let Err(error) = library.wake(&hash).await {
+                if let Err(error) = library.wake(&hash).await
+                    && let Some(storage) = storage.upgrade()
+                    && storage.error().as_ref() != Some(&error)
+                {
                     eprintln!("{}: {error}", hex(&hash));
+                    storage.set_error(Some(error));
                 }
                 library.attend(&hash).await;
                 drop(turn);
