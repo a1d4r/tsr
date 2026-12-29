@@ -1078,7 +1078,7 @@ impl Storage {
 
     /// Deletes what was stored, as far as it was stored by us. Nothing may use the storage by
     /// then.
-    pub async fn delete(&self, info: &Rc<Info>) -> Result<(), String> {
+    pub async fn delete(&self, info: &Rc<Info>, what: Delete) -> Result<(), String> {
         self.settle().await.map_err(|error| error.to_string())?;
         let record = self.record.borrow().clone();
         let Some(name) = &record.name else {
@@ -1087,6 +1087,7 @@ impl Storage {
         let layout = Layout::new(info, name, record.part);
         let made = |file: usize| record.made.get(file) == Some(&true);
         let deleted = match &self.place {
+            Place::Folder(_) if what == Delete::Uploads => Ok(()),
             Place::Folder(root) => {
                 let files = (0..layout.paths.len()).filter(|&file| made(file));
                 let paths: Vec<_> = files.map(|file| layout.paths[file].clone()).collect();
@@ -1108,7 +1109,7 @@ impl Storage {
                             Some(id) => !bucket.abort(&keys, path, id).await?,
                             None => made(file),
                         };
-                        if completed {
+                        if completed && what == Delete::All {
                             bucket.delete(&keys, path).await?;
                         }
                     }
@@ -1125,6 +1126,15 @@ impl Storage {
         let notes = self.notes.clone();
         let _ = block(&self.operations, OPERATIONS, move || fs::remove_file(notes)).await;
     }
+}
+
+/// What of a torrent is not to stay stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delete {
+    /// Parts of files in S3 that are not whole: nobody sees them there or can use them, but they
+    /// are paid for.
+    Uploads,
+    All,
 }
 
 impl Drop for Storage {
@@ -1243,9 +1253,86 @@ mod tests {
 
         // Its task was stopped before it heard that they were made.
         storage.record.borrow_mut().made.fill(false);
-        storage.delete(&info).await.unwrap();
+        storage.delete(&info, Delete::Uploads).await.unwrap();
+        assert!(downloads.join("Show/a").exists());
+        storage.delete(&info, Delete::All).await.unwrap();
         assert!(!downloads.join("Show").exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn uploads_that_are_not_whole_go_without_the_files_that_are() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (told, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        let server = async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    assert!(stream.read_buf(&mut head).await.unwrap() > 0);
+                }
+                let line = String::from_utf8_lossy(&head);
+                told.send(line.lines().next().unwrap().to_string()).unwrap();
+                let answer = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+                stream.write_all(answer).await.unwrap();
+            }
+        };
+        let file = |path: &str, offset| tsr_wire::torrent::File {
+            path: path.to_string(),
+            offset,
+            length: 5,
+        };
+        let info = Rc::new(Info {
+            name: "Show".to_string(),
+            length: 15,
+            piece_length: 15,
+            pieces: vec![[0; 20]].into(),
+            files: vec![file("whole", 0), file("half", 5), file("none", 10)],
+            private: false,
+        });
+        let notes = std::env::temp_dir().join(format!("tsr-uploads-{}", std::process::id()));
+        let record = Record {
+            name: Some("Show".to_string()),
+            part: 5 << 20,
+            saved: vec![true, false, false],
+            made: vec![true, false, false],
+            uploads: BTreeMap::from([(1, "id".to_string())]),
+            ..Record::default()
+        };
+        fs::write(&notes, record.encode(5, false)).unwrap();
+        let place = Place::S3(Bucket {
+            endpoint,
+            region: "us-east-1".to_string(),
+            name: "films".to_string(),
+            prefix: String::new(),
+        });
+        let storage = Storage::open(place, notes.clone(), Rc::default()).unwrap();
+        let test = async {
+            for (what, wanted) in [
+                (
+                    Delete::Uploads,
+                    &["DELETE /films/Show/half?uploadId=id HTTP/1.1"][..],
+                ),
+                (
+                    Delete::All,
+                    &[
+                        "DELETE /films/Show/whole HTTP/1.1",
+                        "DELETE /films/Show/half?uploadId=id HTTP/1.1",
+                    ],
+                ),
+            ] {
+                storage.delete(&info, what).await.unwrap();
+                let lines: Vec<_> = std::iter::from_fn(|| asked.try_recv().ok()).collect();
+                assert_eq!(lines, wanted, "{what:?}");
+            }
+        };
+        tokio::select! {
+            () = test => {}
+            () = server => {}
+        }
+        fs::remove_file(notes).unwrap();
     }
 
     #[test]

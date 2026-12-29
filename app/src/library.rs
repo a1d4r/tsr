@@ -13,7 +13,9 @@ use tokio::sync::{Mutex, MutexGuard, Notify, Semaphore};
 use tokio::task::{spawn_blocking, spawn_local};
 use tokio::time::{sleep, timeout};
 use tsr_engine::fetch::{self, Fetched};
-use tsr_engine::{Account, Bucket, Engine, InfoHash, Place, Rules, Source, Status, Storage};
+use tsr_engine::{
+    Account, Bucket, Delete, Engine, InfoHash, Place, Rules, Source, Status, Storage,
+};
 use tsr_wire::bencode::{self, put_bytes, put_int};
 use tsr_wire::json::Value;
 use tsr_wire::link::{Link, hex};
@@ -629,22 +631,27 @@ impl Library {
         self.store(hash).await
     }
 
-    /// Forgets torrents for good, and what was viewed of them. The `files` stored are deleted only
-    /// if that is wished.
-    pub async fn remove(self: &Rc<Self>, hashes: &[InfoHash], files: bool) -> Result<(), String> {
+    /// Forgets torrents for good, and what was viewed of them. Of what is stored that goes which is
+    /// to be deleted. A torrent of which it could not be stays.
+    pub async fn remove(
+        self: &Rc<Self>,
+        hashes: &[InfoHash],
+        what: Option<Delete>,
+    ) -> Result<(), String> {
         let mut removed = Ok(());
         for hash in hashes {
             let storage = self.with(hash, |entry| entry.storage.take()).flatten();
             if let Some(storage) = storage {
                 let info = self.origin(hash).await.map(|(info, _)| info);
                 self.engine.remove(hash);
-                if files
+                if let Some(what) = what
                     && self.unresolved(hash).is_none()
-                    && let Err(error) = delete(&storage, info).await
+                    && let Err(error) = delete(&storage, info, what).await
                 {
                     self.with(hash, |entry| entry.storage = Some(storage));
                     self.download(*hash);
-                    return Err(format!("cannot delete the files: {error}"));
+                    removed = Err(format!("cannot delete the files: {error}"));
+                    continue;
                 }
                 storage.forget().await;
             }
@@ -659,7 +666,7 @@ impl Library {
     /// Forgets all torrents.
     pub async fn wipe(self: &Rc<Self>) -> Result<(), String> {
         let hashes: Vec<_> = self.entries.borrow().keys().copied().collect();
-        self.remove(&hashes, false).await
+        self.remove(&hashes, Some(Delete::Uploads)).await
     }
 
     /// Notes that a file is being watched. Nobody waits for the disk.
@@ -747,8 +754,12 @@ impl Library {
     }
 }
 
-async fn delete(storage: &Storage, info: Result<Rc<[u8]>, String>) -> Result<(), String> {
-    storage.delete(&Rc::new(Info::parse(&info?)?)).await
+async fn delete(
+    storage: &Storage,
+    info: Result<Rc<[u8]>, String>,
+    what: Delete,
+) -> Result<(), String> {
+    storage.delete(&Rc::new(Info::parse(&info?)?), what).await
 }
 
 /// The name in a magnet link as a title, cleaned as TorrServer does.

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::Semaphore;
 use tokio::task::spawn_local;
-use tsr_engine::{InfoHash, OpenError, Place};
+use tsr_engine::{Delete, InfoHash, OpenError, Place};
 use tsr_wire::head::Request;
 use tsr_wire::json::{self, Value};
 use tsr_wire::link::{Link, decode, hex};
@@ -289,6 +289,12 @@ fn named(body: &Value) -> Outcome<Option<InfoHash>> {
 async fn torrents(app: &App, request: &Request, body: &Value) -> Outcome<Option<Value>> {
     let library = &app.library;
     let files = body.get("delete_files") == Some(&Value::Bool(true));
+    // Clients of TorrServer do not say, and nobody else would tell their users of what is left.
+    let deleted = match body.get("delete_files") {
+        Some(Value::Bool(false)) => None,
+        _ if files => Some(Delete::All),
+        _ => Some(Delete::Uploads),
+    };
     let place = text(body, "storage");
     if (files || !place.is_empty()) && access::is_foreign(request) {
         return refuse(403, FOREIGN);
@@ -334,7 +340,7 @@ async fn torrents(app: &App, request: &Request, body: &Value) -> Outcome<Option<
         }
         "rem" => {
             if let Some(hash) = named(body)? {
-                library.remove(&[hash], files).await.map_err(failed)?;
+                library.remove(&[hash], deleted).await.map_err(failed)?;
             }
             Ok(None)
         }
@@ -1678,7 +1684,7 @@ mod tests {
             }
 
             std::fs::write(folder.join("mine"), "").unwrap();
-            again.remove(&[hash], true).await.unwrap();
+            again.remove(&[hash], Some(Delete::All)).await.unwrap();
             let left: Vec<_> = std::fs::read_dir(&folder).unwrap().collect();
             assert_eq!(left.len(), 1);
             assert!(!library_file(&server, &hash, "pieces").exists());

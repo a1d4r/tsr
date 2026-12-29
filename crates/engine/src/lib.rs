@@ -43,7 +43,7 @@ pub use cache::PieceView;
 use cache::{ReaderId, SLICES, TorrentId};
 use state::{Shared, State};
 use storage::Reading;
-pub use storage::{Account, Bucket, Keys, Place, Storage};
+pub use storage::{Account, Bucket, Delete, Keys, Place, Storage};
 
 pub type InfoHash = [u8; 20];
 
