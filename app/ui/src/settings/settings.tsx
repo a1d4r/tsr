@@ -78,7 +78,7 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
   };
   const save = async (): Promise<void> => {
     const sent = edits();
-    const found = mistakes(form.now);
+    const found = mistakes(form.now, form.ownPreload());
     if (Object.keys(found).length > 0) {
       refuse(found);
       return;

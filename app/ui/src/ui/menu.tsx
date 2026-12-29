@@ -111,23 +111,24 @@ export function Menu(props: MenuProps): JSX.Element {
       </button>
       <Show when={open()}>
         <div class="popup" role="menu" aria-label={props.label} ref={menu}>
-          <For each={props.items}>
+          {/* The items are made anew with every answer of the server, and must not lose the focus. */}
+          <For each={props.items} keyed={(item) => item.label}>
             {(item) => (
               <button
                 type="button"
-                role={item.checked === undefined ? "menuitem" : "menuitemradio"}
-                aria-checked={item.checked === undefined ? undefined : item.checked ? "true" : "false"}
-                class={{ bad: item.danger }}
-                disabled={item.disabled}
+                role={item().checked === undefined ? "menuitem" : "menuitemradio"}
+                aria-checked={item().checked === undefined ? undefined : item().checked ? "true" : "false"}
+                class={{ bad: item().danger }}
+                disabled={item().disabled}
                 onClick={() => {
                   close();
-                  item.onSelect();
+                  item().onSelect();
                 }}
               >
-                <Show when={item.checked === undefined} fallback={<Icon name="check" />}>
-                  <Show when={item.icon}>{(name) => <Icon name={name()} />}</Show>
+                <Show when={item().checked === undefined} fallback={<Icon name="check" />}>
+                  <Show when={item().icon}>{(name) => <Icon name={name()} />}</Show>
                 </Show>
-                {item.label}
+                {item().label}
               </button>
             )}
           </For>

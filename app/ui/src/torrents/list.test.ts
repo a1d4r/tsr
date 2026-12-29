@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Torrent } from "../types.ts";
 import type { Filter } from "./list.ts";
-import { isLink, pick, readLinks } from "./list.ts";
+import { isLink, lost, pick, readLinks } from "./list.ts";
 
 const torrent = (hash: string, title: string, category: string, timestamp: number, size?: number): Torrent => ({
   hash,
@@ -37,10 +37,24 @@ void test("the list is searched, filtered and sorted", () => {
 void test("links are read line by line", () => {
   const hash = "0123456789abcdef0123456789ABCDEF01234567";
   assert.deepEqual(readLinks(` ${hash}\r\n\n${hash}\nmagnet:?xt=1&dn=a b\n`), [hash, "magnet:?xt=1&dn=a b"]);
-  for (const good of [hash, "magnet:?xt=urn:btih:1", "HTTP://host/a", "a2".repeat(16)]) {
+  const magnet = `magnet:?dn=a&xt=urn:btih:${hash}`;
+  for (const good of [
+    hash,
+    magnet,
+    `${magnet}&tr=b`,
+    magnet.replaceAll(":", "%3A").replace("%3A", ":"),
+    "HTTP://host/a",
+    "a2".repeat(16),
+  ]) {
     assert.ok(isLink(good), good);
   }
-  for (const bad of ["film", hash.slice(1), "ftp://host/a", "magnet:"]) {
+  for (const bad of ["film", hash.slice(1), "ftp://host/a", "magnet:", "magnet:?dn=a", magnet.slice(0, -1), `${magnet}0`]) {
     assert.ok(!isLink(bad), bad);
   }
+});
+
+void test("a torrent that is gone without its files is noticed, once closed or deleted here it is not", () => {
+  const asking = (hash: string): Torrent => ({ ...torrent(hash, hash, "", 1), stat: 1 });
+  const before = [asking("a"), asking("b"), asking("c"), torrent("d", "", "", 1)];
+  assert.deepEqual(lost(before, [asking("a")], new Set(["b"])), [asking("c")]);
 });

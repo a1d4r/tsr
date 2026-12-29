@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, createUniqueId, onSettled, Show } from "solid-js";
+import { createSignal, createUniqueId, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { Button, IconButton } from "./button.tsx";
 import { focusable, focusOn } from "./focus.ts";
 import { t } from "./text.ts";
@@ -81,7 +81,7 @@ export type Question = {
 
 type Asked = Question & { answer: (yes: boolean) => void };
 
-const [asked, setAsked] = createSignal<Asked | undefined>();
+const [asked, setAsked] = createSignal<Asked | undefined>(undefined, { ownedWrite: true });
 
 /** Asks to confirm. Whatever closes the question means no. */
 export const confirm = (question: Question): Promise<boolean> =>
@@ -96,6 +96,7 @@ export const confirm = (question: Question): Promise<boolean> =>
   });
 
 export function ConfirmHost(): JSX.Element {
+  onCleanup(() => untrack(asked)?.answer(false));
   return (
     <Show when={asked()} keyed>
       {(question) => (

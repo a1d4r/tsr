@@ -28,6 +28,7 @@
   touch-action: manipulation;
 }
 .button.square {
+  flex: none;
   width: 2.5rem;
   padding: 0;
 }

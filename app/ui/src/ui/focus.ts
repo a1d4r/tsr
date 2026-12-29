@@ -19,6 +19,13 @@ export function focusOn(element: Element | null): void {
   }
 }
 
+/** Takes the focus where what had it is gone. */
+export function focusIfLost(root: ParentNode | null | undefined): void {
+  if (root && (!document.activeElement || document.activeElement === document.body)) {
+    focusable(root)[0]?.focus();
+  }
+}
+
 const inside = (inner: Box, outer: Box): boolean =>
   inner.left >= outer.left && inner.right <= outer.right && inner.top >= outer.top && inner.bottom <= outer.bottom;
 

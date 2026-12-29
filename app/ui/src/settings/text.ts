@@ -15,7 +15,8 @@ export const t = dictionary(
     connections: "Пиров на раздачу",
     connectionsHint: "Больше — быстрее загрузка, но выше нагрузка на роутер. От 5 до 200.",
     download_limit: "Предел загрузки",
-    download_limitHint: "Оставляет интернет другим устройствам; ниже битрейта фильма просмотр будет замирать. Пусто — без ограничения.",
+    download_limitHint:
+      "Оставляет интернет другим устройствам; ниже битрейта фильма просмотр будет замирать. От 1; пусто — без ограничения.",
     dht: "Искать пиров через DHT",
     dhtHint: "Находит пиров без трекеров; без него редкие раздачи могут не открыться.",
     pex: "Узнавать пиров от других пиров",
@@ -77,11 +78,16 @@ export const t = dictionary(
 
     refused: (reason: string) => `Сервер не принял: ${reason}`,
     atLeast: (least: number) => `Не меньше ${least}`,
+    atMost: (most: number) => `Не больше половины памяти: ${most}`,
+    stopsLoading: "0 остановит загрузку. Оставьте поле пустым, чтобы снять ограничение",
+    accountForm: "Нужен вид имя:пароль или @файл",
+    together: "HTTPS нужны все три: адрес, сертификат и ключ",
     between: (least: number, most: number) => `От ${least} до ${most}`,
     needPassword: "Сервер открыт для сети: задайте пароль или включите работу без него",
     contradiction: "Пароль задан. Выключите это или сбросьте пароль",
 
-    risky: "Можно потерять доступ",
+    risky: "Сохранить такие настройки?",
+    muchMemory: (size: number) => `Сервер займёт до ${size} МБ памяти. Если на его машине столько свободной нет, он остановится.`,
     moved: (address: string) => `После перезапуска сервер будет на ${address}: этот адрес понадобится здесь, в Lampa и TorrServe.`,
     hidden:
       "После перезапуска сервер ответит только своему компьютеру. Телевизор и телефон его не увидят, а в контейнере не откроется и эта страница.",
@@ -116,7 +122,7 @@ export const t = dictionary(
     connections: "Peers per torrent",
     connectionsHint: "More load faster but put more strain on the router. From 5 to 200.",
     download_limit: "Download limit",
-    download_limitHint: "Leaves bandwidth to other devices; below the bitrate of a film it will stall. Empty means no limit.",
+    download_limitHint: "Leaves bandwidth to other devices; below the bitrate of a film it will stall. From 1; empty means no limit.",
     dht: "Find peers over DHT",
     dhtHint: "Finds peers without trackers; rare torrents may not open without it.",
     pex: "Learn of peers from other peers",
@@ -179,11 +185,16 @@ export const t = dictionary(
 
     refused: (reason: string) => `The server refused: ${reason}`,
     atLeast: (least: number) => `At least ${least}`,
+    atMost: (most: number) => `At most half of the memory: ${most}`,
+    stopsLoading: "0 would stop all downloads. Leave the field empty for no limit",
+    accountForm: "Has to be name:password or @file",
+    together: "HTTPS needs all three: the address, the certificate and the key",
     between: (least: number, most: number) => `From ${least} to ${most}`,
     needPassword: "The server is open to the network: set a password, or allow it to work without one",
     contradiction: "A password is set. Turn this off or reset the password",
 
-    risky: "You may lose access",
+    risky: "Save these settings?",
+    muchMemory: (size: number) => `The server will take up to ${size} MB of memory. If its machine has less to spare, it will stop.`,
     moved: (address: string) => `After a restart the server will be at ${address}: use that address here, in Lampa and in TorrServe.`,
     hidden:
       "After a restart the server will answer its own computer only. TVs and phones will not see it, and in a container not even this page will open.",

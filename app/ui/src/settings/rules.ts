@@ -4,6 +4,8 @@ import { t } from "./text.ts";
 export type Read = <K extends SettingKey>(key: K) => Settings[K];
 export type Mistakes = Partial<Record<SettingKey, string>>;
 
+/** More may well be a slip, and few machines have it to spare. In MiB. */
+const MUCH_MEMORY = 1024;
 const LOCAL_NAMES = [".local", ".lan", ".home.arpa"];
 
 const isLoopback = (address: string): boolean => /^(127\.|\[::1\]:)/.test(address);
@@ -22,10 +24,18 @@ function isKnown(host: string, hosts: ReadonlyArray<string>): boolean {
 }
 
 /** What the server would refuse, said in the language of the page. The rest it says itself. */
-export function mistakes(now: Read): Mistakes {
+export function mistakes(now: Read, ownPreload: boolean): Mistakes {
   const found: Mistakes = {};
   if (now("cache") < 16) {
     found.cache = t().atLeast(16);
+  }
+  // Otherwise it is half of the memory, whatever that is.
+  const most = Math.floor(now("cache") / 2);
+  if (ownPreload && now("preload") > most) {
+    found.preload = t().atMost(most);
+  }
+  if (now("download_limit") === 0) {
+    found.download_limit = t().stopsLoading;
   }
   if (now("connections") < 5 || now("connections") > 200) {
     found.connections = t().between(5, 200);
@@ -33,18 +43,31 @@ export function mistakes(now: Read): Mistakes {
   if (now("disconnect_timeout") < 5 || now("disconnect_timeout") > 3600) {
     found.disconnect_timeout = t().between(5, 3600);
   }
+  const auth = now("auth");
+  if (auth !== null && !/^(@.+|[^:]*:.+|\*\*\*)$/s.test(auth)) {
+    found.auth = t().accountForm;
+  }
+  const secure = (["listen_tls", "cert", "key"] as const).filter((name) => now(name) === null);
+  if (secure.length < 3) {
+    for (const name of secure) {
+      found[name] = t().together;
+    }
+  }
   const seen = [now("listen"), now("listen_tls")].some((address) => address !== null && !isLoopback(address));
-  if (now("no_auth") && now("auth") !== null) {
+  if (now("no_auth") && auth !== null) {
     found.no_auth = t().contradiction;
-  } else if (seen && !now("no_auth") && now("auth") === null) {
+  } else if (seen && !now("no_auth") && auth === null) {
     found.auth = t().needPassword;
   }
   return found;
 }
 
-/** What may shut people out, or let everyone in, once the settings go from one to the other. */
+/** What may shut people out, let everyone in or take all memory once the settings go from one to the other. */
 export function dangers(before: Read, after: Read, host: string): Array<string> {
   const found: Array<string> = [];
+  if (after("cache") > MUCH_MEMORY && after("cache") > before("cache")) {
+    found.push(t().muchMemory(after("cache")));
+  }
   const [listen, auth] = [after("listen"), after("auth")];
   if (listen !== before("listen")) {
     found.push(isLoopback(listen) && !isLoopback(before("listen")) ? t().hidden : t().moved(listen));

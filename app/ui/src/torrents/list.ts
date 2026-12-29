@@ -43,4 +43,9 @@ export const readLinks = (text: string): Array<string> => [
 ];
 
 /** Whether the server can make something of it: a magnet link, a web address or a hash. */
-export const isLink = (line: string): boolean => /^(magnet:\?.+|https?:\/\/.+|[\da-f]{40}|[a-z2-7]{32})$/i.test(line);
+export const isLink = (line: string): boolean =>
+  /^(magnet:\?(.+&)?xt[.\d]*=urn(:|%3a)btih(:|%3a)([\da-f]{40}|[a-z2-7]{32})(&.*)?|https?:\/\/.+|[\da-f]{40}|[a-z2-7]{32})$/i.test(line);
+
+/** Those that have left the list before anyone told their files, but for the dismissed. */
+export const lost = (before: ReadonlyArray<Torrent>, now: ReadonlyArray<Torrent>, dismissed: ReadonlySet<string>): Array<Torrent> =>
+  before.filter(({ stat, hash }) => stat === 1 && !dismissed.has(hash) && !now.some((torrent) => torrent.hash === hash));

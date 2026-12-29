@@ -1,17 +1,20 @@
 import "./details.css";
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
-import { baseName, errorMessage, getTorrent, isApiError, listViewed, magnetUrl, playlistUrl, preloadFile, setViewed } from "../api.ts";
+import { createEffect, createMemo, createSignal, flush, Show } from "solid-js";
+import { baseName, errorMessage, getTorrent, isApiError, listViewed, magnetUrl, playlistUrl, setViewed } from "../api.ts";
 import { date, size, speed } from "../format.ts";
-import { TORRENTS } from "../nav.ts";
+import { go, TORRENTS } from "../nav.ts";
 import { createPoll } from "../state.ts";
 import { t as common } from "../text.ts";
 import { nameOf, preloaded, stateOf } from "../torrent.ts";
+import { EditDialog } from "../torrents/edit.tsx";
+import { TorrentMenu } from "../torrents/menu.tsx";
 import type { Torrent, TorrentFile } from "../types.ts";
 import { Button, IconButton, LinkButton } from "../ui/button.tsx";
 import { CopyButton } from "../ui/copy-button.tsx";
 import { copyAndTell } from "../ui/copy.ts";
-import { notify, notifyError } from "../ui/notice.tsx";
+import { focusIfLost } from "../ui/focus.ts";
+import { notifyError } from "../ui/notice.tsx";
 import { Poster } from "../ui/poster.tsx";
 import { ErrorNote, Loaded, Progress, Spinner } from "../ui/status.tsx";
 import { CacheMap } from "./cache.tsx";
@@ -59,6 +62,9 @@ export function Details(props: { hash: string }): JSX.Element {
   const marks = createPoll(() => listViewed(props.hash), { every: 5000 });
   const [opened, setOpened] = createSignal<{ file: TorrentFile; play: boolean } | undefined>();
 
+  const [editing, setEditing] = createSignal<Torrent | undefined>();
+  let list: HTMLElement | undefined;
+
   // Every answer has the files anew, but they never change once known.
   const files = createMemo(() => poll.data()?.file_stats, { equals: (a, b) => a?.length === b?.length });
   const tree = createMemo(() => folders(files() ?? []));
@@ -87,16 +93,9 @@ export function Details(props: { hash: string }): JSX.Element {
       notifyError(errorMessage(error));
     }
     await marks.refresh();
-  };
-  const preload = async (file: TorrentFile): Promise<void> => {
-    const answer = preloadFile(props.hash, file.id);
-    void poll.refresh();
-    try {
-      await answer;
-      notify(t().preloaded(baseName(file.path)));
-    } catch (error) {
-      notifyError(errorMessage(error));
-    }
+    // The button that clears all marks goes with them.
+    flush();
+    focusIfLost(list?.querySelector(".files"));
   };
 
   return (
@@ -142,7 +141,14 @@ export function Details(props: { hash: string }): JSX.Element {
                     {t().playlist}
                   </LinkButton>
                 </Show>
+                <Show when={watchable().length > 1 && viewed().size > 0}>
+                  <LinkButton href={playlistUrl(props.hash, nameOf(torrent()), "last")} icon="list" download={`${nameOf(torrent())}.m3u`}>
+                    {t().fromLast}
+                  </LinkButton>
+                </Show>
                 <CopyButton text={magnetUrl(props.hash, nameOf(torrent()))}>{common().copyMagnet}</CopyButton>
+                {/* Asked about again, a closed torrent would open, so the page is left with it. */}
+                <TorrentMenu torrent={torrent()} onEdit={() => setEditing(torrent())} onGone={() => go(TORRENTS)} />
               </div>
               <p class="hash">
                 <span class="muted">{t().hash}</span>
@@ -151,7 +157,7 @@ export function Details(props: { hash: string }): JSX.Element {
               </p>
             </header>
             <Show when={ready()} fallback={<Spinner label={files() ? undefined : t().asking} />}>
-              <section>
+              <section ref={list}>
                 <div class="bar">
                   <h2>{t().files}</h2>
                   <span class="muted">{t().count(files()?.length ?? 0)}</span>
@@ -172,13 +178,25 @@ export function Details(props: { hash: string }): JSX.Element {
               </section>
               <CacheMap hash={props.hash} />
             </Show>
+            <Show when={editing()} keyed>
+              {(edited) => (
+                <EditDialog
+                  torrent={edited}
+                  onClose={() => setEditing(undefined)}
+                  onSaved={() => {
+                    setEditing(undefined);
+                    void poll.refresh();
+                  }}
+                />
+              )}
+            </Show>
             <Show when={opened()} keyed>
               {(shown) => (
                 <FileDialog
                   torrent={torrent()}
                   file={shown.file}
                   play={shown.play}
-                  onPreload={() => void preload(shown.file)}
+                  onPreload={() => void poll.refresh()}
                   onClose={() => setOpened(undefined)}
                 />
               )}

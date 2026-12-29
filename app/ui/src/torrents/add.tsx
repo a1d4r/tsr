@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { addTorrent, errorMessage, uploadTorrent } from "../api.ts";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { addTorrent, errorMessage, isApiError, locked, uploadTorrent } from "../api.ts";
 import { size } from "../format.ts";
 import type { Details as Description, Torrent } from "../types.ts";
 import { Button, IconButton } from "../ui/button.tsx";
@@ -10,107 +10,113 @@ import { notify, notifyError } from "../ui/notice.tsx";
 import { Progress } from "../ui/status.tsx";
 import { DescriptionFields, trimmed } from "./fields.tsx";
 import { isLink, readLinks } from "./list.ts";
+import { expect, isListed, setAdditions } from "./listed.ts";
 import { t } from "./text.ts";
+import "./torrents.css";
 
 const AT_ONCE = 3;
 
 type Problem = { label: string; text: string };
 
-type AddProps = {
-  files: ReadonlyArray<File>;
-  onFiles: (files: ReadonlyArray<File>) => void;
-  /** Whether a torrent is in the list already. */
-  known: (hash: string) => boolean;
-  onAdded: () => void;
-  onClose: () => void;
-};
+// The form outlives its dialog: closed by accident, or by a server that wants a password, it opens again as it was left.
+const BLANK: Description = { title: "", category: "", poster: "" };
+const [adding, setAdding] = createSignal(false);
+const [text, setText] = createSignal("");
+const [files, setFiles] = createSignal<ReadonlyArray<File>>([]);
+const [value, setValue] = createSignal(BLANK);
+const [save, setSave] = createSignal(true);
+const [problems, setProblems] = createSignal<ReadonlyArray<Problem>>([]);
+const [missing, setMissing] = createSignal(false);
+const [progress, setProgress] = createSignal<{ done: number; all: number } | undefined>();
+let running = false;
 
-function send(source: string | File, details: Description, save: boolean): Promise<Torrent> {
-  if (typeof source === "string") {
-    return isLink(source) ? addTorrent(source, details, save) : Promise.reject(new Error(t().notLink));
+export const openAdd = (): void => void setAdding(true);
+
+const sources = (): Array<string | File> => [...readLinks(text()), ...files()];
+const busy = (): boolean => progress() !== undefined;
+
+async function send(source: string | File, details: Description, saved: boolean): Promise<Torrent> {
+  if (typeof source === "string" && !isLink(source)) {
+    throw new Error(/^magnet:/i.test(source) ? t().badMagnet : t().notLink);
   }
   // Not sent at all: it may be the film itself.
-  return /\.torrent$/i.test(source.name) ? uploadTorrent(source, details, save) : Promise.reject(new Error(t().notFile));
+  if (typeof source !== "string" && !/\.torrent$/i.test(source.name)) {
+    throw new Error(t().notFile);
+  }
+  try {
+    return await (typeof source === "string" ? addTorrent(source, details, saved) : uploadTorrent(source, details, saved));
+  } catch (error) {
+    throw isApiError(error) && error.status !== 401 ? new Error(t().refused(error.message)) : error;
+  }
 }
 
 /** Adds links and files at once. What fails stays in the form with its reason, to be mended and tried again. */
-export function AddDialog(props: AddProps): JSX.Element {
-  const [text, setText] = createSignal("");
-  const [value, setValue] = createSignal<Description>({ title: "", category: "", poster: "" });
-  const [save, setSave] = createSignal(true);
-  const [problems, setProblems] = createSignal<ReadonlyArray<Problem>>([]);
-  const [missing, setMissing] = createSignal(false);
-  const [progress, setProgress] = createSignal<{ done: number; all: number } | undefined>();
+async function add(): Promise<void> {
+  const all = sources();
+  if (running) {
+    return;
+  }
+  setMissing(all.length === 0);
+  if (all.length === 0) {
+    return;
+  }
+  running = true;
+  setProblems([]);
+  setProgress({ done: 0, all: all.length });
+  const details = all.length === 1 ? trimmed(value()) : { ...BLANK, category: value().category };
+  const saved = save();
+  const failed = new Map<string | File, string>();
+  let done = 0;
+  let old = 0;
+  const queue = [...all];
+  const work = async (): Promise<void> => {
+    for (let source = queue.shift(); source !== undefined; source = queue.shift()) {
+      try {
+        const { hash } = await send(source, details, saved);
+        old += isListed(hash) ? 1 : 0;
+        expect(hash);
+      } catch (error) {
+        failed.set(source, errorMessage(error));
+      }
+      done += 1;
+      setProgress({ done, all: all.length });
+    }
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, work));
+  running = false;
+  setProgress(undefined);
+
+  const added = all.length - failed.size;
+  if (added > 0) {
+    notify(all.length === 1 && old === 1 ? t().already : t().addedCount(added));
+    setAdditions((times) => times + 1);
+  }
+  const left = all.filter((source) => failed.has(source));
+  const reasons = left.map((source) => ({ label: typeof source === "string" ? source : source.name, text: failed.get(source) ?? "" }));
+  // Others may have been dropped meanwhile.
+  const waiting = files().filter((file) => failed.has(file) || !all.includes(file));
+  setProblems(reasons);
+  setText(left.filter((source) => typeof source === "string").join("\n"));
+  setFiles(waiting);
+  if (reasons.length > 0 && (!adding() || locked())) {
+    notifyError(reasons.map((reason) => `${reason.label}: ${reason.text}`).join("\n"));
+  }
+  if (left.length === 0 && waiting.length === 0) {
+    setValue(BLANK);
+    setSave(true);
+    setAdding(false);
+  }
+}
+
+function AddDialog(): JSX.Element {
   let picker: HTMLInputElement | undefined;
   let report: HTMLDivElement | undefined;
-  let running = false;
-  let shown = true;
-  onCleanup(() => {
-    shown = false;
-  });
 
   // It makes the form longer, and may end up below the window.
   createEffect(problems, () => report?.scrollIntoView({ block: "nearest" }));
 
-  const sources = (): Array<string | File> => [...readLinks(text()), ...props.files];
-  const busy = (): boolean => progress() !== undefined;
-
-  const add = async (): Promise<void> => {
-    const all = sources();
-    if (running) {
-      return;
-    }
-    setMissing(all.length === 0);
-    if (all.length === 0) {
-      return;
-    }
-    running = true;
-    setProblems([]);
-    setProgress({ done: 0, all: all.length });
-    const details = all.length === 1 ? trimmed(value()) : { title: "", poster: "", category: value().category };
-    const saved = save();
-    const failed = new Map<string | File, string>();
-    let done = 0;
-    let old = 0;
-    const queue = [...all];
-    const work = async (): Promise<void> => {
-      for (let source = queue.shift(); source !== undefined; source = queue.shift()) {
-        try {
-          const { hash } = await send(source, details, saved);
-          old += props.known(hash) ? 1 : 0;
-        } catch (error) {
-          failed.set(source, errorMessage(error));
-        }
-        done += 1;
-        setProgress({ done, all: all.length });
-      }
-    };
-    await Promise.all(Array.from({ length: AT_ONCE }, work));
-    running = false;
-    setProgress(undefined);
-
-    const added = all.length - failed.size;
-    if (added > 0) {
-      notify(all.length === 1 && old === 1 ? t().already : t().addedCount(added));
-      props.onAdded();
-    }
-    const left = all.filter((source) => failed.has(source));
-    const reasons = left.map((source) => ({ label: typeof source === "string" ? source : source.name, text: failed.get(source) ?? "" }));
-    if (!shown) {
-      if (reasons.length > 0) {
-        notifyError(reasons.map((reason) => `${reason.label}: ${reason.text}`).join("\n"));
-      }
-    } else if (left.length === 0) {
-      props.onClose();
-    } else {
-      setProblems(reasons);
-      setText(left.filter((source) => typeof source === "string").join("\n"));
-      props.onFiles(left.filter((source) => typeof source !== "string"));
-    }
-  };
-
   return (
-    <Dialog title={t().addTitle} onClose={() => props.onClose()}>
+    <Dialog title={t().addTitle} onClose={() => setAdding(false)}>
       <form
         class="torrent-form"
         onSubmit={(event) => {
@@ -141,15 +147,15 @@ export function AddDialog(props: AddProps): JSX.Element {
             accept=".torrent,application/x-bittorrent"
             aria-label={t().chooseFiles}
             onChange={(event) => {
-              props.onFiles([...props.files, ...(event.currentTarget.files ?? [])]);
+              setFiles([...files(), ...(event.currentTarget.files ?? [])]);
               // Else the same file could not be chosen again.
               event.currentTarget.value = "";
             }}
           />
         </div>
-        <Show when={props.files.length > 0}>
+        <Show when={files().length > 0}>
           <ul class="files" aria-label={t().files}>
-            <For each={props.files}>
+            <For each={files()}>
               {(file) => (
                 <li>
                   <span>{file.name}</span>
@@ -158,7 +164,7 @@ export function AddDialog(props: AddProps): JSX.Element {
                     icon="close"
                     label={t().removeFile(file.name)}
                     disabled={busy()}
-                    onClick={() => props.onFiles(props.files.filter((other) => other !== file))}
+                    onClick={() => setFiles(files().filter((other) => other !== file))}
                   />
                 </li>
               )}
@@ -197,5 +203,59 @@ export function AddDialog(props: AddProps): JSX.Element {
         </div>
       </form>
     </Dialog>
+  );
+}
+
+const hasFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes("Files") ?? false;
+
+/** The form, and the files dropped on any page: left to the browser, they would open in place of it. */
+export function AddHost(): JSX.Element {
+  const [dragged, setDragged] = createSignal(false);
+  // In another dialog a file has no place.
+  const welcome = (): boolean => !locked() && (adding() || !document.querySelector("dialog[open]"));
+  const over = (event: DragEvent): void => {
+    if (hasFiles(event)) {
+      event.preventDefault();
+      setDragged(welcome());
+    }
+  };
+  const leave = (event: DragEvent): void => {
+    if (!event.relatedTarget) {
+      setDragged(false);
+    }
+  };
+  const drop = (event: DragEvent): void => {
+    if (!hasFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    setDragged(false);
+    if (welcome()) {
+      const dropped = [...(event.dataTransfer?.files ?? [])];
+      setFiles((before) => [...before, ...dropped]);
+      setAdding(true);
+    }
+  };
+  onSettled(() => {
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+    };
+  });
+  return (
+    <Show when={!locked()}>
+      <Show when={adding()}>
+        <AddDialog />
+      </Show>
+      <Show when={dragged() && !adding()}>
+        <div class="drop-here">
+          <p>{t().dropHere}</p>
+        </div>
+      </Show>
+    </Show>
   );
 }

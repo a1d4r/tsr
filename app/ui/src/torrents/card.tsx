@@ -1,42 +1,20 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
-import { dropTorrent, errorMessage, magnetUrl, removeTorrent } from "../api.ts";
 import { size, speed } from "../format.ts";
 import { torrentHref } from "../nav.ts";
 import { t as common } from "../text.ts";
 import { nameOf, stateOf } from "../torrent.ts";
 import type { Torrent } from "../types.ts";
-import { copyAndTell } from "../ui/copy.ts";
-import { confirm } from "../ui/dialog.tsx";
 import { Icon } from "../ui/icons.tsx";
-import { Menu } from "../ui/menu.tsx";
-import { notifyError } from "../ui/notice.tsx";
 import { Poster } from "../ui/poster.tsx";
+import { TorrentMenu } from "./menu.tsx";
 import { categoryName, t } from "./text.ts";
 
-type CardProps = { torrent: Torrent; onEdit: () => void; onChanged: () => void };
+type CardProps = { torrent: Torrent; onEdit: () => void; onGone: () => void };
 
 export function Card(props: CardProps): JSX.Element {
   const name = (): string => nameOf(props.torrent);
   const open = (): boolean => props.torrent.stat !== 5;
-  const act = async (work: (hash: string) => Promise<void>): Promise<void> => {
-    try {
-      await work(props.torrent.hash);
-    } catch (error) {
-      notifyError(errorMessage(error));
-    }
-    props.onChanged();
-  };
-  const drop = async (): Promise<void> => {
-    if (await confirm({ title: t().dropTitle, text: t().dropText(name()), action: t().drop })) {
-      await act(dropTorrent);
-    }
-  };
-  const remove = async (): Promise<void> => {
-    if (await confirm({ title: t().removeTitle, text: name(), action: t().remove, danger: true })) {
-      await act(removeTorrent);
-    }
-  };
   return (
     <li class={["card", { open: open() }]}>
       {/* Over the whole card, so that its frame is the frame of the focus. */}
@@ -69,15 +47,7 @@ export function Card(props: CardProps): JSX.Element {
           </span>
         </Show>
       </div>
-      <Menu
-        label={t().actions(name())}
-        items={[
-          { label: t().edit, icon: "edit", onSelect: () => props.onEdit() },
-          { label: common().copyMagnet, icon: "link", onSelect: () => void copyAndTell(magnetUrl(props.torrent.hash, name())) },
-          { label: t().drop, icon: "stop", disabled: !open(), onSelect: () => void drop() },
-          { label: t().remove, icon: "trash", danger: true, onSelect: () => void remove() },
-        ]}
-      />
+      <TorrentMenu torrent={props.torrent} onEdit={props.onEdit} onGone={props.onGone} />
     </li>
   );
 }

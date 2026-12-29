@@ -186,8 +186,10 @@ export const baseName = (path: string): string => path.slice(path.lastIndexOf("/
 export const streamUrl = (hash: string, file: { id: number; path: string }): string =>
   absolute(`/stream/${encodeURIComponent(baseName(file.path))}?link=${hash}&index=${file.id}&play`);
 
-/** The address of a playlist of all files, or of those from one on; it needs no password. */
-export const playlistUrl = (hash: string, name: string, from?: number): string =>
-  absolute(`/playlist/${encodeURIComponent(name)}.m3u?hash=${hash}${from === undefined ? "" : `&index=${from}`}`);
+/** The address of a playlist of all files, or of those from one or from the last watched on; it needs no password. */
+export const playlistUrl = (hash: string, name: string, from?: number | "last"): string =>
+  absolute(
+    `/playlist/${encodeURIComponent(name)}.m3u?hash=${hash}${from === undefined ? "" : from === "last" ? "&fromlast" : `&index=${from}`}`,
+  );
 
 export const magnetUrl = (hash: string, name: string): string => `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(name)}`;
