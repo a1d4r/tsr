@@ -24,13 +24,21 @@ const TRACKS: &[&str] = &[
     "smi", "srt", "ssa", "sub", "sup", "ttml", "vtt",
 ];
 
+/// To find the tracks of every file all their paths are read as often as there are files, and
+/// nothing else is done meanwhile. This many bytes take a tenth of a second.
+const MAX_SEARCH: usize = 128 << 20;
+/// In a playlist longer than this no more tracks are named: each may go with every file.
+const MAX_TRACKED: usize = 16 << 20;
+/// The longest name of a host, and a port. It is repeated with every file.
+const MAX_HOST: usize = 253 + 6;
+
 /// The scheme and the host a client reaches us by, through a proxy or not.
 pub fn origin(request: &Request, https: bool) -> String {
     let header = |name| {
         let value = request.header(name)?;
         std::str::from_utf8(value)
             .ok()
-            .filter(|value| !value.is_empty())
+            .filter(|value| (1..=MAX_HOST).contains(&value.len()))
     };
     let scheme = header("x-forwarded-proto").unwrap_or(if https { "https" } else { "http" });
     let host = header("x-forwarded-host").or_else(|| header("host"));
@@ -46,11 +54,15 @@ pub fn write(files: &Files, hash: &str, origin: &str, from: Option<usize>) -> St
         let _ = write!(out, "?link={hash}&index={number}&play");
     };
     let from = from.filter(|from| (1..=files.len()).contains(from));
-    let tracks: Vec<(usize, &str)> = files
+    let mut tracks: Vec<(usize, &str)> = files
         .iter()
         .map(|(number, file)| (number, file.path.as_str()))
         .filter(|(_, path)| is(path, &[AUDIO, TRACKS]))
         .collect();
+    let length: usize = tracks.iter().map(|(_, path)| path.len()).sum();
+    if length.saturating_mul(files.len()) > MAX_SEARCH {
+        tracks.clear();
+    }
     for (number, file) in files.iter().skip(from.unwrap_or(1) - 1) {
         let path = file.path.as_str();
         if !is(path, &[VIDEO, AUDIO, LISTS]) {
@@ -66,6 +78,9 @@ pub fn write(files: &Files, hash: &str, origin: &str, from: Option<usize>) -> St
         if own.peek().is_some() {
             out.push_str("#EXTVLCOPT:input-slave=");
             for &track in own {
+                if out.len() > MAX_TRACKED {
+                    break;
+                }
                 link(&mut out, track);
                 out.push('#');
             }
@@ -111,6 +126,10 @@ fn escape(out: &mut String, segment: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
+    use tsr_wire::torrent::{File, Info};
+
     use super::*;
 
     #[test]
@@ -126,6 +145,34 @@ mod tests {
         ] {
             assert_eq!(belongs(path, stem), expected, "{path}");
         }
+    }
+
+    #[test]
+    fn many_files_do_not_take_long() {
+        let playlist = |count: usize, name: fn(usize) -> [String; 2]| {
+            let files = (0..count).flat_map(name).map(|path| File {
+                path,
+                length: 0,
+                offset: 0,
+            });
+            let info = Info {
+                name: String::new(),
+                length: 0,
+                piece_length: 1,
+                pieces: Vec::new().into(),
+                files: files.collect(),
+                private: false,
+            };
+            write(&Files::new(Rc::new(info)), "", "", None)
+        };
+        let pair = |at| [format!("{at}.mkv"), format!("{at}.mka")];
+        assert_eq!(playlist(500, pair).matches("input-slave").count(), 500);
+        let many = playlist(20_000, pair);
+        assert_eq!(many.matches("#EXTINF").count(), 20_000);
+        assert!(!many.contains("input-slave"));
+        // Every track goes with every video.
+        let same = |at| [format!("{at}/a.mkv"), format!("a.{at}.mka")];
+        assert!(playlist(1500, same).len() < 2 * MAX_TRACKED);
     }
 
     #[test]
