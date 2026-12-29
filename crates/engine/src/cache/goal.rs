@@ -422,8 +422,17 @@ impl Cache {
 
     /// Some pieces can be read where they are stored from now on, or cannot.
     pub fn set_readable(&mut self, torrent: TorrentId, pieces: Range<u32>, readable: bool) {
-        if let Some(goal) = self.goal_mut(torrent) {
-            goal.readable[pieces.start as usize..pieces.end as usize].fill(readable);
+        let Some(goal) = self.goal_mut(torrent) else {
+            return;
+        };
+        goal.readable[pieces.start as usize..pieces.end as usize].fill(readable);
+        // Peers are not asked for them any more, so nothing else would wake who waits.
+        for at in 0..self.readers.len() {
+            let reader = &self.readers[at];
+            if readable && reader.torrent == torrent && pieces.contains(&self.current(reader).piece)
+            {
+                self.readers[at].wake();
+            }
         }
         self.shift.added |= !readable;
     }

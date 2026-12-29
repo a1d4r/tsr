@@ -1776,6 +1776,9 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::Wake;
 
     const TORRENT: TorrentId = 1;
     const PEER: PeerId = 5;
@@ -1892,6 +1895,26 @@ mod tests {
         cache.plan(Instant::now());
         assert_eq!(cache.stored(far), None);
         assert!(held(&cache).contains(&0) && held(&cache).contains(&48));
+    }
+
+    #[test]
+    fn who_waits_for_a_piece_is_told_that_it_is_stored() {
+        struct Woken(AtomicBool);
+        impl Wake for Woken {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        // A part of a file in S3 is stored, but not to be read before the others are.
+        let mut cache = cache(100, 16);
+        pursue(&mut cache, 0..0);
+        let reader = open(&mut cache, 80);
+        let woken = Arc::new(Woken(AtomicBool::new(false)));
+        cache.watch(reader, &Waker::from(Arc::clone(&woken)));
+        cache.set_readable(TORRENT, 0..40, true);
+        assert!(!woken.0.load(Ordering::Relaxed));
+        cache.set_readable(TORRENT, 40..100, true);
+        assert!(woken.0.load(Ordering::Relaxed));
     }
 
     #[test]
