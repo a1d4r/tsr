@@ -272,7 +272,7 @@ async fn torrents(app: &App, body: &Value) -> Outcome<Option<Value>> {
         }
         "rem" => {
             if let Some(hash) = named(body)? {
-                library.remove(&hash).await.map_err(failed)?;
+                library.remove(&[hash]).await.map_err(failed)?;
             }
             Ok(None)
         }
@@ -282,6 +282,7 @@ async fn torrents(app: &App, body: &Value) -> Outcome<Option<Value>> {
             }
             Ok(None)
         }
+        "wipe" => library.wipe().await.map(|()| None).map_err(failed),
         other => refuse(400, format!("unknown action: {other:?}")),
     }
 }
@@ -1146,8 +1147,7 @@ mod tests {
                 assert!(head.starts_with("HTTP/1.1 400"), "{head}");
             }
 
-            let remove = format!(r#"{{"action":"rem","hash":"{hash}"}}"#);
-            command(&again, "/torrents", &remove).await;
+            command(&again, "/torrents", r#"{"action":"wipe"}"#).await;
             let list = r#"{"action":"list"}"#;
             for path in ["/viewed", "/torrents"] {
                 assert_eq!(command(&again, path, list).await, none);

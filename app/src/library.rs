@@ -398,13 +398,22 @@ impl Library {
         self.store(hash).await
     }
 
-    /// Forgets a torrent for good, and what was viewed of it.
-    pub async fn remove(&self, hash: &InfoHash) -> Result<(), String> {
-        self.engine.remove(hash);
-        self.entries.borrow_mut().remove(hash);
-        self.viewed.remove(hash, None);
-        let removed = self.store(hash).await;
+    /// Forgets torrents for good, and what was viewed of them.
+    pub async fn remove(&self, hashes: &[InfoHash]) -> Result<(), String> {
+        let mut removed = Ok(());
+        for hash in hashes {
+            self.engine.remove(hash);
+            self.entries.borrow_mut().remove(hash);
+            self.viewed.remove(hash, None);
+            removed = removed.and(self.store(hash).await);
+        }
         removed.and(self.save_viewed().await)
+    }
+
+    /// Forgets all torrents.
+    pub async fn wipe(&self) -> Result<(), String> {
+        let hashes: Vec<_> = self.entries.borrow().keys().copied().collect();
+        self.remove(&hashes).await
     }
 
     /// Notes that a file is being watched. Nobody waits for the disk.
