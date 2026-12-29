@@ -19,7 +19,7 @@ use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 use tsr_engine::fetch::cryptography;
-use tsr_engine::{Config, Engine, Reader, Rules};
+use tsr_engine::{Config, Engine, Limits, Reader, Rules};
 use tsr_wire::chunked::{Chunked, Next};
 use tsr_wire::head::{Error, Request};
 use tsr_wire::tracker::parse_list;
@@ -89,10 +89,13 @@ pub async fn serve(options: &Options, accounts: Accounts) -> Result<(), String> 
         None => TRACKERS.map(str::to_string).into(),
     };
     let engine = Engine::new(Config {
-        cache: options.cache,
+        limits: Limits {
+            cache: options.cache,
+            upload: options.upload_limit,
+            ..Limits::default()
+        },
         allow_loopback: options.allow_loopback,
         trackers,
-        upload_limit: options.upload_limit,
     });
     let rules = Rules {
         // Whoever has a password may have a server of torrent files at home.

@@ -611,6 +611,7 @@ async fn give(
     match app.library.engine.open(hash, at, part).await {
         Ok(reader) => to.stream(head, reader).await,
         Err(OpenError::NotFound) => error(to, 404, "torrent not found").await,
+        Err(OpenError::TooLarge) => error(to, 500, &OpenError::TooLarge.to_string()).await,
         Err(OpenError::Busy) => {
             let head = Head::new(503).header("Retry-After", "5");
             to.respond(head, OpenError::Busy.to_string().as_bytes())

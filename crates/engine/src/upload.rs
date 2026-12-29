@@ -9,6 +9,7 @@ use tsr_wire::peer::{Block, Message, piece_header};
 use tsr_wire::torrent::BLOCK;
 
 use crate::cache::{PeerId, TorrentId};
+use crate::quota::Quota;
 use crate::state::{Link, SECOND, State, Torrent, random};
 
 /// How many peers of a torrent are given blocks at a time: those that give most, and one more
@@ -46,35 +47,21 @@ impl Default for Upload {
     }
 }
 
-/// How much may be given to all peers together.
-pub struct Quota {
-    /// Bytes per second.
-    limit: Option<u64>,
-    /// Below zero after a block that was larger than what was left.
-    left: i64,
-}
-
-impl Quota {
-    pub fn new(limit: Option<u64>) -> Quota {
-        let left = limit.map_or(i64::MAX, |_| 0);
-        Quota { limit, left }
-    }
-
-    /// Whether anything is given at all.
-    pub fn is_open(&self) -> bool {
-        self.limit != Some(0)
-    }
-
-    /// Adds what may be given in the time of a tick. It is not put by for later.
-    fn refill(&mut self) {
-        if let Some(limit) = self.limit {
-            let share = (limit / u64::from(SECOND)) as i64;
-            self.left = (self.left + share).min(share);
+impl State {
+    /// Changes how many bytes per second are given, to the peers connected too.
+    pub fn limit_upload(&mut self, limit: Option<u64>) {
+        self.quota = Quota::new(limit);
+        for torrent in self.torrents.values_mut() {
+            for link in torrent.links.values_mut() {
+                if !self.quota.is_open() {
+                    link.choke(true);
+                }
+                // Without a limit no tick would let those go on that wait for it.
+                link.wake.notify_one();
+            }
         }
     }
-}
 
-impl State {
     /// Sends a peer what it was not sent yet, and blocks if it is their time. Says whether that is
     /// all for now: then the task of the peer is woken when there is more to do.
     pub fn give(&mut self, id: TorrentId, peer: PeerId) -> bool {
@@ -88,7 +75,7 @@ impl State {
             return false;
         }
         for _ in 0..TURN {
-            if self.quota.left <= 0 || torrent.paused {
+            if self.quota.is_spent() || torrent.paused {
                 return true;
             }
             let Some(block) = link.upload.queue.pop_front() else {
@@ -101,7 +88,7 @@ impl State {
                         link.upload.queue.clear();
                         return true;
                     }
-                    self.quota.left -= i64::from(block.length);
+                    self.quota.spend(block.length);
                     let length = u64::from(block.length);
                     link.upload.given += length;
                     torrent.uploaded += length;
@@ -119,11 +106,12 @@ impl State {
     /// first.
     pub fn refill(&mut self) {
         self.quota.refill();
+        self.cache.allowance.refill();
         let mut waiting: Vec<&Link> = Vec::new();
         for (&id, torrent) in &mut self.torrents {
             let hungry = self.cache.hungry(id);
             let waited = std::mem::replace(&mut torrent.paused, hungry);
-            if !hungry && (waited || self.quota.limit.is_some()) {
+            if !hungry && (waited || self.quota.is_limited()) {
                 let links = torrent.links.values();
                 waiting.extend(links.filter(|link| !link.upload.queue.is_empty()));
             }
@@ -269,19 +257,21 @@ mod tests {
     use tsr_wire::torrent::Info;
 
     use super::*;
-    use crate::Config;
     use crate::connect::Way;
     use crate::queue::Source;
     use crate::state::Shared;
     use crate::transport::{Stream, Transport};
+    use crate::{Config, Limits};
 
     /// A torrent of three pieces of zeros, a block each.
     fn torrent() -> (Rc<Shared>, TorrentId) {
         let shared = Shared::new(Config {
-            cache: 1 << 20,
+            limits: Limits {
+                cache: 1 << 20,
+                ..Limits::default()
+            },
             allow_loopback: true,
             trackers: Vec::new(),
-            upload_limit: None,
         });
         let info = Info {
             name: String::new(),
@@ -449,6 +439,6 @@ mod tests {
         torrent.swarm(id, cache, now).tick();
         torrent.interested(ids[1]);
         let later = now + std::time::Duration::from_secs(100);
-        assert_eq!(torrent.useless(later), [ids[0]]);
+        assert_eq!(torrent.useless(50, later), [ids[0]]);
     }
 }

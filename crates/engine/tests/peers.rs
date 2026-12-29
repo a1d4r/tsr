@@ -11,7 +11,7 @@ use std::panic;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Once;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha1::{Digest, Sha1};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -19,7 +19,7 @@ use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
-use tsr_engine::{Config, Engine, InfoHash, OpenError, Reader, Source};
+use tsr_engine::{Config, Engine, InfoHash, Limits, OpenError, Reader, Source};
 use tsr_utp::Endpoint;
 use tsr_wire::extension::{self, UT_HOLEPUNCH, UT_METADATA, UT_PEX};
 use tsr_wire::metadata::Message as Metadata;
@@ -91,10 +91,12 @@ fn magnet(film: &[u8], private: bool) -> String {
 
 fn engine(cache: usize) -> Engine {
     Engine::new(Config {
-        cache,
+        limits: Limits {
+            cache,
+            ..Limits::default()
+        },
         allow_loopback: true,
         trackers: Vec::new(),
-        upload_limit: None,
     })
 }
 
@@ -1294,10 +1296,12 @@ fn private_torrents_have_only_trackers_of_their_own() {
             ..Manner::default()
         };
         let engine = Engine::new(Config {
-            cache: 8 * PIECE,
+            limits: Limits {
+                cache: 8 * PIECE,
+                ..Limits::default()
+            },
             allow_loopback: true,
             trackers: vec![url.clone()],
-            upload_limit: None,
         });
         let closed = engine.add(Source::File(&torrent_of(&film, "", true)));
         let open = engine.add(Source::File(&torrent(&film, ""))).unwrap();
@@ -1574,10 +1578,13 @@ fn a_limit_holds_for_all_peers_together() {
         let film = film();
         for limit in [0, 160 << 10] {
             let engine = Engine::new(Config {
-                cache: 8 * PIECE,
+                limits: Limits {
+                    cache: 8 * PIECE,
+                    upload: Some(limit),
+                    ..Limits::default()
+                },
                 allow_loopback: true,
                 trackers: Vec::new(),
-                upload_limit: Some(limit),
             });
             let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
             engine.add_peers(&hash, [seed(&film, Manner::default()).await.0]);
@@ -1614,6 +1621,105 @@ fn a_limit_holds_for_all_peers_together() {
             let rate = engine.status(&hash).unwrap().upload_rate;
             assert!((40 << 10..200 << 10).contains(&rate), "{rate} bytes/s");
         }
+    });
+}
+
+#[test]
+fn the_cache_changes_its_size_under_a_reader() {
+    run(async {
+        let film = film();
+        let engine = engine(32 * PIECE);
+        let file = torrent(&film, "");
+        let hash = engine.add(Source::File(&file)).unwrap();
+        for _ in 0..3 {
+            engine.add_peers(&hash, [seed(&film, Manner::default()).await.0]);
+        }
+        let limits = |cache| Limits {
+            cache,
+            ..Limits::default()
+        };
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        for (at, pieces) in [3, 24, 2, 5, 1, 32].into_iter().enumerate() {
+            // Some blocks are on their way.
+            let place = LENGTH - reader.left() as usize;
+            read(&mut reader, &film, place, 40_000).await.unwrap();
+            engine.configure(limits(pieces * PIECE));
+            let cache = engine.cache(&hash).unwrap();
+            assert_eq!(cache.capacity, (pieces * PIECE) as u64, "change {at}");
+            assert!(cache.filled <= cache.capacity, "{cache:?}");
+        }
+        let at = LENGTH - reader.left() as usize;
+        read(&mut reader, &film, at, LENGTH / 2).await.unwrap();
+
+        engine.configure(limits(PIECE / 2));
+        let error = reader.ready().await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+        assert!(!engine.status(&hash).unwrap().open);
+        let again = engine.open(&hash, 0, 0..1).await.map(|_| ());
+        assert_eq!(again, Err(OpenError::TooLarge));
+        assert!(engine.add(Source::File(&file)).is_err());
+        engine.configure(limits(8 * PIECE));
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        read(&mut reader, &film, 0, LENGTH).await.unwrap();
+    });
+}
+
+#[test]
+fn peers_are_asked_for_no_more_than_the_limit() {
+    run(async {
+        let film = film();
+        let engine = engine(16 * PIECE);
+        let slow = |download| Limits {
+            cache: 16 * PIECE,
+            download,
+            ..Limits::default()
+        };
+        engine.configure(slow(Some(160 << 10)));
+        let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+        for _ in 0..3 {
+            engine.add_peers(&hash, [seed(&film, Manner::default()).await.0]);
+        }
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        let start = Instant::now();
+        // What the reader needs comes first, though the whole cache is to be filled.
+        read(&mut reader, &film, 0, 4 * PIECE).await.unwrap();
+        let time = start.elapsed();
+        assert!(time > Duration::from_millis(1300), "{time:?}");
+        let got = engine.status(&hash).unwrap().downloaded;
+        assert!(got <= 5 * PIECE as u64, "{got} bytes, most not needed yet");
+        engine.configure(slow(None));
+        let at = LENGTH - reader.left() as usize;
+        let rest = read(&mut reader, &film, at, LENGTH);
+        timeout(Duration::from_secs(4), rest)
+            .await
+            .unwrap()
+            .unwrap();
+    });
+}
+
+#[test]
+fn peers_over_the_limit_are_left() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+        for _ in 0..4 {
+            engine.add_peers(&hash, [seed(&film, Manner::default()).await.0]);
+        }
+        let connected = || engine.status(&hash).unwrap().peers.connected;
+        while connected() < 4 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        engine.configure(Limits {
+            cache: 8 * PIECE,
+            connections: 2,
+            ..Limits::default()
+        });
+        assert_eq!(connected(), 2);
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!(connected(), 2);
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
+        read(&mut reader, &film, 0, LENGTH).await.unwrap();
     });
 }
 

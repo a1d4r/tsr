@@ -14,7 +14,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::timeout;
-use tsr_engine::{Config, Engine, Rules};
+use tsr_engine::{Config, Engine, Limits, Rules};
 use tsr_wire::extension::{self, UT_METADATA};
 use tsr_wire::link::hex;
 use tsr_wire::metadata::Message as Metadata;
@@ -194,10 +194,12 @@ impl Server {
     /// A server without torrents that asks for this account, if any.
     pub fn new(directory: Directory, account: Option<&str>) -> Server {
         let engine = Engine::new(Config {
-            cache: CACHE,
+            limits: Limits {
+                cache: CACHE,
+                ..Limits::default()
+            },
             allow_loopback: true,
             trackers: Vec::new(),
-            upload_limit: None,
         });
         let rules = Rules {
             private: false,

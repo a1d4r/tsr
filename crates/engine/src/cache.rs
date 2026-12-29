@@ -18,6 +18,7 @@ use tsr_wire::peer::Block;
 use tsr_wire::torrent::{BLOCK, Info};
 
 use crate::pool::{Pool, SLOT};
+use crate::quota::Quota;
 
 pub type TorrentId = u32;
 pub type PeerId = u32;
@@ -393,6 +394,12 @@ pub struct Cache {
     shift: Shift,
     /// Pieces that are not whole any more, for whoever told peers of them.
     pub lost: Vec<(TorrentId, u32)>,
+    /// How much may be asked of peers.
+    pub allowance: Quota,
+}
+
+fn slots(bytes: usize) -> u32 {
+    u32::try_from(bytes / SLOT).unwrap_or(u32::MAX)
 }
 
 impl Cache {
@@ -400,7 +407,7 @@ impl Cache {
     pub fn new(limit: usize) -> Cache {
         Cache {
             pool: Pool::default(),
-            limit: u32::try_from(limit / SLOT).unwrap_or(u32::MAX),
+            limit: slots(limit),
             reserved: 0,
             torrents: BTreeMap::new(),
             pieces: BTreeMap::new(),
@@ -409,7 +416,25 @@ impl Cache {
             last: 0,
             shift: Shift::default(),
             lost: Vec::new(),
+            allowance: Quota::new(None),
         }
+    }
+
+    /// Changes how many bytes are kept. What has no room any more goes, the farthest from the
+    /// readers first. The windows are to be looked at next.
+    pub fn resize(&mut self, limit: usize) {
+        self.limit = slots(limit);
+        if self.reserved <= self.limit {
+            return;
+        }
+        let mut order: Vec<_> = self.pieces.keys().map(|&key| self.far(key)).collect();
+        order.sort_unstable();
+        while self.reserved > self.limit
+            && let Some((.., key)) = order.pop()
+        {
+            self.evict(key);
+        }
+        self.pool.trim();
     }
 
     pub fn limit(&self) -> u64 {
@@ -424,7 +449,7 @@ impl Cache {
         let mib = |bytes: u64| bytes.div_ceil(1 << 20);
         Err(format!(
             "a piece of this torrent takes {} MiB and the cache has {} MiB: \
-             start with a larger --cache",
+             it needs a larger --cache",
             mib(info.piece_length.into()),
             mib(self.limit()),
         ))
@@ -923,10 +948,15 @@ impl Cache {
             .keys()
             .copied()
             .filter(|&key| key != wanted)
-            .map(|key| (!self.has_index(key), self.distance(key, false), key))
+            .map(|key| self.far(key))
             .filter(|&(_, distance, _)| distance > 0)
             .max()
             .map(|(_, _, key)| key)
+    }
+
+    /// The greatest is the first to be given up.
+    fn far(&self, key: Key) -> (bool, u64, Key) {
+        (!self.has_index(key), self.distance(key, false), key)
     }
 
     /// Closes the reader whose client has taken nothing for the longest.
@@ -1104,6 +1134,8 @@ impl Cache {
         let slot = piece.map(|piece| &mut piece.blocks[(want.block.begin / BLOCK) as usize]);
         slot.filter(|slot| slot.copies == 1).is_some_and(|slot| {
             slot.copies = 2;
+            // Not held back by the allowance: a reader is about to wait for it.
+            self.allowance.spend(want.block.length);
             true
         })
     }
@@ -1122,6 +1154,7 @@ impl Cache {
         if piece.first == block {
             piece.first += 1;
         }
+        self.allowance.spend(named.length);
         Some(Want {
             block: named,
             generation: piece.generation,

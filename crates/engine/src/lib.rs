@@ -15,6 +15,7 @@ mod metadata;
 mod peer;
 mod pool;
 mod queue;
+mod quota;
 mod schedule;
 #[cfg(test)]
 mod simulation;
@@ -49,14 +50,45 @@ const WAITING: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// The most bytes of pieces kept in memory, all torrents together.
-    pub cache: usize,
+    pub limits: Limits,
     /// Peers and trackers may be on this machine, and the DHT is not asked: for test stands.
     pub allow_loopback: bool,
     /// Trackers to ask about every torrent that is not private, besides its own.
     pub trackers: Vec<String>,
+}
+
+/// What can be changed while the engine runs, by [`Engine::configure`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The most bytes of pieces kept in memory, all torrents together.
+    pub cache: usize,
+    /// The most peers of one torrent.
+    pub connections: usize,
+    /// A torrent nobody reads or asks about is closed after this long.
+    pub idle: Duration,
+    /// The most bytes per second asked of peers, all torrents together.
+    pub download: Option<u64>,
     /// The most bytes per second given to peers, all torrents together. With 0 they get nothing.
-    pub upload_limit: Option<u64>,
+    pub upload: Option<u64>,
+    pub dht: bool,
+    /// Take the addresses that peers name. Turned on, it is offered to peers met from then on.
+    pub pex: bool,
+    pub utp: bool,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            cache: 64 << 20,
+            connections: 50,
+            idle: Duration::from_secs(30),
+            download: None,
+            upload: None,
+            dht: true,
+            pex: true,
+            utp: true,
+        }
+    }
 }
 
 /// What a torrent is added by.
@@ -80,6 +112,8 @@ pub enum OpenError {
     NotFound,
     /// Others read so much at once that no room is left.
     Busy,
+    /// A piece of it is larger than the cache.
+    TooLarge,
 }
 
 impl fmt::Display for OpenError {
@@ -87,6 +121,7 @@ impl fmt::Display for OpenError {
         f.write_str(match self {
             OpenError::NotFound => "no such file",
             OpenError::Busy => "too many readers for the cache",
+            OpenError::TooLarge => "a piece of this torrent is larger than the cache",
         })
     }
 }
@@ -139,6 +174,12 @@ impl Engine {
         let shared = Shared::new(config);
         tokio::task::spawn_local(Rc::clone(&shared).run());
         Engine { shared }
+    }
+
+    /// Applies other limits at once. Torrents whose pieces the cache cannot hold any more are
+    /// closed.
+    pub fn configure(&self, limits: Limits) {
+        self.shared.configure(limits);
     }
 
     /// Adds a torrent and connects to its peers. One known already is kept as it is, and opened.
@@ -195,7 +236,12 @@ impl Engine {
     ) -> Result<(), String> {
         let mut state = self.shared.state.borrow_mut();
         let id = match state.find(&hash) {
-            Some(id) => id,
+            Some(id) => {
+                if let Some(info) = &state.torrents[&id].info {
+                    state.cache.fits(info)?;
+                }
+                id
+            }
             None => add(&mut state)?,
         };
         self.shared.open(&mut state, id, Instant::now());
@@ -320,6 +366,7 @@ impl Engine {
             if range.start > range.end || range.end > file.length {
                 return Err(OpenError::NotFound);
             }
+            state.cache.fits(&info).map_err(|_| OpenError::TooLarge)?;
             self.shared.open(&mut state, id, Instant::now());
             let left = range.end - range.start;
             if left == 0 {

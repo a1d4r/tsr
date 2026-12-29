@@ -128,7 +128,7 @@ async fn talk(shared: &Rc<Shared>, member: &mut Member, met: Met) -> io::Result<
             introduced: false,
             unasked: 0,
         };
-        connection.greet(&mut state, &theirs, shared.udp.port(false));
+        connection.greet(&mut state, &theirs, shared.port());
         connection
     };
     connection.converse(shared, &transport).await
@@ -170,7 +170,8 @@ impl Connection {
         let Some(torrent) = state.torrents.get_mut(&self.torrent) else {
             return;
         };
-        let private = torrent.is_private();
+        let limits = state.limits;
+        let pex = limits.pex && !torrent.is_private();
         let pieces = torrent.info.as_ref().map_or(0, |info| info.pieces.len());
         let mut bits = vec![0; pieces.div_ceil(8)];
         if state.quota.is_open() {
@@ -191,8 +192,8 @@ impl Connection {
             // Info dictionaries are only taken, and private torrents have no peer exchange.
             let ours = extension::Handshake {
                 ut_metadata: torrent.info.is_none().then_some(UT_METADATA),
-                ut_pex: (!private).then_some(UT_PEX),
-                ut_holepunch: (!private).then_some(UT_HOLEPUNCH),
+                ut_pex: pex.then_some(UT_PEX),
+                ut_holepunch: (pex && limits.utp).then_some(UT_HOLEPUNCH),
                 port,
                 reqq: Some(MAX_REQUESTS),
                 client: Some(concat!("TSR ", env!("CARGO_PKG_VERSION")).as_bytes()),
@@ -578,7 +579,8 @@ impl Connection {
         let Some(torrent) = state.torrents.get_mut(&self.torrent) else {
             return Ok(());
         };
-        let private = torrent.is_private();
+        let limits = state.limits;
+        let pex = limits.pex && !torrent.is_private();
         let Some(link) = torrent.links.get_mut(&self.peer) else {
             return Ok(());
         };
@@ -624,13 +626,13 @@ impl Connection {
                 }
                 _ => {}
             },
-            UT_PEX if !private && link.told.is_none_or(|at| now - at > TELLS) => {
+            UT_PEX if pex && link.told.is_none_or(|at| now - at > TELLS) => {
                 self.exchanged.extend(pex::parse(payload).map_err(invalid)?);
                 if !self.exchanged.is_empty() {
                     link.told = Some(now);
                 }
             }
-            UT_HOLEPUNCH if !private && link.pointed.is_none_or(|at| now - at > CALLS) => {
+            UT_HOLEPUNCH if pex && limits.utp && link.pointed.is_none_or(|at| now - at > CALLS) => {
                 self.called = holepunch::parse(payload).map_err(invalid)?;
                 if self.called.is_some() {
                     link.pointed = Some(now);
