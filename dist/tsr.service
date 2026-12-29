@@ -1,0 +1,48 @@
+# The binary is /usr/local/bin/tsr. /etc/tsr/accounts holds USER:PASSWORD, one on a line, and only
+# root needs to read it.
+
+[Unit]
+Description=TSR, a streaming torrent server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/tsr --listen 0.0.0.0:8090 --auth @%d/accounts --dir %S/tsr
+LoadCredential=accounts:/etc/tsr/accounts
+DynamicUser=yes
+StateDirectory=tsr
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+# Every peer, tracker and player takes one.
+LimitNOFILE=8192
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateUsers=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
