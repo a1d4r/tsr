@@ -10,8 +10,17 @@ import { errors } from "./form.ts";
 import { placeOf, sizes } from "./scale.ts";
 import { t } from "./text.ts";
 
-type NumberKey = "cache" | "read_ahead" | "preload" | "connections" | "disconnect_timeout" | "download_limit" | "upload_limit";
-type SwitchKey = "no_auth" | "dht" | "pex" | "utp";
+type NumberKey =
+  | "cache"
+  | "read_ahead"
+  | "seconds_ahead"
+  | "seconds_behind"
+  | "preload"
+  | "connections"
+  | "disconnect_timeout"
+  | "download_limit"
+  | "upload_limit";
+type SwitchKey = "no_auth" | "by_time" | "dht" | "pex" | "utp";
 type ModeKey = "encryption" | "ipv6";
 type TextKey =
   | "listen"
@@ -37,9 +46,16 @@ const modes = (): ReadonlyArray<{ value: Mode; label: string }> => [
 ];
 
 const unitOf = (name: SettingKey): string | undefined =>
-  ({ cache: t().mib, read_ahead: "%", preload: t().mib, disconnect_timeout: t().seconds, download_limit: t().kib, upload_limit: t().kib })[
-    String(name)
-  ];
+  ({
+    cache: t().mib,
+    read_ahead: "%",
+    seconds_ahead: t().seconds,
+    seconds_behind: t().seconds,
+    preload: t().mib,
+    disconnect_timeout: t().seconds,
+    download_limit: t().kib,
+    upload_limit: t().kib,
+  })[String(name)];
 
 function defaultText(form: Form, name: SettingKey): string {
   if (name === "preload") {
@@ -166,14 +182,23 @@ function Row(props: {
 }
 
 const SHARES = Array.from({ length: 20 }, (_, at) => (at + 1) * 5);
+const SECONDS_AHEAD = [10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600];
+const SECONDS_BEHIND = [0, 5, 10, ...SECONDS_AHEAD.slice(1)];
 
 // Where it is not known how much memory there is; more can still be typed.
 const ENOUGH_MEMORY = 4096;
 
 /** What the slider of a setting goes over, if it has one. */
 function sizesOf(form: Form, name: NumberKey): Array<number> | undefined {
+  if (name === "seconds_ahead") {
+    return SECONDS_AHEAD;
+  }
+  if (name === "seconds_behind") {
+    return SECONDS_BEHIND;
+  }
   if (name === "cache") {
-    return sizes(64, form.document().memory ?? ENOUGH_MEMORY);
+    // By time it is only a bound.
+    return form.now("by_time") ? undefined : sizes(64, form.document().memory ?? ENOUGH_MEMORY);
   }
   if (name === "read_ahead") {
     return SHARES;
@@ -193,7 +218,11 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
     const most = props.name === "preload" ? props.form.now("cache") : Infinity;
     props.form.change(props.name, next === null ? null : Math.min(next, most));
   };
+  const label = (): string => (props.name === "cache" && props.form.now("by_time") ? t().most : t()[props.name]);
   const hint = (): string => {
+    if (props.name === "cache" && props.form.now("by_time")) {
+      return t().mostHint;
+    }
     if (props.name !== "read_ahead") {
       return t()[`${props.name}Hint`];
     }
@@ -202,14 +231,14 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
     return t().read_aheadHint(ahead, all - ahead);
   };
   return (
-    <Row form={props.form} name={props.name} label={t()[props.name]} hint={hint()} onReset={() => setEmptied(false)}>
+    <Row form={props.form} name={props.name} label={label()} hint={hint()} onReset={() => setEmptied(false)}>
       <NumberField
         bare
         slider={
           <Show when={sizesOf(props.form, props.name)}>
             {(all) => (
               <Slider
-                label={t()[props.name]}
+                label={label()}
                 last={all().length - 1}
                 value={placeOf(props.form.now(props.name) ?? 0, all())}
                 text={`${props.form.now(props.name)} ${unitOf(props.name)}`}
@@ -219,7 +248,7 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
             )}
           </Show>
         }
-        label={t()[props.name]}
+        label={label()}
         disabled={isLocked(props.form, props.name)}
         unit={unitOf(props.name)}
         placeholder={props.form.defaultOf(props.name)?.toString() ?? "∞"}

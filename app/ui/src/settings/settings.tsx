@@ -22,7 +22,11 @@ type TabName = "playback" | "network" | "downloading" | "access" | "about";
 const S3 = ["s3_endpoint", "s3_bucket", "s3_region", "s3_prefix", "s3_access_key", "s3_secret_key"] as const;
 
 const TABS: ReadonlyArray<{ name: TabName; icon: IconName; keys: ReadonlyArray<SettingKey> }> = [
-  { name: "playback", icon: "play", keys: ["cache", "read_ahead", "preload", "disconnect_timeout"] },
+  {
+    name: "playback",
+    icon: "play",
+    keys: ["by_time", "seconds_ahead", "seconds_behind", "cache", "read_ahead", "preload", "disconnect_timeout"],
+  },
   {
     name: "network",
     icon: "peers",
@@ -185,8 +189,15 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
       <div class="panel" role="tabpanel" aria-label={t()[tab()]} ref={panel}>
         <Switch>
           <Match when={tab() === "playback"}>
+            <SwitchRow form={form} name="by_time" />
+            <Show when={form.now("by_time")}>
+              <NumberRow form={form} name="seconds_ahead" />
+              <NumberRow form={form} name="seconds_behind" />
+            </Show>
             <NumberRow form={form} name="cache" />
-            <NumberRow form={form} name="read_ahead" />
+            <Show when={!form.now("by_time")}>
+              <NumberRow form={form} name="read_ahead" />
+            </Show>
             <NumberRow form={form} name="preload" />
             <NumberRow form={form} name="disconnect_timeout" />
           </Match>

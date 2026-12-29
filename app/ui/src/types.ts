@@ -103,6 +103,11 @@ export type Settings = {
   cache: number;
   /** The percentage of the cache for what is not watched yet. */
   read_ahead: number;
+  /** Whether the next two say how much is kept, the cache being the most that takes. */
+  by_time: boolean;
+  /** Seconds of a film. */
+  seconds_ahead: number;
+  seconds_behind: number;
   /** MiB. */
   preload: number;
   connections: number;

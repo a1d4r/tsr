@@ -15,6 +15,9 @@ const DEFAULTS: Settings = {
   hosts: [],
   cache: 64,
   read_ahead: 75,
+  by_time: false,
+  seconds_ahead: 45,
+  seconds_behind: 15,
   preload: 32,
   connections: 50,
   disconnect_timeout: 30,
@@ -46,6 +49,8 @@ void test("what the server would refuse is found at its field", () => {
   assert.deepEqual(keys({}), []);
   assert.deepEqual(keys({ cache: 15, connections: 201, disconnect_timeout: 4 }), ["cache", "connections", "disconnect_timeout"]);
   assert.deepEqual(keys({ cache: 32 }), []);
+  assert.deepEqual(keys({ by_time: true, seconds_ahead: 9, seconds_behind: 601 }), ["seconds_ahead", "seconds_behind"]);
+  assert.deepEqual(keys({ by_time: true, seconds_ahead: 600, seconds_behind: 0 }), []);
   assert.deepEqual(keys({ cache: 32, preload: 32, download_limit: 0 }), ["download_limit"]);
   assert.deepEqual(keys({ auth: "me" }), ["auth"]);
   assert.deepEqual(keys({ auth: "@users" }), []);

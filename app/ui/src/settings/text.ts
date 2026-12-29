@@ -9,6 +9,17 @@ export const t = dictionary(
 
     cache: "Память для просмотра",
     cacheHint: "Чем её больше, тем дальше вперёд загружен фильм и тем реже он замирает. Не меньше 16 МБ.",
+    by_time: "Буфер по времени",
+    by_timeHint:
+      "Хранить столько секунд фильма, сколько задано, а не занимать всю память: лёгкому фильму её нужно намного меньше. Если фильм всё же замер, запас для него удвоится.",
+    seconds_ahead: "Запас вперёд",
+    seconds_aheadHint: "На столько хватит фильма, если пиры пропадут. От 10 до 600 с.",
+    seconds_behind: "Запас назад",
+    seconds_behindHint:
+      "Сколько просмотренного хранить: в этих пределах перемотка назад мгновенна, дальше фильм загрузится заново. До 600 с.",
+    most: "Предел памяти",
+    mostHint:
+      "Больше буфер не займёт, даже если секунд выйдет меньше. На 45 с вперёд и 15 с назад фильму в 25 Мбит/с нужно около 180 МБ, 4K в 80 Мбит/с — 570. Не меньше 16 МБ.",
     read_ahead: "Опережение",
     read_aheadHint: (ahead: number, behind: number) =>
       `До ${ahead} МБ — на то, что впереди, ${behind} МБ хранят просмотренное: в этих пределах перемотка назад мгновенна.`,
@@ -141,6 +152,17 @@ export const t = dictionary(
 
     cache: "Memory for playback",
     cacheHint: "The more there is, the further ahead a film is loaded and the less it stalls. At least 16 MB.",
+    by_time: "Buffer by time",
+    by_timeHint:
+      "Keep as many seconds of a film as set here instead of filling all the memory: a light film needs far less of it. If a film stalls all the same, twice as much is kept for it.",
+    seconds_ahead: "Keep ahead",
+    seconds_aheadHint: "For this long a film goes on if the peers are gone. From 10 to 600 s.",
+    seconds_behind: "Keep behind",
+    seconds_behindHint:
+      "How much of what was watched to keep: a step back within it is instant, beyond it the film is loaded again. Up to 600 s.",
+    most: "Memory limit",
+    mostHint:
+      "The buffer never takes more, even if that makes fewer seconds. For 45 s ahead and 15 s behind a film of 25 Mbit/s needs about 180 MB, one in 4K of 80 Mbit/s 570. At least 16 MB.",
     read_ahead: "Read ahead",
     read_aheadHint: (ahead: number, behind: number) =>
       `Up to ${ahead} MB for what comes next, ${behind} MB keep what was watched: a step back within them is instant.`,
