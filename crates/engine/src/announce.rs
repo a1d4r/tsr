@@ -80,7 +80,11 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
                 ..torrent.announce(&shared, &state.cache, id)
             }
         };
-        let wait = match ask(&shared, &url, &announce, PATIENCE).await {
+        let answer = {
+            let _turn = shared.announces.acquire().await;
+            ask(&shared, &url, &announce, PATIENCE).await
+        };
+        let wait = match answer {
             Ok(answer) => {
                 (event, failures) = (Event::Regular, 0);
                 if let Some(torrent) = shared.state.borrow_mut().torrents.get_mut(&id) {
@@ -120,7 +124,11 @@ pub async fn stop(shared: Rc<Shared>, announce: Announce, url: String) {
         event: Event::Stopped,
         ..announce
     };
-    let _ = ask(&shared, &url, &announce, FAREWELL).await;
+    let _ = timeout(FAREWELL, async {
+        let _turn = shared.announces.acquire().await;
+        ask(&shared, &url, &announce, FAREWELL).await
+    })
+    .await;
 }
 
 async fn ask(

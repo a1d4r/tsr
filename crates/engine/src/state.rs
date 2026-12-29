@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::{AbortHandle, spawn_local};
 use tsr_utp::Endpoint;
 use tsr_wire::metadata::Message as MetadataMessage;
@@ -47,6 +47,11 @@ const REST: Duration = Duration::from_secs(60);
 const CHOKED: Duration = Duration::from_secs(60);
 /// A torrent nobody reads or asks about is closed after this long.
 const UNUSED: Duration = Duration::from_secs(30);
+/// With more torrents open than this those nobody reads are closed sooner. A process may often have
+/// no more than 1024 files, and each torrent takes up to 2 * [`MAX_PEERS`].
+const MAX_OPEN: usize = 8;
+/// Trackers asked at a time, for all torrents together.
+const MAX_ANNOUNCES: usize = 64;
 /// What a buffer of messages keeps when it is empty: most of them have held no block.
 const SPARE: usize = 4 << 10;
 const TICK: Duration = Duration::from_millis(100);
@@ -61,6 +66,7 @@ pub struct Shared {
     pub loopback: bool,
     /// Trackers to ask about torrents that are not private.
     trackers: Vec<String>,
+    pub announces: Semaphore,
     pub dht: Dht,
     pub udp: Rc<Udp>,
     /// Its sockets for IPv4 and IPv6, while a torrent is open.
@@ -210,6 +216,7 @@ impl Shared {
             peer_id,
             loopback: config.allow_loopback,
             trackers: config.trackers,
+            announces: Semaphore::new(MAX_ANNOUNCES),
             dht: Dht::over(Rc::clone(&udp)),
             udp,
             utp: RefCell::default(),
@@ -330,6 +337,24 @@ impl Shared {
         }
         self.connect(torrent, id, &mut state.last_attempt, false, now);
         self.opened.notify_one();
+        self.close_idle(state, id);
+    }
+
+    /// Closes the torrents that were of no use to anyone for longest if too many are open, but not
+    /// `latest`.
+    fn close_idle(self: &Rc<Shared>, state: &mut State, latest: TorrentId) {
+        loop {
+            let open = state.torrents.iter().filter(|(_, torrent)| torrent.open);
+            if open.clone().count() <= MAX_OPEN {
+                return;
+            }
+            let idle =
+                open.filter(|&(&id, _)| id != latest && state.cache.readers(id).next().is_none());
+            let Some((&oldest, _)) = idle.min_by_key(|(_, torrent)| torrent.used) else {
+                return;
+            };
+            self.close(state, oldest);
+        }
     }
 
     /// Leaves the peers and frees the memory of a torrent. It can be opened again.
@@ -896,6 +921,8 @@ pub fn random() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use tokio::task::LocalSet;
+
     use super::*;
 
     fn torrent() -> (Rc<Shared>, TorrentId) {
@@ -961,6 +988,32 @@ mod tests {
         drop(state);
         found(3000..4000, Source::Pex);
         assert!(known(10) && !known(11));
+    }
+
+    #[tokio::test]
+    async fn torrents_nobody_reads_make_room() {
+        let test = async {
+            let (shared, first) = torrent();
+            let mut state = shared.state.borrow_mut();
+            let mut ids = vec![first];
+            for at in 1..MAX_OPEN as u8 + 3 {
+                ids.push(state.add(&shared, [at; 20], String::new(), None, vec![]));
+            }
+            let mut now = Instant::now();
+            for (at, &id) in ids.iter().enumerate() {
+                now += Duration::from_secs(1);
+                shared.open(&mut state, id, now);
+                match at {
+                    0 => _ = state.cache.open(id, 0..1, 1),
+                    // Somebody asks about the second again and again.
+                    _ => shared.open(&mut state, ids[1], now),
+                }
+            }
+            let open = |id: &&TorrentId| state.torrents[id].open;
+            let left: Vec<_> = ids.iter().filter(open).copied().collect();
+            assert_eq!(left, [&ids[..2], &ids[5..]].concat());
+        };
+        LocalSet::new().run_until(test).await;
     }
 
     #[test]
