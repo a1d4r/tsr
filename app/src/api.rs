@@ -22,7 +22,7 @@ use crate::library::{Details, Library};
 use crate::page::Page;
 use crate::server::{self, Connection, Connections, Head};
 use crate::settings::{self, Invalid};
-use crate::{playlist, preload, status};
+use crate::{playlist, preload, status, viewed};
 
 /// A form with a torrent file of the largest size, and the rest of the form.
 const MAX_FORM: u64 = torrent::MAX_SIZE as u64 + (1 << 20);
@@ -441,7 +441,7 @@ fn cache(app: &App, body: &Value) -> Outcome<Option<Value>> {
     }
 }
 
-/// What was watched. Times are not kept, like in TorrServer unless it is told to.
+/// What was watched, and where it was left.
 async fn viewed(app: &App, body: &Value) -> Outcome<Option<Value>> {
     let library = &app.library;
     let viewed = &library.viewed;
@@ -473,7 +473,14 @@ async fn viewed(app: &App, body: &Value) -> Outcome<Option<Value>> {
     let failed = |text| Refusal(500, text);
     match number {
         Some(number) if !rem => {
-            viewed.set(&hash, number).map_err(failed)?;
+            let time = match body.get("timecode") {
+                None | Some(Value::Null) => 0.0,
+                Some(time) => match viewed::time(time) {
+                    Some(time) => time,
+                    None => return refuse(400, "\"timecode\" is wrong"),
+                },
+            };
+            viewed.set(&hash, number, Some(time)).map_err(failed)?;
         }
         number => viewed.remove(&hash, number),
     }
@@ -1261,13 +1268,22 @@ mod tests {
             for _ in 0..2 {
                 server.ask(play("GET", 1)).await;
             }
-            let set = format!(r#"{{"action":"set","hash":"{hash}","file_index":2}}"#);
-            command(&server, "/viewed", &set).await;
+            let set = |time| {
+                format!(r#"{{"action":"set","hash":"{hash}","file_index":2,"timecode":{time}}}"#)
+            };
+            for time in ["-1", "1e9", "\"5\""] {
+                let (head, _) = server.ask(post("/viewed", &set(time))).await;
+                assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+            }
+            command(&server, "/viewed", &set("754.25")).await;
+            // Players read a file again and again, and know nothing of times.
+            server.ask(play("GET", 2)).await;
 
             let again = Server::new(Directory(server.directory.0.clone()), None);
             let marks = command(&again, "/viewed", r#"{"action":"list"}"#).await;
-            let wanted = [1, 2]
-                .map(|number| format!(r#"{{"hash":"{hash}","file_index":{number},"timecode":0}}"#));
+            let wanted = [(1, "0"), (2, "754.25")].map(|(number, time)| {
+                format!(r#"{{"hash":"{hash}","file_index":{number},"timecode":{time}}}"#)
+            });
             let wanted = format!("[{}]", wanted.join(","));
             assert_eq!(marks, json::parse(wanted.as_bytes()).unwrap());
             for (query, links) in [("fromlast", 1), ("index=1&fromlast", 2), ("", 2)] {

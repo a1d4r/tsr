@@ -214,7 +214,7 @@ pub fn settings(settings: &Settings) -> Value {
         ("EnableLPD", false),
         ("LPDIPv6", false),
         ("ShowFSActiveTorr", false),
-        ("TrackTimecode", false),
+        ("TrackTimecode", true),
     ] {
         members.push((name.to_string(), Value::Bool(value)));
     }

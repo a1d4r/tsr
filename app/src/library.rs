@@ -505,7 +505,7 @@ impl Library {
 
     /// Notes that a file is being watched. Nobody waits for the disk.
     pub fn watched(self: &Rc<Self>, hash: &InfoHash, number: u32) {
-        match self.viewed.set(hash, number) {
+        match self.viewed.set(hash, number, None) {
             Ok(true) => {
                 let library = Rc::clone(self);
                 spawn_local(async move {
