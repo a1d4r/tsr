@@ -75,6 +75,8 @@ export type Cache = {
 export type Viewed = {
   hash: string;
   file_index: number;
+  /** Seconds; 0 when it was watched to the end or nobody has told. */
+  timecode: number;
 };
 
 export type Settings = {

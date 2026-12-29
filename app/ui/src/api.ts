@@ -38,6 +38,8 @@ type Options = {
   slow?: boolean;
   /** Waits as long as it takes. */
   patient?: boolean;
+  /** Sent even if the page is closed meanwhile. */
+  parting?: boolean;
 };
 
 async function request(path: string, options: Options = {}): Promise<string> {
@@ -59,6 +61,7 @@ async function request(path: string, options: Options = {}): Promise<string> {
       headers,
       body: options.form ?? (options.json && JSON.stringify(options.json)),
       signal: abort.signal,
+      keepalive: options.parting,
     });
     text = await response.text();
   } catch {
@@ -171,6 +174,11 @@ export const listViewed = (hash = ""): Promise<Array<Viewed>> => ask("/viewed", 
 
 export async function setViewed(hash: string, file: number, viewed: boolean): Promise<void> {
   await command("/viewed", { action: viewed ? "set" : "rem", hash, file_index: file });
+}
+
+/** Tells where a file was left. */
+export async function setTime(hash: string, file: number, seconds: number, parting: boolean): Promise<void> {
+  await request("/viewed", { json: { action: "set", hash, file_index: file, timecode: Math.round(seconds) }, parting });
 }
 
 export const getSettings = (): Promise<SettingsDocument> => ask("/api/settings", { method: "GET" });

@@ -1,7 +1,7 @@
 import "./details.css";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, flush, Show } from "solid-js";
-import { baseName, errorMessage, getTorrent, isApiError, listViewed, magnetUrl, playlistUrl, setViewed } from "../api.ts";
+import { baseName, errorMessage, getTorrent, isApiError, listViewed, magnetUrl, playlistUrl, setTime, setViewed } from "../api.ts";
 import { date, size, speed } from "../format.ts";
 import { go, TORRENTS } from "../nav.ts";
 import { createPoll } from "../state.ts";
@@ -79,7 +79,7 @@ export function Details(props: { hash: string }): JSX.Element {
   const files = createMemo(() => poll.data()?.file_stats, { equals: (a, b) => a?.length === b?.length });
   const tree = createMemo(() => folders(files() ?? []));
   const watchable = createMemo(() => episodes(tree()));
-  const viewed = createMemo(() => new Set(marks.data()?.map((mark) => mark.file_index)));
+  const viewed = createMemo(() => new Map(marks.data()?.map((mark) => [mark.file_index, mark.timecode])));
   const next = createMemo(() => upNext(watchable(), viewed()) ?? watchable()[0]);
   // The marks tell which folder to open first.
   const ready = (): boolean => files() !== undefined && (marks.data() !== undefined || marks.error() !== "");
@@ -106,6 +106,15 @@ export function Details(props: { hash: string }): JSX.Element {
     // The button that clears all marks goes with them.
     flush();
     focusIfLost(list?.querySelector(".files"));
+  };
+
+  const left = async (file: number, seconds: number, parting: boolean): Promise<void> => {
+    try {
+      await setTime(props.hash, file, seconds, parting);
+      await marks.refresh();
+    } catch {
+      // The next time comes soon, and there is nothing to do about one that was lost.
+    }
   };
 
   return (
@@ -206,8 +215,13 @@ export function Details(props: { hash: string }): JSX.Element {
                   torrent={torrent()}
                   file={shown.file}
                   play={shown.play}
+                  time={viewed().get(shown.file.id) ?? 0}
+                  onTime={(seconds, parting) => void left(shown.file.id, seconds, parting)}
                   onPreload={() => void poll.refresh()}
-                  onClose={() => setOpened(undefined)}
+                  onClose={() => {
+                    setOpened(undefined);
+                    void marks.refresh();
+                  }}
                 />
               )}
             </Show>

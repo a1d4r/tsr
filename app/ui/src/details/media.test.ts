@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { episodes, folders, grid, players, upNext } from "./media.ts";
+import { episodes, folders, grid, players, resumeAt, upNext } from "./media.ts";
 
 const files = ["Show/S2/e1.mkv", "Show/S1/e10.mkv", "Show/S1/e2.mkv", "Show/S1/e2.rus.mka", "Show/info.txt"].map((path, at) => ({
   id: at + 1,
@@ -19,8 +19,22 @@ void test("files go by folders, and what to watch goes on after the last watched
   );
   const list = episodes(all);
   assert.deepEqual(
-    [[], [3], [2], [1, 3]].map((viewed) => upNext(list, new Set(viewed))?.id),
+    [[], [3], [2], [1, 3]].map((viewed) => upNext(list, new Map(viewed.map((id) => [id, 0])))?.id),
     [3, 2, 1, undefined],
+  );
+  assert.equal(
+    upNext(
+      list,
+      new Map([
+        [3, 0],
+        [2, 700],
+      ]),
+    )?.id,
+    2,
+  );
+  assert.deepEqual(
+    [5, 700, 2900].map((time) => resumeAt(time, 3000)),
+    [0, 700, 0],
   );
   assert.equal(folders([{ id: 1, path: "Show/S1/e1.mkv" }])[0]?.path, "");
 });

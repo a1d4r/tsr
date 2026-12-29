@@ -90,10 +90,15 @@ export function episodes(all: ReadonlyArray<Folder>): Array<TorrentFile> {
   return films.length > 0 ? films : files.filter((file) => kind(file.path) === "audio");
 }
 
-/** The one after the last that was watched; none when that was the end. */
-export function upNext(list: ReadonlyArray<TorrentFile>, viewed: ReadonlySet<number>): TorrentFile | undefined {
-  return list[list.map((file) => viewed.has(file.id)).lastIndexOf(true) + 1];
+/** The last that was watched if it was left halfway, else the one after it; none when that was the end. */
+export function upNext(list: ReadonlyArray<TorrentFile>, times: ReadonlyMap<number, number>): TorrentFile | undefined {
+  const last = list.map((file) => times.has(file.id)).lastIndexOf(true);
+  const file = list[last];
+  return file && times.get(file.id) ? file : list[last + 1];
 }
+
+/** Where to go on in a film that was left at `time`: not in its last minutes, which are credits. */
+export const resumeAt = (time: number, length: number): number => (time < 10 || time > length * 0.95 ? 0 : time);
 
 export type Player = { name: "VLC" | "PotPlayer" | "app"; href: string };
 
