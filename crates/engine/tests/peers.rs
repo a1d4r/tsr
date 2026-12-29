@@ -995,9 +995,15 @@ fn a_peer_is_not_greeted_over_two_ways_at_once() {
     run(async {
         let engine = engine(8 * PIECE);
         let hash = engine.add(Source::File(&torrent(&film(), ""))).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Windows keeps some ports from one protocol and not from the other.
+        let (listener, socket) = loop {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            if let Ok(socket) = UdpSocket::bind(listener.local_addr().unwrap()).await {
+                break (listener, socket);
+            }
+        };
         let address = listener.local_addr().unwrap();
-        let endpoint = Endpoint::new(UdpSocket::bind(address).await.unwrap(), 1 << 20);
+        let endpoint = Endpoint::new(socket, 1 << 20);
         let mut incoming = endpoint.listen();
         engine.add_peers(&hash, [address]);
         let (tcp, utp) = tokio::join!(listener.accept(), incoming.recv());
