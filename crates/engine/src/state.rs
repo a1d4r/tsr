@@ -769,7 +769,7 @@ impl Shared {
         (address.attempt, address.reached) = (state.last_attempt, false);
         let way = Some(Way {
             utp: true,
-            encrypted: false,
+            encrypted: true,
         });
         let task = peer::run(Rc::clone(self), id, peer, way, address.attempt);
         address.task = Some(spawn_local(task).abort_handle());

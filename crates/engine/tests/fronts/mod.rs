@@ -129,6 +129,10 @@ async fn pump(
 /// Takes connections over uTP, one at a time.
 pub async fn utp(peer: SocketAddr) -> SocketAddr {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    utp_at(socket, peer)
+}
+
+pub fn utp_at(socket: UdpSocket, peer: SocketAddr) -> SocketAddr {
     let address = socket.local_addr().unwrap();
     spawn_local(async move {
         let mut datagram = vec![0; 1 << 16];

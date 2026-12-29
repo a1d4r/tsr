@@ -1085,6 +1085,43 @@ fn a_peer_about_to_call_us_is_called() {
     });
 }
 
+/// Behind its router it could not be reached before.
+#[test]
+fn a_peer_about_to_call_us_is_offered_encryption() {
+    run(async {
+        let film = film();
+        for secret in [false, true] {
+            let engine = engine(8 * PIECE);
+            let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+            let mut friend = Leech::meet(&engine, hash, None, 1 << 20).await;
+            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let address = socket.local_addr().unwrap();
+            engine.add_peers(&hash, [address]);
+            while engine.status(&hash).unwrap().peers.connecting > 0 {
+                sleep(Duration::from_millis(10)).await;
+            }
+            // Its silence was heard: from here on it answers.
+            while socket.try_recv_from(&mut [0; 1500]).is_ok() {}
+
+            let (mut peer, connections) = seed(&film, Manner::default()).await;
+            let mut refused = None;
+            if secret {
+                let (front, count) = fronts::encrypted(peer, hash, fronts::RC4);
+                (peer, refused) = (front, Some(count));
+            }
+            fronts::utp_at(socket, peer);
+            let port = address.port().to_be_bytes();
+            let payload = &[&[1, 0, 127, 0, 0, 1][..], &port].concat();
+            let id = UT_HOLEPUNCH;
+            friend.say(&[Message::Extended { id, payload }]);
+            while connections.get() == 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
+            assert!(refused.is_none_or(|count| count.get() == 0));
+        }
+    });
+}
+
 /// Peers may name others once a minute, and every address costs a look at all that are known.
 #[test]
 fn a_peer_that_names_others_all_the_time_is_not_heard() {

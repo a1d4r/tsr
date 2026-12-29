@@ -49,16 +49,22 @@ pub async fn meet(
     known: Option<Way>,
 ) -> io::Result<Met> {
     let encryption = shared.state.borrow().limits.encryption;
-    if let Some(mut way) = known {
-        way.encrypted ^= encryption.forbids(way.encrypted);
-        let stream = connect(shared, peer, ours, way.utp).await?;
-        return greet(stream, ours, way).await;
-    }
     // Some clients take the second of two handshakes and hang up on the first, while we do the
     // reverse: whichever gets through later waits until the other has failed.
     let turn = Mutex::new(());
-    let mut tcp = pin!(persuade(shared, peer, ours, false, encryption, &turn));
-    let mut utp = pin!(persuade(shared, peer, ours, true, encryption, &turn));
+    let call = |mut way: Way| {
+        way.encrypted ^= encryption.forbids(way.encrypted);
+        persuade(shared, peer, ours, way, encryption, &turn)
+    };
+    if let Some(way) = known {
+        return call(way).await;
+    }
+    let first = |utp| Way {
+        utp,
+        encrypted: true,
+    };
+    let mut tcp = pin!(call(first(false)));
+    let mut utp = pin!(call(first(true)));
     tokio::select! {
         Ok(met) = &mut tcp => Ok(met),
         Ok(met) = &mut utp => Ok(met),
@@ -72,17 +78,21 @@ async fn persuade(
     shared: &Shared,
     peer: SocketAddr,
     ours: &Handshake,
-    utp: bool,
+    way: Way,
     encryption: Mode,
     turn: &Mutex<()>,
 ) -> io::Result<Met> {
-    let way = |encrypted| Way { utp, encrypted };
-    let stream = connect(shared, peer, ours, utp).await?;
+    let stream = connect(shared, peer, ours, way.utp).await?;
     let _turn = turn.lock().await;
-    match greet(stream, ours, way(encryption != Mode::Never)).await {
-        Err(error) if encryption == Mode::Auto && error.kind() != ErrorKind::InvalidData => {
-            let stream = connect(shared, peer, ours, utp).await?;
-            greet(stream, ours, way(false)).await
+    match greet(stream, ours, way).await {
+        Err(error)
+            if way.encrypted
+                && encryption == Mode::Auto
+                && error.kind() != ErrorKind::InvalidData =>
+        {
+            let stream = connect(shared, peer, ours, way.utp).await?;
+            let encrypted = false;
+            greet(stream, ours, Way { encrypted, ..way }).await
         }
         met => met,
     }
