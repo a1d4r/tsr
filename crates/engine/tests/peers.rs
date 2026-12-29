@@ -377,6 +377,23 @@ fn a_file_comes_whole_from_odd_peers() {
     });
 }
 
+/// A film ends so where subtitles follow it, and those have been read.
+#[test]
+fn a_range_may_end_right_before_a_short_piece() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+        engine.add_peers(&hash, [seed(&film, Manner::default()).await.0]);
+        let mut tail = open(&engine, &hash, 39 * PIECE..LENGTH).await;
+        read(&mut tail, &film, 39 * PIECE, LENGTH).await.unwrap();
+        for end in [40 * PIECE - 1, 40 * PIECE] {
+            let mut reader = open(&engine, &hash, 39 * PIECE..end).await;
+            read(&mut reader, &film, 39 * PIECE, LENGTH).await.unwrap();
+        }
+    });
+}
+
 #[test]
 fn half_a_block_does_not_get_into_a_piece_started_over() {
     run(async {

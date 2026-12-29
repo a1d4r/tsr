@@ -1513,6 +1513,10 @@ impl Cache {
         let (mut pos, mut count, mut verified) = (reader.pos, 0, None);
         let mut key = self.current(reader);
         'pieces: while let Some(piece) = self.pieces.get(&key) {
+            // The next piece may be shorter than where in it the reader would go on.
+            if pos == reader.end {
+                break;
+            }
             let first = (pos % length / u64::from(BLOCK)) as usize;
             for slot in &piece.blocks[first..] {
                 let state = slot.state;
