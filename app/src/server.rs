@@ -299,8 +299,9 @@ impl Connection {
             Err(_) => return self.refuse(408, "request takes too long").await,
         };
         let request = match parsed {
-            Ok(Some((request, used))) => {
+            Ok(Some((mut request, used))) => {
                 self.socket.buffer.drain(..used);
+                split_target(&mut request);
                 request
             }
             Ok(None) => return Ok(None),
@@ -466,6 +467,24 @@ impl Connection {
     }
 }
 
+/// A request may name the host in its first line, and then that goes before `Host` (RFC 9112,
+/// section 3.2.2).
+fn split_target(request: &mut Request) {
+    let Some((scheme, rest)) = request.target.split_once("://") else {
+        return;
+    };
+    if !["http", "https"].contains(&scheme.to_ascii_lowercase().as_str()) {
+        return;
+    }
+    let (host, target) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let (host, slash) = (host.into(), if target.starts_with('/') { "" } else { "/" });
+    let target = format!("{slash}{target}");
+    let headers = &mut request.headers;
+    headers.retain(|(name, _)| !name.eq_ignore_ascii_case("host"));
+    headers.push(("Host".to_string(), host));
+    request.target = target;
+}
+
 /// The length of the body, 0 without one. `None` if it is not a number or there are several.
 fn content_length(request: &Request) -> Option<u64> {
     let named = |(name, _): &&(String, Vec<u8>)| name.eq_ignore_ascii_case("content-length");
@@ -626,6 +645,30 @@ mod tests {
                 .ask("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
                 .await;
             assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+        });
+    }
+
+    #[test]
+    fn the_first_line_may_name_the_host() {
+        run(async {
+            let (server, link) = start().await;
+            for (target, host, status) in [
+                ("http://127.0.0.1/echo", "evil.example", 200),
+                ("HTTP://nas.lan:80/echo", "nas.lan", 200),
+                ("http://nas", "nas", 200),
+                ("http://nas?a", "nas", 200),
+                ("http://evil.example/echo", "127.0.0.1", 403),
+                ("ftp://nas/echo", "nas", 404),
+                ("http:/echo", "nas", 404),
+            ] {
+                let request = format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+                let (head, _) = server.ask(&request).await;
+                let status = format!("HTTP/1.1 {status} ");
+                assert!(head.starts_with(&status), "{request}{head}");
+            }
+            let list = format!("GET http://nas:1/stream?{link}&m3u HTTP/1.1\r\nHost: b\r\n\r\n");
+            let list = String::from_utf8(server.ask(&list).await.1).unwrap();
+            assert!(list.contains("\nhttp://nas:1/stream/e9.mp4?"), "{list}");
         });
     }
 
