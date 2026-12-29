@@ -32,6 +32,10 @@ const MAX_PEERS: usize = 50;
 /// With fewer peers than this there may be twice as many connections being made: most addresses are
 /// dead, and a player that has just come waits for the first that is not.
 const FEW: usize = 10;
+/// With so many that send, and all readers served, nobody else is looked for or called: most calls
+/// are datagrams to strangers for nothing, and some networks answer to many by cutting us off for
+/// minutes.
+pub const ENOUGH: usize = 20;
 /// Addresses remembered for one torrent.
 const MAX_ADDRESSES: usize = 500;
 /// An address that does not answer is left alone for this many seconds, and twice as long after
@@ -297,7 +301,8 @@ impl Shared {
                 Some(_) => torrent.peers.values().all(|peer| peer.choked) && state.cache.lacks(id),
                 None => !torrent.metadata.is_coming(),
             };
-            self.connect(torrent, id, &mut state.last_attempt, hurry, now);
+            let calm = !state.quota.paused;
+            self.connect(torrent, id, &mut state.last_attempt, (hurry, calm), now);
         }
         if state.ticks.is_multiple_of(SECOND) {
             state.cache.measure();
@@ -335,7 +340,8 @@ impl Shared {
             let task = announce::search(Rc::clone(self), id, torrent.hash);
             torrent.search = Some(spawn_local(task).abort_handle());
         }
-        self.connect(torrent, id, &mut state.last_attempt, false, now);
+        let calm = !state.quota.paused;
+        self.connect(torrent, id, &mut state.last_attempt, (false, calm), now);
         self.opened.notify_one();
         self.close_idle(state, id);
     }
@@ -467,20 +473,24 @@ impl Shared {
             }
         }
         if torrent.open {
-            self.connect(torrent, id, &mut state.last_attempt, false, now);
+            let calm = !state.quota.paused;
+            self.connect(torrent, id, &mut state.last_attempt, (false, calm), now);
         }
     }
 
     /// Connects to more peers, those that failed least first. In a `hurry` those that failed are
-    /// not left alone for long.
+    /// not left alone for long, and if all is `calm` enough peers are not added to.
     fn connect(
         self: &Rc<Shared>,
         torrent: &mut Torrent,
         id: TorrentId,
         attempts: &mut u64,
-        hurry: bool,
+        (hurry, calm): (bool, bool),
         now: Instant,
     ) {
+        if calm && torrent.sending() >= ENOUGH {
+            return;
+        }
         let limit = match torrent.peers.len() < FEW {
             true => 2 * MAX_PEERS,
             false => MAX_PEERS,
@@ -783,6 +793,11 @@ impl Torrent {
         addresses.filter(|address| address.task.is_some()).count()
     }
 
+    /// How many peers let us have what they have.
+    pub fn sending(&self) -> usize {
+        self.peers.values().filter(|peer| !peer.choked).count()
+    }
+
     /// The peer sent something of use: its address is worth coming back to.
     pub fn worked(&mut self, peer: PeerId) {
         let link = self.links.get(&peer).map(|link| link.address);
@@ -1012,6 +1027,33 @@ mod tests {
             let open = |id: &&TorrentId| state.torrents[id].open;
             let left: Vec<_> = ids.iter().filter(open).copied().collect();
             assert_eq!(left, [&ids[..2], &ids[5..]].concat());
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
+    async fn nobody_is_called_while_enough_peers_serve_all_readers() {
+        let test = async {
+            let (shared, id) = torrent();
+            shared.found(id, &[address(1), address(2)], Source::Dht, false);
+            let mut state = shared.state.borrow_mut();
+            let torrent = state.torrents.get_mut(&id).unwrap();
+            for peer in 0..ENOUGH as PeerId {
+                torrent.peers.insert(100 + peer, Peer::default());
+            }
+            // No task gets to run here, so nobody is really called.
+            let mut called = |sending, calm| {
+                for peer in torrent.peers.values_mut().take(sending) {
+                    peer.choked = false;
+                }
+                shared.connect(torrent, id, &mut 0, (false, calm), Instant::now());
+                let called = torrent.busy();
+                torrent.addresses.values_mut().for_each(|a| a.task = None);
+                called
+            };
+            assert_eq!(called(ENOUGH - 1, true), 2);
+            assert_eq!(called(ENOUGH, true), 0);
+            assert_eq!(called(ENOUGH, false), 2);
         };
         LocalSet::new().run_until(test).await;
     }

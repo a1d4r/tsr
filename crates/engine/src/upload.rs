@@ -52,8 +52,9 @@ pub struct Quota {
     limit: Option<u64>,
     /// Below zero after a block that was larger than what was left.
     left: i64,
-    /// Nothing is given for now: on a narrow line our requests would stand in one queue with it.
-    paused: bool,
+    /// Nothing is given for now, as readers wait for data: on a narrow line our requests would
+    /// stand in one queue with it.
+    pub paused: bool,
 }
 
 impl Quota {
@@ -126,7 +127,7 @@ impl State {
     /// first.
     pub fn refill(&mut self) {
         self.quota.refill();
-        let hungry = self.cache.hungry().next().is_some();
+        let hungry = self.cache.hungry();
         let waited = std::mem::replace(&mut self.quota.paused, hungry);
         if hungry || self.quota.limit.is_none() && !waited {
             return;

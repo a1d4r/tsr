@@ -17,7 +17,7 @@ use crate::address::{LOCAL_TRACKER, Rules};
 use crate::cache::{Cache, TorrentId};
 use crate::fetch::{self, Fetched};
 use crate::queue::Source;
-use crate::state::{Shared, Torrent, random};
+use crate::state::{ENOUGH, Shared, Torrent, random};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 const FAREWELL: Duration = Duration::from_secs(5);
@@ -33,11 +33,8 @@ const INTERVAL: (u32, u32) = (60, 3600);
 const DEFAULT_INTERVAL: u32 = 1800;
 /// The same after its first failure and after the others, while there is no peer at all.
 const HURRY: (u32, u32) = (5, 10);
-/// With so many peers the DHT is not searched any more. Every search is a hundred datagrams to
-/// as many strangers, and some networks answer to that by cutting us off for minutes.
-const ENOUGH: usize = 20;
-/// With so many it is searched again only while a reader waits for data all the same. The pause
-/// before that doubles from the one to the other.
+/// With so many peers that send, the DHT is searched again only while a reader waits for data all
+/// the same. The pause before that doubles from the one to the other.
 const FEW: usize = 10;
 const PAUSE: (Duration, Duration) = (Duration::from_secs(20), Duration::from_secs(600));
 /// What is said to be left of a torrent whose length is not known. Not 0: that is a seed, which
@@ -233,7 +230,7 @@ pub async fn search(shared: Rc<Shared>, torrent: TorrentId, hash: InfoHash) {
                 shared.found(torrent, &peers, Source::Dht, false);
                 let state = shared.state.borrow();
                 let torrent = state.torrents.get(&torrent);
-                if torrent.is_some_and(|torrent| torrent.peers.len() >= ENOUGH) {
+                if torrent.is_some_and(|torrent| torrent.sending() >= ENOUGH) {
                     search.finish();
                 }
             }
@@ -242,9 +239,8 @@ pub async fn search(shared: Rc<Shared>, torrent: TorrentId, hash: InfoHash) {
             sleep(pause).await;
             pause = (pause * 2).min(PAUSE.1);
             let state = shared.state.borrow();
-            let connected = state.torrents.get(&torrent).map_or(0, |t| t.peers.len());
-            let hungry = || state.cache.hungry().any(|id| id == torrent);
-            if connected < FEW || connected < ENOUGH && hungry() {
+            let sending = state.torrents.get(&torrent).map_or(0, Torrent::sending);
+            if sending < FEW || sending < ENOUGH && state.quota.paused {
                 break;
             }
         }

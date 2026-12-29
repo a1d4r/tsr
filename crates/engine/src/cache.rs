@@ -1044,9 +1044,9 @@ impl Cache {
                 .any(|(_, piece)| piece.open && piece.missing > 0)
     }
 
-    /// The torrents with readers that wait or soon may: something they come to is still on its way.
-    pub fn hungry(&self) -> impl Iterator<Item = TorrentId> {
-        let hungry = |reader: &&Reader| {
+    /// Whether a reader waits or soon may: something it comes to is still on its way.
+    pub fn hungry(&self) -> bool {
+        let hungry = |reader: &Reader| {
             let length = self.piece_length(reader.torrent);
             let end = reader.pos + reader.covers(ZONE);
             let end = end.min(reader.window.end).max(reader.pos + 1);
@@ -1061,8 +1061,10 @@ impl Cache {
                         .any(|at| at < end && reader.pos < at + u64::from(BLOCK))
             })
         };
-        let open = self.readers.iter().filter(|reader| reader.is_open());
-        open.filter(hungry).map(|reader| reader.torrent)
+        self.readers
+            .iter()
+            .filter(|reader| reader.is_open())
+            .any(hungry)
     }
 
     /// The blocks waited for that readers come to within a time, if that is soon, the nearest
