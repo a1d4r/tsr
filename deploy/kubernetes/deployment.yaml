@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tsr
+spec:
+  # Torrents and the cache belong to one process: a second one must never share /data.
+  replicas: 1
+  strategy:
+    type: Recreate
+  template:
+    spec:
+      automountServiceAccountToken: false
+      # Otherwise the service named tsr adds variables TSR_*, which are settings here.
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tsr
+          image: tsr
+          env:
+            # To edit the settings in the web interface, remove this variable and the "config" mount
+            # and volume below: they are then kept on the PVC, in /data/config.json.
+            - name: TSR_CONFIG
+              value: /config/tsr.json
+            - name: TSR_AUTH
+              value: "@/secrets/accounts"
+          # Without a password anyone who reaches the service can add and delete torrents. Only for a
+          # network you trust: remove TSR_AUTH and the "auth" mount and volume, and uncomment this.
+          # args: ["--no-auth"]
+          ports:
+            - name: http
+              containerPort: 8090
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+          resources:
+            # "cache" of 64 MiB plus 32 and plus 128: raise both together with it.
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: auth
+              mountPath: /secrets
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: tsr-data
+        - name: config
+          configMap:
+            name: tsr-config
+        - name: auth
+          secret:
+            secretName: tsr-auth
+            defaultMode: 0440

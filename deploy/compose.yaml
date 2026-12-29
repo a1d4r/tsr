@@ -1,0 +1,34 @@
+services:
+  tsr:
+    image: tsr
+    build: ..
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      TSR_CONFIG: /config/tsr.json
+      TSR_AUTH: "@/run/secrets/accounts"
+    # Without a password anyone who reaches the port can add and delete torrents. Only for a network
+    # you trust: remove TSR_AUTH and both "secrets", and uncomment this.
+    # command: ["--no-auth"]
+    secrets:
+      - accounts
+    volumes:
+      - data:/data
+      # Read-only: the web interface shows the settings but does not change them. To edit them there,
+      # replace "ro" with "rw" and give the file to the server: sudo chown 65532 tsr.json
+      - ./tsr.json:/config/tsr.json:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # Every peer, tracker and player takes one.
+    ulimits:
+      nofile: 8192
+
+secrets:
+  accounts:
+    file: ./accounts
+
+volumes:
+  data:
