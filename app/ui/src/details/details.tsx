@@ -37,15 +37,25 @@ function Fact(props: { name: string; children: string }): JSX.Element {
 
 function Facts(props: { torrent: Torrent }): JSX.Element {
   const peers = (): string => t().ofKnown(String(props.torrent.active_peers ?? 0), String(props.torrent.total_peers ?? 0));
+  // Peers that have everything take nothing, and a zero next to them looks like a fault.
+  const onlySeeds = (): boolean => {
+    const { active_peers: active = 0, connected_seeders: seeds = 0, upload_speed: up = 0 } = props.torrent;
+    return up === 0 && seeds > 0 && seeds >= active * 0.8;
+  };
   return (
-    <dl class="facts">
-      <Fact name={common().down}>{speed(props.torrent.download_speed ?? 0)}</Fact>
-      <Fact name={common().up}>{speed(props.torrent.upload_speed ?? 0)}</Fact>
-      <Fact name={t().peers}>{peers()}</Fact>
-      <Fact name={t().seeds}>{String(props.torrent.connected_seeders ?? 0)}</Fact>
-      <Fact name={t().loaded}>{size(props.torrent.bytes_read ?? 0)}</Fact>
-      <Fact name={t().given}>{size(props.torrent.bytes_written ?? 0)}</Fact>
-    </dl>
+    <>
+      <dl class="facts">
+        <Fact name={common().down}>{speed(props.torrent.download_speed ?? 0)}</Fact>
+        <Fact name={common().up}>{speed(props.torrent.upload_speed ?? 0)}</Fact>
+        <Fact name={t().peers}>{peers()}</Fact>
+        <Fact name={t().seeds}>{String(props.torrent.connected_seeders ?? 0)}</Fact>
+        <Fact name={t().loaded}>{size(props.torrent.bytes_read ?? 0)}</Fact>
+        <Fact name={t().given}>{size(props.torrent.bytes_written ?? 0)}</Fact>
+      </dl>
+      <Show when={onlySeeds()}>
+        <p class="muted">{t().onlySeeds}</p>
+      </Show>
+    </>
   );
 }
 
