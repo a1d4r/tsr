@@ -42,3 +42,12 @@ Go
   https://github.com/golang/go
   Copyright 2009 The Go Authors
   BSD-3-Clause, LICENSES/Go.txt
+
+
+In the web interface
+--------------------
+
+Solid
+  https://github.com/solidjs/solid
+  Copyright (c) 2016-2025 Ryan Carniato
+  MIT, LICENSES/Solid.txt, bundled into app/ui/dist/index.html

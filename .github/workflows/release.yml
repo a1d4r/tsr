@@ -71,7 +71,7 @@ jobs:
       - run: rustup toolchain install
       - run: cargo build --release --locked -p tsr --target x86_64-pc-windows-msvc
       - run: target/x86_64-pc-windows-msvc/release/tsr.exe --version
-      - run: Compress-Archive target/x86_64-pc-windows-msvc/release/tsr.exe, README.md, LICENSE, NOTICE, LICENSES/Go.txt tsr-windows-x86_64.zip
+      - run: Compress-Archive target/x86_64-pc-windows-msvc/release/tsr.exe, README.md, LICENSE, NOTICE, LICENSES/* tsr-windows-x86_64.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
@@ -132,7 +132,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$TAG" --draft --verify-tag --title "TSR $TAG" --generate-notes \
-            target/dist/* LICENSE NOTICE LICENSES/Go.txt
+            target/dist/* LICENSE NOTICE LICENSES/*
 
   latest:
     if: github.event_name == 'release' && !github.event.release.prerelease
