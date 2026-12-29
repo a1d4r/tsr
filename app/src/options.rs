@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use tsr_wire::json::Value;
 
 use crate::config::Fixed;
-use crate::settings::{ENCRYPTION, KEYS, encryption, switch};
+use crate::settings::{ENCRYPTION, FORCE_ENCRYPTION, KEYS, encryption, switch};
 
 pub const USAGE: &str = "\
 Streams video from torrents over HTTP.
@@ -147,7 +147,7 @@ pub fn parse(
         }
     }
     if !fixed.contains_key(ENCRYPTION)
-        && let Some((name, value)) = variable("force_encryption")?
+        && let Some((name, value)) = variable(FORCE_ENCRYPTION)?
     {
         let forced = switch(&value).map_err(|error| format!("{name}: {error}"))?;
         fixed.insert(ENCRYPTION, ("env", encryption(forced)));

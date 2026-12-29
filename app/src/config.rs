@@ -16,7 +16,9 @@ use crate::file;
 use crate::memory;
 use crate::options::Options;
 use crate::server;
-use crate::settings::{ENCRYPTION, HIDDEN, Invalid, KEYS, Settings, Values, encryption};
+use crate::settings::{
+    ENCRYPTION, FORCE_ENCRYPTION, HIDDEN, Invalid, KEYS, Settings, Values, encryption,
+};
 
 /// The settings given at the start, each with where: `flag` or `env`.
 pub type Fixed = BTreeMap<&'static str, (&'static str, Value)>;
@@ -143,7 +145,11 @@ impl Config {
         if changes.is_empty() {
             return Ok(());
         }
-        if let Some((name, _)) = changes.iter().find(|(name, _)| self.is_fixed(name)) {
+        let is_fixed = |name: &str| match name {
+            FORCE_ENCRYPTION => self.is_fixed(ENCRYPTION),
+            name => self.is_fixed(name),
+        };
+        if let Some((name, _)) = changes.iter().find(|(name, _)| is_fixed(name)) {
             return Err(Failure::Fixed(name.clone()));
         }
         writable(&self.path).map_err(|_| Failure::ReadOnly)?;
@@ -215,10 +221,16 @@ fn merge(fixed: &Fixed, file: &Values) -> Values {
 }
 
 fn set(values: &mut Values, name: &str, value: &Value) -> Result<(), Invalid> {
-    // Files of 0.2 have it.
-    if let ("force_encryption", Value::Bool(forced)) = (name, value) {
-        values.insert(ENCRYPTION, encryption(*forced));
-        return Ok(());
+    match (name, value) {
+        (FORCE_ENCRYPTION, Value::Bool(forced)) => {
+            values.insert(ENCRYPTION, encryption(*forced));
+            return Ok(());
+        }
+        (FORCE_ENCRYPTION, Value::Null) => {
+            values.remove(ENCRYPTION);
+            return Ok(());
+        }
+        _ => {}
     }
     let key = KEYS.iter().find(|key| key.name == name);
     let key = key.ok_or_else(|| Invalid::new(name, "there is no such setting"))?;
@@ -249,8 +261,11 @@ fn parse(bytes: &[u8]) -> Result<Values, Invalid> {
     }
     match json::parse(bytes) {
         Ok(Value::Object(members)) => {
+            let renamed = members.iter().any(|(name, _)| name == ENCRYPTION);
             for (name, value) in &members {
-                set(&mut values, name, value)?;
+                if !renamed || name != FORCE_ENCRYPTION {
+                    set(&mut values, name, value)?;
+                }
             }
             Ok(values)
         }
@@ -337,6 +352,25 @@ mod tests {
                 Ok([(ENCRYPTION, new.into())].into())
             );
         }
+        assert_eq!(parse(b"{\"force_encryption\": null}"), Ok(Values::new()));
+        let both = b"{\"encryption\": \"off\", \"force_encryption\": true}";
+        assert_eq!(parse(both), Ok([(ENCRYPTION, "off".into())].into()));
+    }
+
+    #[test]
+    fn a_flag_stands_against_the_old_name_too() {
+        crate::stand::run(async {
+            let directory = crate::stand::Directory::new();
+            let config = Config::open(Options {
+                directory: directory.0.clone(),
+                config: None,
+                allow_loopback: false,
+                fixed: [(ENCRYPTION, ("flag", "on".into()))].into(),
+            });
+            let changes = [("force_encryption".to_string(), Value::Bool(false))];
+            let updated = config.unwrap().update(&changes).await;
+            assert!(matches!(updated, Err(Failure::Fixed(_))));
+        });
     }
 
     // To Windows a directory in the way is a denied file, which is written in place at once.

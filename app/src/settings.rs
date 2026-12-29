@@ -257,8 +257,9 @@ fn mode(text: &str) -> Option<Mode> {
     }
 }
 
-/// The setting that took the place of `force_encryption`, and what that one means for it.
+/// The setting that took the place of the one 0.2 had, and what that one means for it.
 pub const ENCRYPTION: &str = "encryption";
+pub const FORCE_ENCRYPTION: &str = "force_encryption";
 
 pub fn encryption(forced: bool) -> Value {
     if forced { "on" } else { "auto" }.into()
