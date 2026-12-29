@@ -11,7 +11,7 @@ use crate::torrent::{MAX_TRACKERS, tracker_url};
 use crate::url::Url;
 
 /// The largest response read.
-pub const MAX_RESPONSE: usize = 1 << 20;
+pub const MAX_RESPONSE: usize = 256 << 10;
 /// The most peers taken from one response, and asked for.
 pub const MAX_PEERS: usize = 200;
 /// The largest datagram worth reading from a tracker.

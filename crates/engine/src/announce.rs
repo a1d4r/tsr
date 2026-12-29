@@ -69,6 +69,10 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
     };
     let private = host == LOCAL_TRACKER;
     let (mut event, mut failures) = (Event::Started, 0);
+    let own = match shared.state.borrow().torrents.get(&id) {
+        Some(torrent) => Rc::clone(&torrent.announces),
+        None => return,
+    };
     loop {
         let announce = {
             let state = shared.state.borrow();
@@ -81,6 +85,7 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
             }
         };
         let answer = {
+            let _own = own.acquire().await;
             let _turn = shared.announces.acquire().await;
             ask(&shared, &url, &announce, PATIENCE).await
         };

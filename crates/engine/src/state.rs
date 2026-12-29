@@ -58,6 +58,8 @@ const UNUSED: Duration = Duration::from_secs(30);
 const MAX_OPEN: usize = 8;
 /// Trackers asked at a time, for all torrents together.
 const MAX_ANNOUNCES: usize = 64;
+/// The same of one torrent, so that those that hang keep nobody else waiting.
+const MAX_OWN_ANNOUNCES: usize = 16;
 /// How the peer ids of this program begin, whatever its version.
 const CLIENT: &[u8] = b"-TS";
 /// What a buffer of messages keeps when it is empty: most of them have held no block.
@@ -114,6 +116,7 @@ pub struct Torrent {
     pub tiers: Vec<Vec<String>>,
     /// All that are asked.
     pub trackers: Vec<Tracker>,
+    pub announces: Rc<Semaphore>,
     /// The task that looks for peers in the DHT, while the torrent is open.
     search: Option<AbortHandle>,
     /// Bytes of blocks received since the start of the program.
@@ -675,6 +678,7 @@ impl State {
             banned: BTreeSet::new(),
             trackers,
             tiers,
+            announces: Rc::new(Semaphore::new(MAX_OWN_ANNOUNCES)),
             search: None,
             downloaded: 0,
             rate: 0,

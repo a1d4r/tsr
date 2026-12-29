@@ -1198,6 +1198,26 @@ fn calls_that_cross_leave_one_connection() {
 }
 
 #[test]
+fn trackers_that_hang_do_not_keep_other_torrents_waiting() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tracker = format!("&tr=http://{}/", listener.local_addr().unwrap());
+        let trackers: String = (0..100).map(|at| format!("{tracker}{at}")).collect();
+        let hash = engine
+            .add(Source::Magnet(&(magnet(&film, false) + &trackers)))
+            .unwrap();
+        let mut hung = Vec::new();
+        while let Ok(stream) = timeout(Duration::from_millis(300), listener.accept()).await {
+            hung.push(stream.unwrap());
+        }
+        let other: Rc<[u8]> = film.iter().map(|byte| !byte).collect();
+        assert_ne!(at_tracker(&engine, &other).await.0, hash);
+    });
+}
+
+#[test]
 fn a_tracker_that_fails_is_asked_again_soon_if_there_are_no_peers() {
     run(async {
         let film = film();
