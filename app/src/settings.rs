@@ -12,6 +12,7 @@ use tsr_wire::json::Value;
 use tsr_wire::tracker::parse_list;
 
 use crate::access::Accounts;
+use crate::file;
 
 /// Less would not hold a piece of most films.
 const MIN_CACHE: u64 = 16;
@@ -341,8 +342,9 @@ impl Settings {
             None => Ok(Accounts::default()),
             Some(account) => match account.strip_prefix('@') {
                 None => Accounts::parse(account),
-                Some(path) => std::fs::read_to_string(path)
+                Some(path) => file::read(path.as_ref())
                     .map_err(|error| error.to_string())
+                    .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
                     .and_then(|text| Accounts::parse(&text))
                     .map_err(|error| format!("{path}: {error}")),
             },

@@ -25,6 +25,7 @@ use tsr_wire::head::{Error, Request};
 use crate::access::Accounts;
 use crate::api::{self, App};
 use crate::config::Config;
+use crate::file;
 use crate::library::Library;
 use crate::settings::Settings;
 use crate::socket::Socket;
@@ -193,10 +194,11 @@ pub fn listen(address: SocketAddr) -> Result<TcpListener, String> {
 /// Reads a certificate, with those that vouch for it, and its key, all in PEM.
 pub fn acceptor(certificate: &Path, key: &Path) -> Result<TlsAcceptor, String> {
     let shown = |path: &Path, error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
-    let chain = CertificateDer::pem_file_iter(certificate)
-        .and_then(Iterator::collect)
+    let read = |path| file::read(path).map_err(|error| shown(path, &error));
+    let chain = CertificateDer::pem_slice_iter(&read(certificate)?)
+        .collect::<Result<_, _>>()
         .map_err(|error| shown(certificate, &error))?;
-    let private = PrivateKeyDer::from_pem_file(key).map_err(|error| shown(key, &error))?;
+    let private = PrivateKeyDer::from_pem_slice(&read(key)?).map_err(|error| shown(key, &error))?;
     let mut config = ServerConfig::builder_with_provider(cryptography())
         .with_safe_default_protocol_versions()
         .and_then(|config| {
