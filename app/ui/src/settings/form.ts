@@ -9,6 +9,8 @@ export type Form = {
   /** The same with the edits. */
   now: Read;
   defaultOf: Read;
+  /** Whether the preload is a new number, or an old one next to a new size of the memory. */
+  ownPreload: () => boolean;
   /** What an edit makes of a setting; `null` is the default. */
   change: <K extends SettingKey>(key: K, value: SettingsChange[K]) => void;
 };
@@ -57,5 +59,9 @@ export function createForm(document: () => SettingsDocument): Form {
     });
     setErrors((all) => ({ ...all, [key]: undefined }));
   };
-  return { document, saved, now, defaultOf, change };
+  const ownPreload = (): boolean => {
+    const { cache, preload } = edits();
+    return preload === undefined ? cache !== undefined && of("preload").source === "file" : preload !== null;
+  };
+  return { document, saved, now, defaultOf, ownPreload, change };
 }

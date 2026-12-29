@@ -43,6 +43,12 @@
   border-bottom-color: var(--accent);
   color: var(--ink);
 }
+.top .dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--warn);
+}
 @media (hover: hover) {
   .top nav a:hover {
     color: var(--ink);

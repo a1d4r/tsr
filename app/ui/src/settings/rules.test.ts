@@ -30,13 +30,18 @@ const having =
   (key) =>
     ({ ...DEFAULTS, ...change })[key];
 
-const keys = (change: Partial<Settings>): Array<string> => Object.keys(mistakes(having(change)));
+const keys = (change: Partial<Settings>): Array<string> => Object.keys(mistakes(having(change), change.preload !== undefined));
 
 void test("what the server would refuse is found at its field", () => {
   assert.deepEqual(keys({}), []);
   assert.deepEqual(keys({ cache: 15, connections: 201, disconnect_timeout: 4 }), ["cache", "connections", "disconnect_timeout"]);
+  assert.deepEqual(keys({ cache: 32 }), []);
+  assert.deepEqual(keys({ cache: 32, preload: 17, download_limit: 0 }), ["preload", "download_limit"]);
+  assert.deepEqual(keys({ auth: "me" }), ["auth"]);
+  assert.deepEqual(keys({ auth: "@users" }), []);
+  assert.deepEqual(keys({ cert: "a.pem" }), ["listen_tls", "key"]);
   assert.deepEqual(keys({ listen: "0.0.0.0:8090" }), ["auth"]);
-  assert.deepEqual(keys({ listen_tls: "[::]:443" }), ["auth"]);
+  assert.deepEqual(keys({ listen_tls: "[::]:443", cert: "a", key: "b" }), ["auth"]);
   assert.deepEqual(keys({ listen: "0.0.0.0:8090", auth: "***" }), []);
   assert.deepEqual(keys({ no_auth: true, auth: "***" }), ["no_auth"]);
 });
@@ -46,6 +51,7 @@ void test("losing access is warned of", () => {
   const warned = (change: Partial<Settings>, host = "10.0.0.2", from: Partial<Settings> = open): Array<string> =>
     dangers(having(from), having({ ...from, ...change }), host);
   assert.deepEqual(warned({ cache: 128, hosts: ["a.example"] }), []);
+  assert.deepEqual(warned({ cache: 2048 }), [t().muchMemory(2048)]);
   assert.deepEqual(warned({ listen: "127.0.0.1:8090" }), [t().hidden]);
   assert.deepEqual(warned({ listen: "0.0.0.0:80", auth: "me:x" }), [t().moved("0.0.0.0:80"), t().newPassword]);
   const free = { auth: null, no_auth: true };

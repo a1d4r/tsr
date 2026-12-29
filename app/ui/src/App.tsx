@@ -5,6 +5,7 @@ import { Details } from "./details/details.tsx";
 import { lang } from "./i18n.ts";
 import { Login } from "./login.tsx";
 import { parse, route, SETTINGS, setRoute, torrentHref, TORRENTS } from "./nav.ts";
+import { edits } from "./settings/form.ts";
 import { Settings } from "./settings/settings.tsx";
 import { t } from "./text.ts";
 import { Torrents } from "./torrents/torrents.tsx";
@@ -14,11 +15,15 @@ import type { IconName } from "./ui/icons.tsx";
 import { Icon } from "./ui/icons.tsx";
 import { NoticeHost } from "./ui/notice.tsx";
 
-function Section(props: { href: string; icon: IconName; label: string; current: boolean }): JSX.Element {
+function Section(props: { href: string; icon: IconName; label: string; current: boolean; unsaved?: boolean }): JSX.Element {
   return (
     <a href={props.href} aria-current={props.current ? "page" : undefined}>
       <Icon name={props.icon} />
       {props.label}
+      <Show when={props.unsaved}>
+        <span class="dot" title={t().unsaved} />
+        <span class="unseen">{t().unsaved}</span>
+      </Show>
     </a>
   );
 }
@@ -27,6 +32,14 @@ const openHash = (): string | undefined => {
   const now = route();
   return now.page === "torrent" ? now.hash : undefined;
 };
+
+const unsaved = (): boolean => Object.keys(edits()).length > 0;
+
+function leaving(event: BeforeUnloadEvent): void {
+  if (unsaved()) {
+    event.preventDefault();
+  }
+}
 
 function moved(): void {
   setRoute(parse(location.hash));
@@ -37,9 +50,11 @@ export function App(): JSX.Element {
 
   onSettled(() => {
     window.addEventListener("hashchange", moved);
+    window.addEventListener("beforeunload", leaving);
     window.addEventListener("keydown", walkWithArrows);
     return () => {
       window.removeEventListener("hashchange", moved);
+      window.removeEventListener("beforeunload", leaving);
       window.removeEventListener("keydown", walkWithArrows);
     };
   });
@@ -78,7 +93,7 @@ export function App(): JSX.Element {
         <Show when={!locked()}>
           <nav aria-label={t().sections}>
             <Section href={TORRENTS} icon="film" label={t().torrents} current={route().page !== "settings"} />
-            <Section href={SETTINGS} icon="settings" label={t().settings} current={route().page === "settings"} />
+            <Section href={SETTINGS} icon="settings" label={t().settings} current={route().page === "settings"} unsaved={unsaved()} />
           </nav>
         </Show>
         <span class="offline" role="status">
