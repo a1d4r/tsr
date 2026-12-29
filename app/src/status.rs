@@ -1,11 +1,16 @@
 //! Torrents and the cache in the JSON of TorrServer. Like there, counters that are zero are left
 //! out.
 
-use tsr_engine::{InfoHash, Status};
+use tsr_engine::{InfoHash, PieceView, Status};
 use tsr_wire::json::Value;
 use tsr_wire::link::hex;
 
 use crate::library::Library;
+
+/// Clients ask for the cache every second. Of a torrent with more files than this they get
+/// neither those nor what they keep with it, and of the pieces only those next to the readers.
+const MAX_FILES: usize = 1000;
+const MAX_PIECES: usize = 4096;
 
 type Members = Vec<(String, Value)>;
 
@@ -118,7 +123,9 @@ pub fn cache(library: &Library, hash: &InfoHash) -> Value {
         return Value::Object(Vec::new());
     };
     let length = u64::from(info.piece_length);
-    let pieces = cache.pieces.iter().filter(|piece| piece.held > 0);
+    let held = cache.pieces.into_iter().filter(|piece| piece.held > 0);
+    let readers: Vec<_> = cache.readers.iter().map(|(at, _)| at / length).collect();
+    let pieces = nearest(held.collect(), &readers, MAX_PIECES).into_iter();
     let pieces = pieces.map(|piece| {
         let held = u64::from(piece.held) * u64::from(tsr_wire::torrent::BLOCK);
         let whole = u64::from(info.piece_size(piece.index).unwrap_or(0));
@@ -138,19 +145,35 @@ pub fn cache(library: &Library, hash: &InfoHash) -> Value {
             member("Reader", at / length),
         ])
     });
+    let mut torrent = full(library, hash);
+    if info.files.len() > MAX_FILES
+        && let Some(Value::Object(members)) = &mut torrent
+    {
+        members.retain(|(name, _)| name != "file_stats" && name != "data");
+    }
     Value::Object(vec![
         member("Hash", hex(hash).as_str()),
         member("Capacity", cache.capacity),
         member("Filled", cache.filled),
         member("PiecesLength", length),
         member("PiecesCount", info.pieces.len() as u64),
-        (
-            "Torrent".to_string(),
-            full(library, hash).unwrap_or(Value::Null),
-        ),
+        ("Torrent".to_string(), torrent.unwrap_or(Value::Null)),
         ("Pieces".to_string(), Value::Object(pieces.collect())),
         ("Readers".to_string(), Value::Array(readers.collect())),
     ])
+}
+
+/// At most so many of the pieces, those closest to the readers.
+fn nearest(mut pieces: Vec<PieceView>, readers: &[u64], most: usize) -> Vec<PieceView> {
+    if pieces.len() > most {
+        pieces.sort_by_key(|piece| {
+            let at = u64::from(piece.index);
+            readers.iter().map(|reader| reader.abs_diff(at)).min()
+        });
+        pieces.truncate(most);
+        pieces.sort_by_key(|piece| piece.index);
+    }
+    pieces
 }
 
 /// What TorrServer's settings would be. Lampa takes a server without `CacheSize` for another
@@ -194,4 +217,28 @@ pub fn settings(cache: u64, upload_limit: Option<u64>) -> Value {
         members.push((name.to_string(), Value::Bool(value)));
     }
     Value::Object(members)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pieces_next_to_readers_are_shown_first() {
+        let pieces = |range: std::ops::Range<u32>| {
+            range.map(|index| PieceView {
+                index,
+                held: 1,
+                done: true,
+            })
+        };
+        let shown = |readers: &[u64], most| {
+            let shown = nearest(pieces(0..100).collect(), readers, most).into_iter();
+            shown.map(|piece| piece.index).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&[50], 3), [49, 50, 51]);
+        assert_eq!(shown(&[10, 90], 2), [10, 90]);
+        assert_eq!(shown(&[], 2), [0, 1]);
+        assert_eq!(shown(&[50], 100).len(), 100);
+    }
 }

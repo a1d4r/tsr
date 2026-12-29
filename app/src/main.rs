@@ -11,6 +11,7 @@ mod socket;
 #[cfg(test)]
 mod stand;
 mod status;
+mod viewed;
 
 use std::process::ExitCode;
 

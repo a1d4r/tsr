@@ -134,7 +134,7 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
                 "/torrents" => torrents(app, &body).await,
                 "/settings" => settings(app, &body),
                 "/cache" => cache(app, &body),
-                _ => viewed(&body),
+                _ => viewed(app, &body).await,
             },
             Err(text) => refuse(400, text),
         };
@@ -272,7 +272,7 @@ async fn torrents(app: &App, body: &Value) -> Outcome<Option<Value>> {
         }
         "rem" => {
             if let Some(hash) = named(body)? {
-                library.remove(&hash).await.map_err(failed)?;
+                library.remove(&[hash]).await.map_err(failed)?;
             }
             Ok(None)
         }
@@ -282,6 +282,7 @@ async fn torrents(app: &App, body: &Value) -> Outcome<Option<Value>> {
             }
             Ok(None)
         }
+        "wipe" => library.wipe().await.map(|()| None).map_err(failed),
         other => refuse(400, format!("unknown action: {other:?}")),
     }
 }
@@ -304,13 +305,43 @@ fn cache(app: &App, body: &Value) -> Outcome<Option<Value>> {
     }
 }
 
-/// What was watched is not remembered yet.
-fn viewed(body: &Value) -> Outcome<Option<Value>> {
-    match text(body, "action").as_str() {
-        "list" => Ok(Some(Value::Array(Vec::new()))),
-        "set" | "rem" => named(body).map(|_| None),
-        _ => Ok(None),
+/// What was watched. Times are not kept, like in TorrServer unless it is told to.
+async fn viewed(app: &App, body: &Value) -> Outcome<Option<Value>> {
+    let library = &app.library;
+    let viewed = &library.viewed;
+    let action = text(body, "action");
+    match action.as_str() {
+        "list" => match text(body, "hash").as_str() {
+            "" => return Ok(Some(viewed.list(None))),
+            hash => {
+                let list = parse_hash(hash).map(|hash| viewed.list(Some(&hash)));
+                return Ok(Some(list.unwrap_or(Value::Array(Vec::new()))));
+            }
+        },
+        "set" | "rem" => {}
+        _ => return Ok(None),
     }
+    let Some(hash) = named(body)? else {
+        return Ok(None);
+    };
+    let rem = action == "rem";
+    let number = match body.get("file_index") {
+        None | Some(Value::Null) => Some(0),
+        Some(Value::Number(number)) if rem && &**number == "-1" => None,
+        Some(Value::Number(number)) => match number.parse() {
+            Ok(number) => Some(number),
+            Err(_) => return refuse(400, "\"file_index\" is wrong"),
+        },
+        Some(_) => return refuse(400, "\"file_index\" is wrong"),
+    };
+    let failed = |text| Refusal(500, text);
+    match number {
+        Some(number) if !rem => {
+            viewed.set(&hash, number).map_err(failed)?;
+        }
+        number => viewed.remove(&hash, number),
+    }
+    library.save_viewed().await.map(|()| None).map_err(failed)
 }
 
 /// Adds the torrent files of a form.
@@ -362,6 +393,16 @@ fn parameter<'a>(query: &'a str, name: &str) -> Option<&'a str> {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         (key == name).then_some(value)
     })
+}
+
+/// The file a playlist is to start from.
+fn first(library: &Library, query: &str, hash: &InfoHash) -> Option<usize> {
+    match parameter(query, "index").filter(|index| !index.is_empty()) {
+        Some(index) => index.parse().ok(),
+        None => parameter(query, "fromlast")
+            .and_then(|_| library.viewed.last(hash))
+            .map(|number| number as usize),
+    }
 }
 
 /// Waits for the files of a torrent.
@@ -471,7 +512,8 @@ async fn stream(
         };
     }
     if has("m3u") {
-        return list(to, request, name, &hash, &files, index).await;
+        let from = first(&app.library, query, &hash);
+        return list(to, request, name, &hash, &files, from).await;
     }
     if !has("play") {
         return to.respond(Head::new(200), b"").await;
@@ -528,9 +570,11 @@ async fn playlist(
     let Some(hash) = parse_hash(hash).filter(|hash| app.library.knows(hash)) else {
         return error(to, 404, "torrent not found").await;
     };
-    let from = parameter(query, "index").and_then(|number| number.parse().ok());
     match to.wait(ready(&app.library, hash)).await? {
-        Ok((_, files)) => list(to, request, name, &hash, &files, from).await,
+        Ok((_, files)) => {
+            let from = first(&app.library, query, &hash);
+            list(to, request, name, &hash, &files, from).await
+        }
         Err(refusal) => tell(to, refusal).await,
     }
 }
@@ -609,7 +653,10 @@ async fn give(
         return to.respond_head(&head).await;
     }
     match app.library.engine.open(hash, at, part).await {
-        Ok(reader) => to.stream(head, reader).await,
+        Ok(reader) => {
+            app.library.watched(hash, number as u32);
+            to.stream(head, reader).await
+        }
         Err(OpenError::NotFound) => error(to, 404, "torrent not found").await,
         Err(OpenError::Busy) => {
             let head = Head::new(503).header("Retry-After", "5");
@@ -1051,6 +1098,63 @@ mod tests {
                 (saved.info_hash, saved.trackers),
                 (info, vec![vec![tracker.to_string()]])
             );
+        });
+    }
+
+    #[test]
+    fn what_was_watched_is_remembered() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let (_, body) = server.ask(form(&[("save", "")], &show())).await;
+            let hash = field(&json::parse(&body).unwrap(), "hash").to_string();
+            server.meet_peer(&parse_hash(&hash).unwrap()).await;
+            let list = format!(r#"{{"action":"list","hash":"{hash}"}}"#);
+            let play = |method: &str, number: u32| {
+                format!(
+                    "{method} /stream?link={hash}&index={number}&play HTTP/1.1\r\n\
+                     Range: bytes=0-7\r\n\r\n"
+                )
+            };
+            server.ask(play("HEAD", 1)).await;
+            let none = Value::Array(Vec::new());
+            assert_eq!(command(&server, "/viewed", &list).await, none);
+            for _ in 0..2 {
+                server.ask(play("GET", 1)).await;
+            }
+            let set = format!(r#"{{"action":"set","hash":"{hash}","file_index":2}}"#);
+            command(&server, "/viewed", &set).await;
+
+            let again = Server::new(Directory(server.directory.0.clone()), None);
+            let marks = command(&again, "/viewed", r#"{"action":"list"}"#).await;
+            let wanted = [1, 2]
+                .map(|number| format!(r#"{{"hash":"{hash}","file_index":{number},"timecode":0}}"#));
+            let wanted = format!("[{}]", wanted.join(","));
+            assert_eq!(marks, json::parse(wanted.as_bytes()).unwrap());
+            for (query, links) in [("fromlast", 1), ("index=1&fromlast", 2), ("", 2)] {
+                for path in [
+                    format!("/playlist?hash={hash}&{query}"),
+                    format!("/stream?link={hash}&m3u&{query}"),
+                ] {
+                    let ask = format!("GET {path} HTTP/1.1\r\n\r\n");
+                    let (_, body) = again.ask(ask).await;
+                    let text = String::from_utf8(body).unwrap();
+                    assert_eq!(text.matches("#EXTINF").count(), links, "{path}");
+                }
+            }
+            for index in ["-1", "1.5", "\"1\""] {
+                let set = format!(r#"{{"action":"set","hash":"{hash}","file_index":{index}}}"#);
+                let (head, _) = again.ask(post("/viewed", &set)).await;
+                assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+            }
+
+            command(&again, "/torrents", r#"{"action":"wipe"}"#).await;
+            let list = r#"{"action":"list"}"#;
+            for path in ["/viewed", "/torrents"] {
+                assert_eq!(command(&again, path, list).await, none);
+            }
+            let left = std::fs::read(again.directory.0.join("viewed.json")).unwrap();
+            assert_eq!(left, b"{}");
+            assert_eq!(std::fs::read_dir(&again.directory.0).unwrap().count(), 1);
         });
     }
 
