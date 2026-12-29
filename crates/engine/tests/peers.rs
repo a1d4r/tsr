@@ -1664,6 +1664,8 @@ fn the_cache_changes_its_size_under_a_reader() {
         let at = LENGTH - reader.left() as usize;
         read(&mut reader, &film, at, LENGTH / 2).await.unwrap();
 
+        // The first may have nothing left to read.
+        let mut reader = open(&engine, &hash, 0..LENGTH).await;
         engine.configure(limits(PIECE / 2));
         let error = reader.ready().await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
