@@ -47,7 +47,7 @@ pub fn origin(request: &Request, https: bool) -> String {
         .filter(|scheme| ["http", "https"].contains(scheme))
         .unwrap_or(if https { "https" } else { "http" });
     let host = header("x-forwarded-host")
-        .filter(|host| authority::split(host).is_ok())
+        .filter(|host| authority::split(host).is_ok() && !host.contains(['/', '\\', '?', '#', '@']))
         .or_else(|| header("host"));
     format!("{scheme}://{}", host.unwrap_or("localhost"))
 }
@@ -180,6 +180,21 @@ mod tests {
         // Every track goes with every video.
         let same = |at| [format!("{at}/a.mkv"), format!("a.{at}.mka")];
         assert!(playlist(1500, same).len() < 2 * MAX_TRACKED);
+    }
+
+    #[test]
+    fn a_proxy_tells_the_host_and_nothing_more() {
+        for (forwarded, expected) in [
+            ("tv.example:81", "http://tv.example:81"),
+            ("[::1]:81, inner", "http://[::1]:81"),
+            ("evil.example/x#", "http://nas"),
+            ("me@evil.example", "http://nas"),
+        ] {
+            let head =
+                format!("GET / HTTP/1.1\r\nHost: nas\r\nX-Forwarded-Host: {forwarded}\r\n\r\n");
+            let request = Request::parse(head.as_bytes(), &mut 0).unwrap().unwrap().0;
+            assert_eq!(origin(&request, false), expected);
+        }
     }
 
     #[test]

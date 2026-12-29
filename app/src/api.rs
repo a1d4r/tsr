@@ -736,6 +736,8 @@ async fn list(
     };
     let head = Head::new(200)
         .header("Content-Type", "audio/x-mpegurl")
+        // The links are as the client has asked, others may reach us by another name.
+        .header("Cache-Control", "no-store")
         .header(
             "Content-Disposition",
             format!("attachment; filename=\"{name}\""),
