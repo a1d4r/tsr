@@ -223,7 +223,8 @@ impl Library {
                 }
             }
             library.with(&hash, |entry| {
-                if is_mine(entry) {
+                // It has none while its files are being deleted, and gets it back if that fails.
+                if entry.storage.is_none() || is_mine(entry) {
                     entry.downloading = false;
                 }
             });
