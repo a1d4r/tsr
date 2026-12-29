@@ -313,6 +313,13 @@ impl Connection {
         Ok(())
     }
 
+    /// Keeps the client waiting, as one that makes way for others.
+    pub async fn delay(&mut self, time: Duration) {
+        self.place.set_silent(true);
+        sleep(time).await;
+        self.place.set_silent(false);
+    }
+
     /// Waits for `work`, but not longer than the client does.
     pub async fn wait<T>(&mut self, work: impl Future<Output = T>) -> io::Result<T> {
         tokio::select! {
@@ -822,6 +829,31 @@ mod tests {
             let asked = timeout(Duration::from_secs(5), server.ask(&form)).await;
             let (head, _) = asked.expect("the form waits for those of others");
             assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+        });
+    }
+
+    #[test]
+    fn guessing_a_password_takes_long_for_the_guesser_alone() {
+        run(async {
+            let server = Server::new(Directory::new(), Some("me:x"));
+            let list = r#"{"action":"list"}"#;
+            let ask = |header: &str| {
+                let length = list.len();
+                let head = format!("POST /torrents HTTP/1.1\r\nContent-Length: {length}\r\n");
+                format!("{head}{header}\r\n{list}")
+            };
+            let mut guesser = Client::new(server.address).await;
+            let start = Instant::now();
+            guesser.send(ask("Authorization: Basic bWU6eQ==\r\n")).await;
+            sleep(Duration::from_millis(50)).await;
+            // Neither is one that has yet to ask its user.
+            for (header, status) in [("Authorization: Basic bWU6eA==\r\n", 200), ("", 401)] {
+                let (head, _) = server.ask(ask(header)).await;
+                assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{head}");
+            }
+            assert!(start.elapsed() < api::WRONG);
+            assert!(guesser.head().await.starts_with("HTTP/1.1 401 "));
+            assert!(start.elapsed() >= api::WRONG);
         });
     }
 

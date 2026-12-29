@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::io;
 use std::rc::Rc;
+use std::time::Duration;
 
 use tokio::sync::Semaphore;
 use tokio::task::spawn_local;
@@ -24,6 +25,8 @@ use crate::{playlist, preload, status};
 const MAX_FORM: u64 = torrent::MAX_SIZE as u64 + (1 << 20);
 /// Lampa describes a whole film in `data`.
 const MAX_JSON: u64 = 1 << 20;
+/// How long the answer to a wrong password takes.
+pub const WRONG: Duration = Duration::from_secs(1);
 /// Clients look for `MatriX` and the number of the version whose API they may use.
 const VERSION: &str = concat!("MatriX.153 TSR/", env!("CARGO_PKG_VERSION"));
 
@@ -109,6 +112,9 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
         return to.respond(head, b"").await;
     }
     let admitted = app.accounts.admit(request);
+    if !admitted && request.header("authorization").is_some() {
+        to.delay(WRONG).await;
+    }
     if command && !admitted {
         return unauthorized(to).await;
     }
@@ -614,7 +620,6 @@ async fn give(
 mod tests {
     use super::*;
     use crate::stand::{Directory, LENGTH, Server, form, length, post, run, show, start, torrent};
-    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::time::sleep;
