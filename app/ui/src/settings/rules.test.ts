@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Settings } from "../types.ts";
+import type { Read } from "./rules.ts";
+import { dangers, mistakes } from "./rules.ts";
+import { t } from "./text.ts";
+
+const DEFAULTS: Settings = {
+  listen: "127.0.0.1:8090",
+  listen_tls: null,
+  cert: null,
+  key: null,
+  auth: null,
+  no_auth: false,
+  hosts: [],
+  cache: 64,
+  preload: 32,
+  connections: 50,
+  disconnect_timeout: 30,
+  download_limit: null,
+  upload_limit: null,
+  dht: true,
+  pex: true,
+  utp: true,
+  trackers: null,
+};
+
+const having =
+  (change: Partial<Settings>): Read =>
+  (key) =>
+    ({ ...DEFAULTS, ...change })[key];
+
+const keys = (change: Partial<Settings>): Array<string> => Object.keys(mistakes(having(change)));
+
+void test("what the server would refuse is found at its field", () => {
+  assert.deepEqual(keys({}), []);
+  assert.deepEqual(keys({ cache: 15, connections: 201, disconnect_timeout: 4 }), ["cache", "connections", "disconnect_timeout"]);
+  assert.deepEqual(keys({ listen: "0.0.0.0:8090" }), ["auth"]);
+  assert.deepEqual(keys({ listen_tls: "[::]:443" }), ["auth"]);
+  assert.deepEqual(keys({ listen: "0.0.0.0:8090", auth: "***" }), []);
+  assert.deepEqual(keys({ no_auth: true, auth: "***" }), ["no_auth"]);
+});
+
+void test("losing access is warned of", () => {
+  const open = { listen: "0.0.0.0:8090", auth: "***" };
+  const warned = (change: Partial<Settings>, host = "10.0.0.2", from: Partial<Settings> = open): Array<string> =>
+    dangers(having(from), having({ ...from, ...change }), host);
+  assert.deepEqual(warned({ cache: 128, hosts: ["a.example"] }), []);
+  assert.deepEqual(warned({ listen: "127.0.0.1:8090" }), [t().hidden]);
+  assert.deepEqual(warned({ listen: "0.0.0.0:80", auth: "me:x" }), [t().moved("0.0.0.0:80"), t().newPassword]);
+  const free = { auth: null, no_auth: true };
+  assert.deepEqual(warned(free), [t().open]);
+  assert.deepEqual(warned(free, "tv.example"), [t().open, t().unnamed("tv.example")]);
+  assert.deepEqual(warned({ ...free, hosts: ["TV.example"] }, "tv.example"), [t().open]);
+  assert.deepEqual(warned({ hosts: [] }, "tv.example", { ...free, hosts: ["tv.example"] }), [t().unnamed("tv.example")]);
+});
