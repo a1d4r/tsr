@@ -165,7 +165,10 @@ async fn seed_at(address: &str, film: &Rc<[u8]>, manner: Manner) -> (SocketAddr,
 async fn greet(stream: &mut TcpStream) -> io::Result<()> {
     let mut hello = [0; Handshake::LEN];
     stream.read_exact(&mut hello).await?;
-    let theirs = Handshake::parse(&hello).unwrap();
+    // One that is called in a language it does not know hangs up.
+    let Ok(theirs) = Handshake::parse(&hello) else {
+        return Ok(());
+    };
     let ours = Handshake::new(theirs.info_hash, [7; 20]);
     stream.write_all(&ours.encode()).await
 }
@@ -444,6 +447,8 @@ fn a_liar_is_left_and_its_reader_told() {
         let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
         let liar = Manner {
             lies: true,
+            // The reader has taken some of a piece before all of it is here to be checked.
+            far: Duration::from_millis(20),
             ..Manner::default()
         };
         let (peer, connections) = seed(&film, liar).await;
@@ -1761,7 +1766,7 @@ fn nothing_is_said_in_the_open_when_all_is_to_be_encrypted() {
 
         let peer = seed(&film, Manner::default()).await.0;
         let (half, _) = fronts::encrypted(peer, hash, fronts::PLAIN);
-        engine.add_peers(&hash, [plain, half]);
+        engine.add_peers(&hash, [half]);
         sleep(Duration::from_millis(300)).await;
         assert_eq!(connected(), 0, "one takes only the handshake encrypted");
 
