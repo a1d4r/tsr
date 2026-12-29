@@ -212,7 +212,11 @@ export function Choices<T extends string | boolean>(props: ChoicesProps<T>): JSX
             aria-label={option().label}
             title={option().label}
             disabled={props.disabled}
-            onClick={() => props.onValue(option().value)}
+            onClick={() => {
+              if (option().value !== props.value) {
+                props.onValue(option().value);
+              }
+            }}
           >
             <Show when={option().value === props.value}>{option().label}</Show>
           </button>
