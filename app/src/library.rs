@@ -23,6 +23,7 @@ use tsr_wire::torrent::{Info, MAX_SIZE, Torrent};
 use crate::file;
 use crate::files::Files;
 use crate::preload::Preload;
+use crate::viewed::Viewed;
 
 /// How long peers may take to give the files of a magnet link, as in TorrServer.
 const METADATA: Duration = Duration::from_secs(90);
@@ -83,6 +84,7 @@ impl Entry {
 
 pub struct Library {
     pub engine: Engine,
+    pub viewed: Viewed,
     directory: PathBuf,
     /// Links given by users may lead to these addresses.
     rules: Rules,
@@ -117,6 +119,7 @@ impl Library {
         }
         Ok(Library {
             engine,
+            viewed: Viewed::open(directory.join("viewed.json"))?,
             directory: directory.to_path_buf(),
             rules,
             entries: RefCell::new(entries),
@@ -395,11 +398,34 @@ impl Library {
         self.store(hash).await
     }
 
-    /// Forgets a torrent for good.
+    /// Forgets a torrent for good, and what was viewed of it.
     pub async fn remove(&self, hash: &InfoHash) -> Result<(), String> {
         self.engine.remove(hash);
         self.entries.borrow_mut().remove(hash);
-        self.store(hash).await
+        self.viewed.remove(hash, None);
+        let removed = self.store(hash).await;
+        removed.and(self.save_viewed().await)
+    }
+
+    /// Notes that a file is being watched. Nobody waits for the disk.
+    pub fn watched(self: &Rc<Self>, hash: &InfoHash, number: u32) {
+        match self.viewed.set(hash, number) {
+            Ok(true) => {
+                let library = Rc::clone(self);
+                spawn_local(async move {
+                    if let Err(error) = library.save_viewed().await {
+                        eprintln!("{error}");
+                    }
+                });
+            }
+            Ok(false) => {}
+            Err(error) => eprintln!("{}: {error}", hex(hash)),
+        }
+    }
+
+    pub async fn save_viewed(&self) -> Result<(), String> {
+        let _turn = self.writing.lock().await;
+        self.viewed.save().await
     }
 
     /// Waits for the files being changed, and lets no more change until what it gives is dropped.
