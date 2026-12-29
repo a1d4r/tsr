@@ -38,6 +38,7 @@ unused_result_ok = "warn"
 tsr-engine = { path = "crates/engine" }
 tsr-utp = { path = "libs/utp" }
 tsr-wire = { path = "libs/wire" }
+ring = { version = "0.17", default-features = false }
 sha1 = { version = "0.11", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "1.54", default-features = false, features = ["rt", "net", "io-util", "time", "sync", "macros"] }

@@ -474,7 +474,8 @@ impl Connection {
         for &liar in &liars {
             torrent.ban(self.torrent, liar, &mut state.cache, now);
         }
-        if !liars.is_empty() {
+        // What is checked can be stored, and makes room for more.
+        if !liars.is_empty() || state.cache.has_goal(self.torrent) {
             state.plan(now);
         }
     }

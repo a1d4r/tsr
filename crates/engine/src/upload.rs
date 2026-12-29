@@ -284,7 +284,7 @@ mod tests {
         let mut state = shared.state.borrow_mut();
         let id = state.add(&shared, [0; 20], String::new(), Some((info, &[])), vec![]);
         let torrent = state.torrents.get_mut(&id).unwrap();
-        torrent.open = true;
+        (torrent.open, torrent.swarm) = (true, true);
         let info = torrent.info.clone().unwrap();
         state.cache.insert(id, info);
         drop(state);
@@ -328,7 +328,7 @@ mod tests {
             .torrents
             .get_mut(&id)
             .unwrap()
-            .open = false;
+            .swarm = false;
         let peers: Vec<_> = addresses.clone().collect();
         shared.found(id, &peers, Source::Tracker, false);
         let mut streams = Vec::new();
@@ -336,7 +336,8 @@ mod tests {
             streams.push(TcpStream::connect(address).await.unwrap());
         }
         let mut state = shared.state.borrow_mut();
-        state.torrents.get_mut(&id).unwrap().open = true;
+        let torrent = state.torrents.get_mut(&id).unwrap();
+        (torrent.open, torrent.swarm) = (true, true);
         let way = Way {
             utp: false,
             encrypted: false,
@@ -428,7 +429,7 @@ mod tests {
             .torrents
             .get_mut(&id)
             .unwrap()
-            .open = false;
+            .swarm = false;
         shared.found(id, &new, Source::Dht, false);
         let mut state = shared.state.borrow_mut();
         let State {

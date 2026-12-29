@@ -1,0 +1,181 @@
+//! The names under which the files of a torrent are stored. Those in the torrent are a stranger's:
+//! they may be such as Windows has no files by, differ in nothing but case, or be too long. The
+//! rules are the same everywhere, as folders are shared and moved.
+
+use std::collections::BTreeSet;
+
+use tsr_wire::torrent::Info;
+
+/// The most bytes of a name most file systems have, less what is added to one that is taken.
+const MAX_NAME: usize = 255 - 16;
+/// An ending longer than this is part of the name.
+const MAX_ENDING: usize = 16;
+
+/// `name` as one that every system takes.
+fn safe(name: &str) -> String {
+    let forbidden = |c: char| c.is_control() || "<>:\"/\\|?*".contains(c);
+    let name = name.replace(forbidden, "_");
+    let mut name = name.trim_end_matches(['.', ' ']).to_string();
+    let device = name.split('.').next().unwrap_or_default().trim_end();
+    let device = device.to_ascii_uppercase();
+    let number = device
+        .strip_prefix("COM")
+        .or_else(|| device.strip_prefix("LPT"));
+    let numbered = number.is_some_and(|number| {
+        let mut number = number.chars();
+        number.next().is_some_and(|c| "0123456789¹²³".contains(c)) && number.next().is_none()
+    });
+    let devices = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    if name.is_empty() || numbered || devices.contains(&device.as_str()) {
+        name.insert(0, '_');
+    }
+    if name.len() > MAX_NAME {
+        let (stem, ending) = split(&name);
+        let most = stem.floor_char_boundary(MAX_NAME - ending.len());
+        name = format!("{}{ending}", stem[..most].trim_end());
+    }
+    name
+}
+
+/// A name and its ending, with the dot.
+fn split(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 && name.len() - dot <= MAX_ENDING => name.split_at(dot),
+        _ => (name, ""),
+    }
+}
+
+fn last(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or_default()
+}
+
+/// The name for the only file of a torrent, or for the folder of its files: the first that is
+/// free. The second is nobody else's.
+pub fn tops(info: &Info, hash: &[u8; 20]) -> [String; 2] {
+    let short: String = hash[..4].iter().map(|byte| format!("{byte:02x}")).collect();
+    let (name, second) = match info.files.as_slice() {
+        [file] => {
+            let name = safe(last(&file.path));
+            let (stem, ending) = split(&name);
+            let second = format!("{stem} [{short}]{ending}");
+            (name, second)
+        }
+        _ => {
+            let name = safe(&info.name);
+            let second = format!("{name} [{short}]");
+            (name, second)
+        }
+    };
+    [name, second]
+}
+
+/// Where each file goes, below `top`. No two are the same even where case is not told apart, and
+/// none is in the place of a folder of another.
+pub fn paths(info: &Info, top: &str) -> Vec<String> {
+    if info.files.len() == 1 {
+        return vec![top.to_string()];
+    }
+    let (mut files, mut folders) = (BTreeSet::new(), BTreeSet::new());
+    let mut paths = Vec::with_capacity(info.files.len());
+    for (at, file) in info.files.iter().enumerate() {
+        let mut path = top.to_string();
+        let mut key = String::new();
+        let mut parts = file.path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            let mut name = safe(part);
+            let is_file = parts.peek().is_none();
+            let taken = |name: &str| {
+                let key = format!("{key}/{}", name.to_lowercase());
+                files.contains(&key) || is_file && folders.contains(&key)
+            };
+            if taken(&name) {
+                name = safe(&format!("{at} {name}"));
+            }
+            while taken(&name) {
+                name.insert(0, '_');
+            }
+            path.push('/');
+            path.push_str(&name);
+            key.push('/');
+            key.push_str(&name.to_lowercase());
+            match is_file {
+                true => files.insert(key.clone()),
+                false => folders.insert(key.clone()),
+            };
+        }
+        paths.push(path);
+    }
+    paths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tsr_wire::torrent::File;
+
+    fn info(name: &str, files: &[&str]) -> Info {
+        let file = |path: &&str| File {
+            path: path.to_string(),
+            offset: 0,
+            length: 1,
+        };
+        Info {
+            name: name.to_string(),
+            length: 1,
+            piece_length: 1,
+            pieces: Box::default(),
+            files: files.iter().map(file).collect(),
+            private: false,
+        }
+    }
+
+    #[test]
+    fn names_are_such_as_every_system_takes() {
+        for (name, expected) in [
+            ("Film (2026).mkv", "Film (2026).mkv"),
+            ("Кто? Где: когда.mkv", "Кто_ Где_ когда.mkv"),
+            ("..", "_"),
+            ("", "_"),
+            ("a/../b", "a_.._b"),
+            ("C:\\x", "C__x"),
+            ("CON", "_CON"),
+            ("nul.tar.gz", "_nul.tar.gz"),
+            ("com1 .txt", "_com1 .txt"),
+            ("COM¹", "_COM¹"),
+            ("console", "console"),
+            ("com10", "com10"),
+            ("ends. . ", "ends"),
+            (".hidden", ".hidden"),
+        ] {
+            assert_eq!(safe(name), expected, "{name:?}");
+        }
+        let long = safe(&format!("{}.mkv", "я".repeat(300)));
+        assert!(long.len() <= MAX_NAME && long.ends_with("я.mkv"), "{long}");
+    }
+
+    #[test]
+    fn a_torrent_has_a_second_name() {
+        let hash = [0xab; 20];
+        let one = tops(&info("Folder", &["Film.mkv"]), &hash);
+        assert_eq!(one, ["Film.mkv", "Film [abababab].mkv"]);
+        let more = tops(&info("Show 1.5", &["a", "b"]), &hash);
+        assert_eq!(more, ["Show 1.5", "Show 1.5 [abababab]"]);
+    }
+
+    #[test]
+    fn no_two_files_share_a_place() {
+        let files = ["a", "A", "a/b", "c/d", "c", "e?", "e*", "5 c"];
+        let paths = paths(&info("Top", &files), "Top");
+        let expected = [
+            "Top/a",
+            "Top/1 A",
+            "Top/2 a/b",
+            "Top/c/d",
+            "Top/4 c",
+            "Top/e_",
+            "Top/6 e_",
+            "Top/5 c",
+        ];
+        assert_eq!(paths, expected);
+    }
+}

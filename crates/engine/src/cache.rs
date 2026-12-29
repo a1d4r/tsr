@@ -4,8 +4,10 @@
 //! What a reader stands on is always let in; room for it is made from what is farthest from every
 //! reader, pieces ready ahead of one included. Anything else is let in only while it fits whole.
 
+mod goal;
+
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
 use std::io::IoSlice;
 use std::ops::Range;
@@ -19,6 +21,8 @@ use tsr_wire::torrent::{BLOCK, Info};
 
 use crate::pool::{Pool, SLOT};
 use crate::quota::Quota;
+
+pub use goal::{Goal, pieces_of};
 
 pub type TorrentId = u32;
 pub type PeerId = u32;
@@ -306,6 +310,8 @@ struct Contents {
     info: Rc<Info>,
     /// What has been read of the end of a file.
     index: Range<u64>,
+    /// It is to be stored.
+    goal: Option<Goal>,
 }
 
 /// Where a block that is arriving goes.
@@ -388,6 +394,12 @@ pub struct Cache {
     /// Pieces no reader comes to any more, but some of which was given unchecked: they are fetched
     /// to the end to find out whether that was wrong, and by whom.
     doubtful: Vec<Key>,
+    /// Pieces that are fetched or held to be stored.
+    kept: BTreeSet<Key>,
+    /// The slots readers have to leave to those of them not begun yet.
+    awaited: u32,
+    /// A reader waits for blocks that are coming: none are asked for to be stored.
+    pub rush: bool,
     /// The last generation or reader id given out.
     last: u64,
     /// What has changed since the last plan was given.
@@ -413,6 +425,9 @@ impl Cache {
             pieces: BTreeMap::new(),
             readers: Vec::new(),
             doubtful: Vec::new(),
+            kept: BTreeSet::new(),
+            awaited: 0,
+            rush: false,
             last: 0,
             shift: Shift::default(),
             lost: Vec::new(),
@@ -457,7 +472,9 @@ impl Cache {
 
     pub fn insert(&mut self, torrent: TorrentId, info: Rc<Info>) {
         let index = 0..0;
-        self.torrents.insert(torrent, Contents { info, index });
+        let goal = None;
+        self.torrents
+            .insert(torrent, Contents { info, index, goal });
     }
 
     /// Forgets a torrent and gives its memory back to the system.
@@ -514,7 +531,11 @@ impl Cache {
     /// The windows are to be looked at next.
     pub fn open(&mut self, torrent: TorrentId, range: Range<u64>, file_end: u64) -> ReaderId {
         self.last += 1;
-        self.shift.jumped = true;
+        let key = Key {
+            torrent,
+            piece: (range.start / self.piece_length(torrent)) as u32,
+        };
+        self.shift.jumped |= !self.reads(key);
         self.readers.push(Reader {
             id: self.last,
             torrent,
@@ -544,6 +565,7 @@ impl Cache {
         if self.pool.slabs() > (self.limit as usize).div_ceil(64) {
             self.pool.trim();
         }
+        self.rotate();
         for reader in &mut self.readers {
             reader.rate = (reader.rate + reader.pos - reader.measured) / 2;
             reader.measured = reader.pos;
@@ -652,28 +674,42 @@ impl Cache {
 
     /// Gives every reader its share of the cache as a window and decides which pieces are in it.
     pub fn plan(&mut self, now: Instant) -> Shift {
-        self.share();
+        let beside = self.beside();
+        let unused = self.share(beside);
         self.doubt();
+        self.keep((beside + unused).min(self.limit / 2).max(beside));
         self.drop_unfinished();
         let mut victims = None;
         self.admit_current(&mut victims, now);
+        self.awaited = self.awaited();
         self.admit_ahead(&mut victims);
+        self.awaited = 0;
+        self.admit_kept(&mut victims);
         std::mem::take(&mut self.shift)
     }
 
-    /// Splits the cache evenly; what a reader near its end does not need goes to the others.
-    fn share(&mut self) {
-        let mut left = self.limit();
-        let mut open: Vec<&mut Reader> = self.readers.iter_mut().filter(|r| r.is_open()).collect();
-        open.sort_by_key(|reader| reader.end - reader.pos);
+    /// Splits the cache evenly, but for the slots `beside`; what a reader near its end does not need
+    /// goes to the others. Says how many slots are left then.
+    fn share(&mut self, beside: u32) -> u32 {
+        let all = u64::from(self.limit - beside) * SLOT as u64;
+        let mut left = all;
+        let open = self.readers.iter().enumerate();
+        let open = open.filter(|(_, reader)| reader.is_open());
+        let mut open: Vec<(u64, usize)> = open
+            .map(|(index, reader)| (self.lacking(reader, all), index))
+            .collect();
+        open.sort_unstable();
         let count = open.len() as u64;
-        for (at, reader) in (0..).zip(open) {
+        for (at, (lacking, index)) in (0..).zip(open) {
             let share = left / (count - at);
-            let ahead = share.min(reader.end - reader.pos);
+            let ahead = share.min(lacking);
             left -= ahead;
-            reader.window = reader.pos.saturating_sub(BEHIND.min(share / 8))..reader.pos + ahead;
+            let end = self.reach(&self.readers[index], ahead, all);
+            let reader = &mut self.readers[index];
+            reader.window = reader.pos.saturating_sub(BEHIND.min(share / 8))..end;
             reader.planned = reader.pos;
         }
+        (left / SLOT as u64) as u32
     }
 
     /// Whether a reader comes to a piece.
@@ -714,6 +750,7 @@ impl Cache {
                 let mut readers = self.of(key.torrent).peekable();
                 piece.open
                     && !self.doubtful.contains(&key)
+                    && !self.kept.contains(&key)
                     && readers.peek().is_some()
                     && !readers.any(|reader| {
                         let ahead = reader.pos < span.end;
@@ -775,13 +812,14 @@ impl Cache {
                 continue;
             }
             self.make_room(key, &ahead, victims);
+            let long = waiting.is_some_and(|since| now.saturating_duration_since(since) >= IDLE);
             while !self.room(key, &ahead) {
                 // Nothing is given up for a piece that would not fit even so.
                 if self.under_readers() + self.need(key, &ahead) > self.limit {
                     if waiting.is_none() || !self.close_idle(key, now) {
                         break;
                     }
-                } else if let Some(victim) = self.farthest(key) {
+                } else if let Some(victim) = self.farthest(key, long) {
                     self.evict(victim);
                 } else {
                     break;
@@ -819,6 +857,9 @@ impl Cache {
                     piece: *at as u32,
                 };
                 if self.need(key, ahead) > 0 {
+                    if self.kept.contains(&key) && !self.pieces.contains_key(&key) {
+                        self.awaited -= self.slots_of(key);
+                    }
                     self.make_room(key, ahead, victims);
                     if !self.room(key, ahead) {
                         return false;
@@ -832,6 +873,9 @@ impl Cache {
 
     /// How many more slots it takes to have what a reader wants of a piece.
     fn need(&self, key: Key, wanted: &Range<u64>) -> u32 {
+        if self.reads(key) {
+            return 0;
+        }
         let Some(piece) = self.pieces.get(&key) else {
             return (self.span(key).end - self.span(key).start).div_ceil(BLOCK.into()) as u32;
         };
@@ -857,7 +901,7 @@ impl Cache {
 
     /// Whether there is room for what a reader wants of a piece.
     fn room(&self, key: Key, wanted: &Range<u64>) -> bool {
-        self.limit - self.reserved >= self.need(key, wanted)
+        self.limit - self.reserved >= self.need(key, wanted) + self.awaited
     }
 
     /// Starts a piece, or starts it over around the blocks that are left of it.
@@ -886,18 +930,19 @@ impl Cache {
     fn make_room(&mut self, key: Key, wanted: &Range<u64>, victims: &mut Option<Vec<Key>>) {
         while !self.room(key, wanted) {
             let victims = victims.get_or_insert_with(|| {
-                let mut outside: Vec<(Reverse<bool>, u64, Key)> = self
+                let mut outside: Vec<(Reverse<bool>, bool, u64, Key)> = self
                     .pieces
                     .iter()
-                    .filter(|(key, _)| !self.doubtful.contains(key))
+                    .filter(|(key, _)| !self.doubtful.contains(key) && !self.kept.contains(key))
                     .filter(|&(&key, _)| self.distance(key, true) > 0)
                     .map(|(&key, _)| {
                         let far = self.distance(key, true);
-                        (Reverse(self.has_index(key)), far, key)
+                        let saved = !self.is_unsaved(key);
+                        (Reverse(self.has_index(key)), saved, far, key)
                     })
                     .collect();
                 outside.sort_unstable();
-                outside.into_iter().map(|(_, _, key)| key).collect()
+                outside.into_iter().map(|(.., key)| key).collect()
             });
             let Some(key) = victims.pop() else {
                 self.trim();
@@ -913,11 +958,15 @@ impl Cache {
 
     fn has_index(&self, key: Key) -> bool {
         let (span, index) = (self.span(key), &self.torrents[&key.torrent].index);
-        span.start < index.end && index.start < span.end
+        span.start < index.end && index.start < span.end && !self.reads(key)
     }
 
     /// How many bytes lie between a piece and the nearest window, or the nearest reader.
     fn distance(&self, key: Key, window: bool) -> u64 {
+        // Readers take it from where it is stored.
+        if self.reads(key) {
+            return u64::MAX;
+        }
         let span = self.span(key);
         self.of(key.torrent)
             .map(|reader| {
@@ -946,21 +995,23 @@ impl Cache {
         pieces.map(Piece::reserved).sum()
     }
 
-    /// The piece to give up for `wanted`: the farthest no reader stands on, an index last.
-    fn farthest(&self, wanted: Key) -> Option<Key> {
+    /// The piece to give up for `wanted`: the farthest no reader stands on, an index last. What is
+    /// held to be stored only after a `long` wait.
+    fn farthest(&self, wanted: Key, long: bool) -> Option<Key> {
         self.pieces
             .keys()
             .copied()
-            .filter(|&key| key != wanted)
+            .filter(|&key| key != wanted && (long || !self.kept.contains(&key)))
             .map(|key| self.far(key))
-            .filter(|&(_, distance, _)| distance > 0)
+            .filter(|&(.., distance, _)| distance > 0)
             .max()
-            .map(|(_, _, key)| key)
+            .map(|(.., key)| key)
     }
 
     /// The greatest is the first to be given up.
-    fn far(&self, key: Key) -> (bool, u64, Key) {
-        (!self.has_index(key), self.distance(key, false), key)
+    fn far(&self, key: Key) -> (bool, bool, u64, Key) {
+        let (index, saved) = (self.has_index(key), !self.is_unsaved(key));
+        (!index, saved, self.distance(key, false), key)
     }
 
     /// Closes the reader whose client has taken nothing for the longest.
@@ -991,6 +1042,9 @@ impl Cache {
     }
 
     fn trim_piece(&mut self, key: Key) {
+        if self.kept.contains(&key) {
+            return;
+        }
         let span = self.span(key);
         let mut kept = vec![self.torrents[&key.torrent].index.clone()];
         kept.extend(self.of(key.torrent).map(|reader| reader.window.clone()));
@@ -1040,7 +1094,9 @@ impl Cache {
             let reader = self.of(torrent).nth(turn.wrapping_add(at) % count)?;
             self.next(reader, after, may)
         });
-        found.or_else(|| self.next_doubtful(torrent, may))
+        found
+            .or_else(|| self.next_doubtful(torrent, may))
+            .or_else(|| self.next_kept(torrent, may))
     }
 
     /// The block needed last, for a peer nothing nearer can be trusted to.
@@ -1422,6 +1478,7 @@ impl Cache {
                 reader.unchecked.retain(|&(index, ..)| index != piece);
             }
         }
+        self.note(torrent, whole);
         match whole {
             true => Filled::Verified(piece, liars),
             false => Filled::Stored,
@@ -1726,6 +1783,73 @@ mod tests {
 
     fn ready(cache: &Cache, reader: ReaderId) -> usize {
         cache.ready(reader, &mut [IoSlice::new(&[]); SLICES])
+    }
+
+    /// Has the torrent of `cache` stored, all but the pieces `stored` still to be.
+    fn pursue(cache: &mut Cache, stored: Range<usize>) {
+        let info = Rc::clone(&cache.torrents[&TORRENT].info);
+        let length = u64::from(info.piece_length);
+        let units = (0..info.pieces.len() as u64).map(|at| at * length..(at + 1) * length);
+        let mut saved = vec![false; info.pieces.len()];
+        saved[stored].fill(true);
+        let goal = Goal::new(&info, units.collect(), saved.clone(), saved);
+        cache.pursue(TORRENT, goal);
+        cache.plan(Instant::now());
+    }
+
+    fn held(cache: &Cache) -> Vec<u32> {
+        cache.pieces(TORRENT).map(|piece| piece.index).collect()
+    }
+
+    #[test]
+    fn pieces_to_be_stored_stay_until_they_are() {
+        let mut cache = cache(100, 16);
+        pursue(&mut cache, 0..0);
+        assert_eq!(held(&cache), [0, 1, 2, 3], "half of the cache");
+        for index in [0, 1] {
+            fill(&mut cache, index, 0);
+            fill(&mut cache, index, 1);
+        }
+        // The reader leaves a quarter to what is stored: the pieces that are here go first.
+        let reader = open(&mut cache, 80);
+        assert_eq!(held(&cache), [0, 1, 40, 41, 42, 43, 44, 45]);
+        assert_eq!(cache.next_write(TORRENT), Some(0));
+        let bytes = cache.copy(TORRENT, 100..2 * SLOT as u64).unwrap();
+        assert!(bytes.len() == 2 * SLOT - 100 && bytes.iter().all(|&byte| byte == 0));
+        assert!(cache.copy(TORRENT, 0..5 * SLOT as u64).is_none());
+        cache.written(TORRENT, 0, true);
+        cache.set_readable(TORRENT, 0..1, true);
+        cache.plan(Instant::now());
+        assert!(!held(&cache).contains(&0) && held(&cache).contains(&1));
+        assert_eq!(cache.next_write(TORRENT), Some(1));
+        // Nothing is held for a disk that takes nothing.
+        cache.pause(TORRENT, true);
+        cache.plan(Instant::now());
+        assert_eq!(held(&cache), [40, 41, 42, 43, 44, 45, 46, 47]);
+        assert!(cache.admitted(reader));
+    }
+
+    #[test]
+    fn readers_of_what_is_stored_take_no_room() {
+        let mut cache = cache(100, 16);
+        pursue(&mut cache, 0..50);
+        let before = held(&cache);
+        let far = open(&mut cache, 0);
+        assert_eq!(cache.stored(far), Some((TORRENT, 0..100 * SLOT as u64)));
+        assert_eq!(held(&cache), before);
+        // One that comes to the end of it soon finds more there.
+        let near = open(&mut cache, 96);
+        assert_eq!(
+            cache.stored(near),
+            Some((TORRENT, 96 * SLOT as u64..100 * SLOT as u64))
+        );
+        assert!(cache.admitted(far) && cache.admitted(near));
+        assert_eq!(held(&cache), [50, 51, 52, 53, 54, 55, 56, 57]);
+        // What turns out to be gone is waited for like anything else.
+        cache.set_readable(TORRENT, 0..50, false);
+        cache.plan(Instant::now());
+        assert_eq!(cache.stored(far), None);
+        assert!(held(&cache).contains(&0) && held(&cache).contains(&48));
     }
 
     #[test]

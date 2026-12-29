@@ -11,6 +11,7 @@ mod dht;
 pub mod fetch;
 pub mod http1;
 mod incoming;
+mod keeper;
 mod metadata;
 mod peer;
 mod pool;
@@ -20,6 +21,7 @@ mod schedule;
 #[cfg(test)]
 mod simulation;
 mod state;
+mod storage;
 mod transport;
 mod upload;
 
@@ -29,7 +31,7 @@ use std::io::{self, ErrorKind, IoSlice};
 use std::net::SocketAddr;
 use std::ops::Range;
 use std::rc::Rc;
-use std::task::Poll;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use tokio::time::timeout;
@@ -40,6 +42,8 @@ pub use address::Rules;
 pub use cache::PieceView;
 use cache::{ReaderId, SLICES, TorrentId};
 use state::{Shared, State};
+use storage::Reading;
+pub use storage::{Account, Bucket, Keys, Place, Storage};
 
 pub type InfoHash = [u8; 20];
 
@@ -324,6 +328,14 @@ impl Engine {
         })
     }
 
+    /// Has a torrent stored, unless it is already. It stays open until it is stored whole.
+    pub fn store(&self, hash: &InfoHash, storage: Rc<Storage>) {
+        let mut state = self.shared.state.borrow_mut();
+        if let Some(id) = state.find(hash) {
+            self.shared.store(&mut state, id, storage);
+        }
+    }
+
     fn touch(&self, hash: &InfoHash) -> Option<TorrentId> {
         let mut state = self.shared.state.borrow_mut();
         let id = state.find(hash)?;
@@ -378,15 +390,12 @@ impl Engine {
             self.shared.open(&mut state, id, Instant::now());
             let left = range.end - range.start;
             if left == 0 {
-                let shared = Rc::clone(&self.shared);
-                let id = 0;
-                return Ok(Reader { shared, id, left });
+                return Ok(Reader::new(&self.shared, 0, left));
             }
             let start = file.offset + range.start;
             let end = file.offset + file.length;
             let id = state.cache.open(id, start..start + left, end);
-            let shared = Rc::clone(&self.shared);
-            (Reader { shared, id, left }, id)
+            (Reader::new(&self.shared, id, left), id)
         };
         let admitted = poll_fn(|cx| {
             let mut state = self.shared.state.borrow_mut();
@@ -440,9 +449,77 @@ pub struct Reader {
     shared: Rc<Shared>,
     id: ReaderId,
     left: u64,
+    /// What it takes from where the torrent is stored, past the cache: what comes, what has come
+    /// and how much of that was given.
+    reading: Option<Reading>,
+    read: Vec<u8>,
+    given: usize,
 }
 
 impl Reader {
+    fn new(shared: &Rc<Shared>, id: ReaderId, left: u64) -> Reader {
+        Reader {
+            shared: Rc::clone(shared),
+            id,
+            left,
+            reading: None,
+            read: Vec::new(),
+            given: 0,
+        }
+    }
+
+    /// Waits for what is stored, if the reader stands on such. `None` if it does not.
+    fn poll_stored(&mut self, cx: &mut Context<'_>) -> Option<Poll<io::Result<()>>> {
+        if self.given < self.read.len() {
+            return Some(Poll::Ready(Ok(())));
+        }
+        let mut state = self.shared.state.borrow_mut();
+        let state = &mut *state;
+        loop {
+            // What it stood on may have been stored only while it read what comes before.
+            let Some(reading) = &mut self.reading else {
+                if state.cache.has_ready(self.id) {
+                    return None;
+                }
+                let (torrent, bytes) = state.cache.stored(self.id)?;
+                let storage = state.torrents.get(&torrent)?.storage.as_ref()?;
+                let layout = storage.layout()?;
+                self.reading = Some(storage.read(layout, bytes));
+                continue;
+            };
+            match reading.poll(cx) {
+                Poll::Pending => {
+                    state.cache.watch(self.id, cx.waker());
+                    return Some(Poll::Pending);
+                }
+                Poll::Ready(Some(Ok(read))) => {
+                    (self.read, self.given) = (read, 0);
+                    // Reading was all that could fail.
+                    if let Some((torrent, _)) = state.cache.stored(self.id)
+                        && let Some(torrent) = state.torrents.get(&torrent)
+                        && let Some(storage) = &torrent.storage
+                        && storage.is_whole()
+                    {
+                        storage.set_error(None);
+                    }
+                    return Some(Poll::Ready(Ok(())));
+                }
+                Poll::Ready(None) => self.reading = None,
+                Poll::Ready(Some(Err(error))) => {
+                    self.reading = None;
+                    let (torrent, bytes) = state.cache.stored(self.id)?;
+                    let storage = state.torrents.get(&torrent)?.storage.as_ref()?;
+                    if !storage.is_lost(&error) {
+                        storage.set_error(Some(error.to_string()));
+                        return Some(Poll::Ready(Err(error)));
+                    }
+                    self.shared.doubt(state, torrent, bytes.start);
+                    state.plan(Instant::now());
+                }
+            }
+        }
+    }
+
     /// How many bytes are still to be given.
     pub fn left(&self) -> u64 {
         self.left
@@ -455,11 +532,14 @@ impl Reader {
             return Ok(());
         }
         poll_fn(|cx| {
-            let mut state = self.shared.state.borrow_mut();
-            let state = &mut *state;
-            if state.cache.closed(self.id) {
+            if self.shared.state.borrow().cache.closed(self.id) {
                 return Poll::Ready(Err(ErrorKind::ConnectionAborted.into()));
             }
+            if let Some(stored) = self.poll_stored(cx) {
+                return stored;
+            }
+            let mut state = self.shared.state.borrow_mut();
+            let state = &mut *state;
             if state.cache.has_ready(self.id) {
                 return Poll::Ready(Ok(()));
             }
@@ -496,12 +576,22 @@ impl Reader {
         let mut state = self.shared.state.borrow_mut();
         let state = &mut *state;
         let mut slices = [IoSlice::new(&[]); SLICES];
-        let count = state.cache.ready(self.id, &mut slices);
+        let stored = self.given < self.read.len();
+        let count = match stored {
+            true => {
+                slices[0] = IoSlice::new(&self.read[self.given..]);
+                1
+            }
+            false => state.cache.ready(self.id, &mut slices),
+        };
         if count == 0 {
             return Ok(0);
         }
         match write(&slices[..count]) {
             Ok(written) => {
+                if stored {
+                    self.given += written;
+                }
                 self.left -= written as u64;
                 if state.cache.advance(self.id, written as u64) {
                     state.plan(Instant::now());

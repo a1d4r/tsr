@@ -42,13 +42,16 @@ pub async fn get(
     max: u64,
     patience: Duration,
 ) -> io::Result<Fetched> {
+    timeout(patience, follow(url, rules, max, tls())).await?
+}
+
+pub(crate) fn tls() -> &'static Arc<ClientConfig> {
     static TLS: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    let tls = TLS.get_or_init(|| {
+    TLS.get_or_init(|| {
         client(RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         })
-    });
-    timeout(patience, follow(url, rules, max, tls)).await?
+    })
 }
 
 /// What TLS is made of, here and in the server.
@@ -138,11 +141,15 @@ pub async fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     spawn_blocking(lookup).await?
 }
 
-trait Stream: AsyncRead + AsyncWrite + Unpin {}
+pub trait Stream: AsyncRead + AsyncWrite + Unpin {}
 
 impl<T: AsyncRead + AsyncWrite + Unpin> Stream for T {}
 
-async fn connect(url: &Url, rules: Rules, tls: &Arc<ClientConfig>) -> io::Result<Box<dyn Stream>> {
+pub(crate) async fn connect(
+    url: &Url,
+    rules: Rules,
+    tls: &Arc<ClientConfig>,
+) -> io::Result<Box<dyn Stream>> {
     let mut last = io::Error::new(
         ErrorKind::PermissionDenied,
         format!("{} is at an address that is not allowed", url.host),

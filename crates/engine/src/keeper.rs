@@ -1,0 +1,105 @@
+//! The task that stores a torrent while it is open: takes checked pieces out of the cache as they
+//! come and writes them, until there is nothing left to store.
+
+use std::io;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use tokio::time::{sleep, timeout};
+use tsr_wire::torrent::Info;
+
+use crate::InfoHash;
+use crate::cache::{Goal, TorrentId};
+use crate::state::Shared;
+use crate::storage::Storage;
+
+/// After an error it waits this long, and twice as long after each of the next, up to the second.
+const PAUSE: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(60));
+/// How much a power cut may undo: what is written since is checked again.
+const SNAPSHOT: Duration = Duration::from_secs(30);
+
+pub async fn run(
+    shared: Rc<Shared>,
+    id: TorrentId,
+    hash: InfoHash,
+    info: Rc<Info>,
+    storage: Rc<Storage>,
+) {
+    let mut pause = PAUSE.0;
+    loop {
+        let before = storage.stored();
+        let Err(error) = store(&shared, id, &hash, &info, &storage).await else {
+            return;
+        };
+        let error = error.to_string();
+        if storage.error().as_ref() != Some(&error) {
+            eprintln!("{:?} is not stored: {error}", info.name);
+        }
+        storage.set_error(Some(error));
+        {
+            let mut state = shared.state.borrow_mut();
+            state.cache.pause(id, true);
+            shared.join_swarm(&mut state, id);
+            state.plan(Instant::now());
+        }
+        if storage.stored() > before {
+            pause = PAUSE.0;
+        }
+        sleep(pause).await;
+        pause = (pause * 2).min(PAUSE.1);
+    }
+}
+
+async fn store(
+    shared: &Rc<Shared>,
+    id: TorrentId,
+    hash: &InfoHash,
+    info: &Rc<Info>,
+    storage: &Rc<Storage>,
+) -> io::Result<()> {
+    let (layout, saved, readable) = storage.prepare(info, hash).await?;
+    let goal = Goal::new(info, Rc::clone(&layout.units), saved, readable);
+    let changed = Rc::clone(&goal.changed);
+    {
+        let mut state = shared.state.borrow_mut();
+        state.cache.fits_goal(&goal).map_err(io::Error::other)?;
+        state.cache.pursue(id, goal);
+        if state.cache.pursues(id) {
+            shared.join_swarm(&mut state, id);
+        }
+        state.plan(Instant::now());
+    }
+    let mut noted = Instant::now();
+    while shared.state.borrow().cache.pursues(id) {
+        if noted.elapsed() >= SNAPSHOT {
+            storage.snapshot().await?;
+            noted = Instant::now();
+        }
+        let next = shared.state.borrow_mut().cache.next_write(id);
+        let Some(unit) = next else {
+            let _ = timeout(SNAPSHOT, changed.notified()).await;
+            continue;
+        };
+        let source = |bytes| shared.state.borrow().cache.copy(id, bytes);
+        let written = storage.write(&layout, unit, source).await;
+        let mut state = shared.state.borrow_mut();
+        let stored = matches!(written, Ok(true));
+        state.cache.written(id, unit, stored);
+        if stored {
+            storage.set_error(None);
+            for piece in storage.readable(&layout, unit) {
+                state.cache.set_readable(id, piece..piece + 1, true);
+            }
+        }
+        state.plan(Instant::now());
+        drop(state);
+        written?;
+    }
+    storage.finish(&layout).await?;
+    storage.set_error(None);
+    let mut state = shared.state.borrow_mut();
+    state.cache.release_stored(id);
+    shared.leave_swarm(&mut state, id);
+    state.plan(Instant::now());
+    Ok(())
+}
