@@ -73,7 +73,7 @@ func mmap(path string) []byte {
 func gen(args []string) {
 	fs := flag.NewFlagSet("gen", flag.ExitOnError)
 	out := fs.String("file", "", "data file to create")
-	size := fs.Int64("size", 1<<30, "bytes")
+	size := fs.Int64("size", 1<<30+100_000, "bytes")
 	fs.Parse(args)
 
 	// AES-CTR over zeroes: incompressible and identical on every machine.

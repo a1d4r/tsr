@@ -8,7 +8,7 @@ Every byte is compared with the source. Exits with 1 if anything hung, differed 
 import argparse, collections, mmap, random, socket, sys, time, urllib.parse
 from pathlib import Path
 
-from run import FAST, FILE_LEN, MIB, SWARM, TARGETS, Stand, private_network
+from run import FAST, FILE_LEN, MIB, SWARM, TAIL, TARGETS, Stand, private_network
 
 
 class Broken(Exception):
@@ -18,14 +18,14 @@ class Broken(Exception):
 class Reader:
     """One player's connection, reading from `offset` on."""
 
-    def __init__(self, stand, offset, timeout):
+    def __init__(self, stand, offset, timeout, end=FILE_LEN):
         self.at, self.got, self.timeout = offset, 0, timeout
         url = urllib.parse.urlsplit(stand.srv.url())
         self.sock = socket.create_connection((url.hostname, url.port), timeout)
         # A small buffer, so a paused player stops the server soon.
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 << 10)
         self.sock.sendall(f"GET {url.path}?{url.query} HTTP/1.1\r\nHost: {url.netloc}\r\n"
-                          f"Range: bytes={offset}-{FILE_LEN - 1}\r\n\r\n".encode())
+                          f"Range: bytes={offset}-{end - 1}\r\n\r\n".encode())
         self.head = b""
 
     def receive(self):
@@ -139,6 +139,10 @@ def player(stand, source, rng, problems):
         end = Reader(stand, FILE_LEN - (200 << 10), 20)
         attempt(problems, "the end", end, 200 << 10, source)
         attempt(problems, "before the end", index, 100 << 10, source)
+        # This range ends right before the last piece, which is short and here already.
+        film = Reader(stand, FILE_LEN - TAIL - MIB, 20, FILE_LEN - TAIL - 10)
+        attempt(problems, "up to the last piece", film, MIB - 10, source)
+        film.close()
         playing = Reader(stand, place, 20)
         attempt(problems, f"playing from {place}", playing, 70 * MIB, source)
         again = Reader(stand, FILE_LEN - (200 << 10), 20)

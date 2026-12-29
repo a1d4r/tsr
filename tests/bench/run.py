@@ -13,7 +13,9 @@ from pathlib import Path
 MIB = 1 << 20
 GIB = 1 << 30
 TICK = os.sysconf("SC_CLK_TCK")
-FILE_LEN = GIB
+# With a last piece of a few blocks, as when a film is followed by its subtitles.
+TAIL = 100_000
+FILE_LEN = GIB + TAIL
 
 
 def http(method, url, body=None, ctype="application/json", timeout=30):
