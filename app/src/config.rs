@@ -299,11 +299,12 @@ fn write_in_place(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stand::Directory;
 
+    // To Windows a directory in the way is a denied file, which is written in place at once.
+    #[cfg(unix)]
     #[test]
     fn a_file_that_cannot_be_replaced_is_written_in_place() {
-        let directory = Directory::new();
+        let directory = crate::stand::Directory::new();
         fs::create_dir(&directory.0).unwrap();
         let path = directory.0.join("config.json");
         fs::write(&path, "the old one, which is longer").unwrap();
