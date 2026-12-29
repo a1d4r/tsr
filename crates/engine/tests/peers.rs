@@ -336,7 +336,7 @@ async fn serve(mut stream: TcpStream, film: &[u8], manner: Manner) -> io::Result
     }
 }
 
-/// Reads up to `size` bytes, checking every one.
+/// Reads up to `size` bytes and no more, checking every one.
 async fn read(reader: &mut Reader, film: &[u8], at: usize, size: usize) -> io::Result<()> {
     let mut got = 0;
     while got < size && reader.left() > 0 {
@@ -344,6 +344,8 @@ async fn read(reader: &mut Reader, film: &[u8], at: usize, size: usize) -> io::R
         got += reader.give(|parts| {
             let mut place = at + got;
             for part in parts {
+                // More may be ready than was asked for: that is left to the next call.
+                let part = &part[..part.len().min(at + size - place)];
                 assert!(film[place..].starts_with(part), "wrong bytes at {place}");
                 place += part.len();
             }
