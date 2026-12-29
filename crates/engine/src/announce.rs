@@ -16,7 +16,8 @@ use crate::InfoHash;
 use crate::address::{LOCAL_TRACKER, Rules};
 use crate::cache::{Cache, TorrentId};
 use crate::fetch::{self, Fetched};
-use crate::state::{Shared, Source, Torrent, random};
+use crate::queue::Source;
+use crate::state::{Shared, Torrent, random};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 const FAREWELL: Duration = Duration::from_secs(5);
@@ -83,7 +84,7 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
                 if let Some(torrent) = shared.state.borrow_mut().torrents.get_mut(&id) {
                     torrent.greeted(&url);
                 }
-                shared.found(id, answer.peers, source, private);
+                shared.found(id, &answer.peers, source, private);
                 answer.interval.unwrap_or(DEFAULT_INTERVAL)
             }
             Err(error) if error.kind() == ErrorKind::Unsupported => return,
@@ -208,7 +209,7 @@ pub async fn search(shared: Rc<Shared>, torrent: TorrentId, hash: InfoHash) {
         // Without a socket for it there may be one later.
         if let Ok(mut search) = shared.dht.search(hash) {
             while let Some(peers) = search.next().await {
-                shared.found(torrent, peers, Source::Dht, false);
+                shared.found(torrent, &peers, Source::Dht, false);
             }
         }
         loop {

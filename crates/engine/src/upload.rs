@@ -266,7 +266,8 @@ mod tests {
     use super::*;
     use crate::Config;
     use crate::connect::Way;
-    use crate::state::{Shared, Source};
+    use crate::queue::Source;
+    use crate::state::Shared;
     use crate::transport::{Stream, Transport};
 
     /// A torrent of three pieces of zeros, a block each.
@@ -334,7 +335,8 @@ mod tests {
             .get_mut(&id)
             .unwrap()
             .open = false;
-        shared.found(id, addresses.clone(), Source::Tracker, false);
+        let peers: Vec<_> = addresses.clone().collect();
+        shared.found(id, &peers, Source::Tracker, false);
         let mut streams = Vec::new();
         for _ in 0..8 {
             streams.push(TcpStream::connect(address).await.unwrap());

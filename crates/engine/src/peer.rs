@@ -15,8 +15,9 @@ use crate::cache::{Filled, PeerId, Ticket, TorrentId};
 use crate::connect::{Met, Way, invalid, meet};
 use crate::metadata::Arrived;
 use crate::pool::SLOT;
+use crate::queue::Source;
 use crate::schedule::Pieces;
-use crate::state::{Shared, Source, State};
+use crate::state::{Shared, State};
 use crate::transport::Transport;
 
 /// Peers say something every two minutes.
@@ -34,6 +35,8 @@ const MAX_MESSAGE: usize = 32 << 10;
 const MAX_BITFIELD: usize = MAX_SIZE / 20 / 8;
 /// Unsent bytes a peer may leave us with: a bitfield, a block and many small messages.
 const MAX_UNSENT: usize = 128 << 10;
+/// Peers name others once a minute; more often only to keep us busy.
+const TELLS: Duration = Duration::from_secs(30);
 /// Blocks a peer may send that it was never asked for.
 const MAX_UNASKED: u32 = 256;
 
@@ -303,7 +306,8 @@ impl Connection {
         }
         if !self.exchanged.is_empty() {
             drop(guard);
-            shared.found(self.torrent, self.exchanged.drain(..), Source::Pex, false);
+            shared.found(self.torrent, &self.exchanged, Source::Pex, false);
+            self.exchanged.clear();
         }
         Ok(())
     }
@@ -543,6 +547,7 @@ impl Connection {
         let Some(torrent) = state.torrents.get_mut(&self.torrent) else {
             return Ok(());
         };
+        let private = torrent.is_private();
         let Some(link) = torrent.links.get_mut(&self.peer) else {
             return Ok(());
         };
@@ -588,8 +593,11 @@ impl Connection {
                 }
                 _ => {}
             },
-            UT_PEX if !torrent.is_private() => {
+            UT_PEX if !private && link.told.is_none_or(|at| now - at > TELLS) => {
                 self.exchanged.extend(pex::parse(payload).map_err(invalid)?);
+                if !self.exchanged.is_empty() {
+                    link.told = Some(now);
+                }
             }
             _ => {}
         }

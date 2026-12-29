@@ -16,7 +16,7 @@ use crate::state::{Shared, random};
 use crate::transport::{Stream, Transport};
 
 /// Most addresses are dead, and one that is not answers sooner.
-const CONNECT: Duration = Duration::from_secs(3);
+const CONNECT: Duration = Duration::from_secs(2);
 const HANDSHAKE: Duration = Duration::from_secs(5);
 /// Requests wait behind the blocks that are in the socket already. The system doubles this.
 const SEND_BUFFER: u32 = 64 << 10;

@@ -13,6 +13,7 @@ pub mod http1;
 mod metadata;
 mod peer;
 mod pool;
+mod queue;
 mod schedule;
 #[cfg(test)]
 mod simulation;
@@ -281,7 +282,8 @@ impl Engine {
     pub fn add_peers(&self, hash: &InfoHash, peers: impl IntoIterator<Item = SocketAddr>) {
         let id = self.shared.state.borrow().find(hash);
         if let Some(id) = id {
-            self.shared.found(id, peers, state::Source::Tracker, false);
+            let peers: Vec<_> = peers.into_iter().collect();
+            self.shared.found(id, &peers, queue::Source::Tracker, false);
         }
     }
 

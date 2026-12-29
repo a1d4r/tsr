@@ -22,6 +22,7 @@ use crate::cache::{Cache, PeerId, Shift, TorrentId};
 use crate::connect::Way;
 use crate::dht::Dht;
 use crate::metadata::Metadata;
+use crate::queue::{Ports, Source};
 use crate::schedule::{MAX_SPARE, Order, Peer, Peers, Swarm};
 use crate::transport::Transport;
 use crate::upload::{Quota, TERM, Upload};
@@ -35,9 +36,10 @@ const FEW: usize = 10;
 /// Addresses remembered for one torrent.
 const MAX_ADDRESSES: usize = 500;
 /// An address that does not answer is left alone for this many seconds, and twice as long after
-/// each of the next six attempts. Few answer later, and routers at home remember every attempt for
-/// minutes.
+/// each of the next five attempts. Few answer later, and routers at home remember every attempt
+/// for minutes: as long as we call again before they forget, the peer can get in itself.
 const BACKOFF: u64 = 8;
+const DOUBLINGS: u32 = 5;
 /// While a reader needs data and nobody sends any, for up to 2 to the power of this.
 const HURRY: u32 = 3;
 /// How long to stay away from a peer that let us in and sent nothing.
@@ -59,12 +61,12 @@ pub struct Shared {
     /// What peers send is read here first, if it is not the rest of a block.
     pub scratch: RefCell<Box<[u8]>>,
     pub peer_id: [u8; 20],
-    /// The port told to trackers. Nothing listens there yet.
-    pub port: u16,
     pub loopback: bool,
     /// Trackers to ask about torrents that are not private.
     trackers: Vec<String>,
     pub dht: Dht,
+    /// The port told to trackers. Nothing listens there yet.
+    pub port: u16,
     /// The uTP sockets for IPv4 and IPv6, while a torrent is open.
     utp: RefCell<[Option<Rc<Endpoint>>; 2]>,
     /// A torrent was opened: the clock has to run.
@@ -140,16 +142,9 @@ pub struct Link {
     /// The task of the peer has something to do: `out` holds what the socket did not take, blocks
     /// may be given, or the info dictionary has become known.
     pub wake: Rc<Notify>,
+    /// When the peer last named others to us.
+    pub told: Option<Instant>,
     task: Option<AbortHandle>,
-}
-
-/// Who told of an address, the most useful first: few of those from public trackers answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Source {
-    Tracker,
-    Dht,
-    Pex,
-    Retracker,
 }
 
 pub struct Address {
@@ -173,6 +168,21 @@ pub struct Address {
 }
 
 impl Address {
+    fn new(id: PeerId, source: Source, now: Instant) -> Address {
+        Address {
+            id,
+            source,
+            way: None,
+            task: None,
+            attempt: 0,
+            failures: 0,
+            worked: false,
+            ended: now,
+            next: now,
+            banned: false,
+        }
+    }
+
     fn is_due(&self, hurry: bool, now: Instant) -> bool {
         let soon = Duration::from_secs(1 << self.failures.clamp(1, HURRY));
         let due = self.next <= now || hurry && self.ended + soon <= now;
@@ -199,9 +209,9 @@ impl Shared {
             }),
             scratch: RefCell::new(vec![0; peer::SCRATCH].into_boxed_slice()),
             peer_id,
-            port: 49152 + (random() % 16384) as u16,
             loopback: config.allow_loopback,
             trackers: config.trackers,
+            port: 49152 + (random() % 16384) as u16,
             dht: Dht::new(),
             utp: RefCell::default(),
             opened: Notify::new(),
@@ -404,7 +414,7 @@ impl Shared {
     pub fn found(
         self: &Rc<Shared>,
         id: TorrentId,
-        peers: impl IntoIterator<Item = SocketAddr>,
+        peers: &[SocketAddr],
         source: Source,
         private: bool,
     ) {
@@ -418,26 +428,16 @@ impl Shared {
         let Some(torrent) = state.torrents.get_mut(&id) else {
             return;
         };
-        for peer in peers {
+        let ports = Ports::of(torrent.addresses.keys().chain(peers));
+        for &peer in peers {
             if peer.port() == 0 || !rules.allow(peer.ip()) {
                 continue;
             }
             if let Some(known) = torrent.addresses.get_mut(&peer) {
                 known.source = known.source.min(source);
-            } else if torrent.has_room_for(source) {
+            } else if torrent.has_room_for(&peer, source, &ports) {
                 state.last_peer = state.last_peer.wrapping_add(1);
-                let address = Address {
-                    id: state.last_peer,
-                    source,
-                    way: None,
-                    task: None,
-                    attempt: 0,
-                    failures: 0,
-                    worked: false,
-                    ended: now,
-                    next: now,
-                    banned: false,
-                };
+                let address = Address::new(state.last_peer, source, now);
                 torrent.addresses.insert(peer, address);
             }
         }
@@ -464,12 +464,19 @@ impl Shared {
         if room == 0 {
             return;
         }
+        let mut addresses = torrent.addresses.values();
+        if !addresses.any(|address| address.is_due(hurry, now)) {
+            return;
+        }
+        let ports = Ports::of(torrent.addresses.keys());
         let mut idle: Vec<_> = torrent
             .addresses
             .iter_mut()
             .filter(|(_, address)| address.is_due(hurry, now))
             .collect();
-        idle.sort_by_key(|(_, address)| (address.failures, address.source));
+        idle.sort_by_cached_key(|(peer, address)| {
+            (address.failures, ports.rank(peer, address.source))
+        });
         for (&peer, address) in idle.into_iter().take(room) {
             *attempts += 1;
             address.attempt = *attempts;
@@ -593,6 +600,7 @@ impl State {
             sealed: 0,
             metadata: 0,
             upload: Upload::default(),
+            told: None,
             wake: Rc::default(),
             task: entry.task.clone(),
         };
@@ -623,7 +631,7 @@ impl State {
             + match peer {
                 Some(_) if entry.worked => Duration::from_secs(1),
                 Some(_) => REST,
-                None => Duration::from_secs(BACKOFF << entry.failures.min(6)),
+                None => Duration::from_secs(BACKOFF << entry.failures.min(DOUBLINGS)),
             };
         if peer.is_none() {
             entry.failures += 1;
@@ -692,7 +700,7 @@ impl Torrent {
     }
 
     /// Makes room for another address if there is one not more promising.
-    fn has_room_for(&mut self, source: Source) -> bool {
+    fn has_room_for(&mut self, peer: &SocketAddr, source: Source, ports: &Ports) -> bool {
         if self.addresses.len() < MAX_ADDRESSES {
             return true;
         }
@@ -700,14 +708,17 @@ impl Torrent {
             .addresses
             .iter()
             .filter(|(_, address)| address.task.is_none());
-        let rank = |(_, address): &(&SocketAddr, &Address)| {
-            (!address.banned, address.failures, address.source)
+        let rank = |(peer, address): &(&SocketAddr, &Address)| {
+            let rank = ports.rank(peer, address.source);
+            (!address.banned, address.failures, rank)
         };
         let worst = idle.max_by_key(rank);
         let Some((&worst, address)) = worst else {
             return false;
         };
-        let better = !address.banned && (address.failures, address.source) < (0, source);
+        let better = !address.banned
+            && (address.failures, ports.rank(&worst, address.source))
+                < (0, ports.rank(peer, source));
         !better && self.addresses.remove(&worst).is_some()
     }
 
@@ -716,7 +727,11 @@ impl Torrent {
     fn useless(&self, now: Instant) -> Vec<PeerId> {
         let choked = |(&id, peer): (&PeerId, &Peer)| (peer.choked_for(now), id);
         let mut useless: Vec<_> = self.peers.iter().map(choked).collect();
-        useless.retain(|&(time, _)| time >= CHOKED);
+        // Nobody else would tell of peers that have come since.
+        let mut tellers = self.links.iter().filter(|(_, link)| link.told.is_some());
+        let last = tellers.next().filter(|_| tellers.next().is_none());
+        let last = last.map(|(&id, _)| id);
+        useless.retain(|&(time, id)| time >= CHOKED && Some(id) != last);
         if useless.is_empty() {
             return Vec::new();
         }
@@ -844,14 +859,15 @@ mod tests {
     }
 
     fn address(at: usize) -> SocketAddr {
-        ([8, 8, (at >> 8) as u8, at as u8], 1).into()
+        ([8, 8, (at >> 8) as u8, at as u8], 2).into()
     }
 
     #[test]
     fn better_addresses_take_the_places_of_worse() {
         let (shared, id) = torrent();
         let found = |addresses: std::ops::Range<usize>, source| {
-            shared.found(id, addresses.map(address), source, false);
+            let addresses: Vec<_> = addresses.map(address).collect();
+            shared.found(id, &addresses, source, false);
         };
         found(0..20, Source::Dht);
         found(20..MAX_ADDRESSES, Source::Retracker);
@@ -876,14 +892,15 @@ mod tests {
         assert_eq!(torrent.addresses.len(), MAX_ADDRESSES);
         torrent.addresses.get_mut(&address(10)).unwrap().banned = true;
         drop(state);
-        found(3000..4000, Source::Tracker);
+        found(3000..4000, Source::Pex);
         assert!(known(10) && !known(11));
     }
 
     #[test]
     fn peers_that_choke_for_long_make_room() {
         let (shared, id) = torrent();
-        shared.found(id, (0..MAX_PEERS + 1).map(address), Source::Dht, false);
+        let addresses: Vec<_> = (0..MAX_PEERS + 1).map(address).collect();
+        shared.found(id, &addresses, Source::Dht, false);
         let mut state = shared.state.borrow_mut();
         let State {
             torrents, cache, ..
