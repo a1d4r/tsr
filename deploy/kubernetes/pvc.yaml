@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tsr-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      # Only the list of torrents: video is never written to the disk.
+      storage: 1Gi
