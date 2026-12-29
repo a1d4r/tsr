@@ -56,6 +56,8 @@ const UNUSED: Duration = Duration::from_secs(30);
 const MAX_OPEN: usize = 8;
 /// Trackers asked at a time, for all torrents together.
 const MAX_ANNOUNCES: usize = 64;
+/// How the peer ids of this program begin, whatever its version.
+const CLIENT: &[u8] = b"-TS";
 /// What a buffer of messages keeps when it is empty: most of them have held no block.
 const SPARE: usize = 4 << 10;
 const TICK: Duration = Duration::from_millis(100);
@@ -165,6 +167,8 @@ pub struct Address {
     task: Option<AbortHandle>,
     /// Which attempt the task is.
     attempt: u64,
+    /// Our call has got through, so the peer has heard of us by it.
+    reached: bool,
     /// Attempts since the peer last let us in.
     failures: u32,
     /// It has sent a block over the last connection.
@@ -183,6 +187,7 @@ impl Address {
             way: None,
             task: None,
             attempt: 0,
+            reached: false,
             failures: 0,
             worked: false,
             ended: now,
@@ -514,7 +519,7 @@ impl Shared {
         });
         for (&peer, address) in idle.into_iter().take(room) {
             *attempts += 1;
-            address.attempt = *attempts;
+            (address.attempt, address.reached) = (*attempts, false);
             let task = peer::run(Rc::clone(self), id, peer, address.way, *attempts);
             address.task = Some(spawn_local(task).abort_handle());
         }
@@ -538,13 +543,40 @@ impl Shared {
             return;
         }
         state.last_attempt += 1;
-        address.attempt = state.last_attempt;
+        (address.attempt, address.reached) = (state.last_attempt, false);
         let way = Some(Way {
             utp: true,
             encrypted: false,
         });
         let task = peer::run(Rc::clone(self), id, peer, way, address.attempt);
         address.task = Some(spawn_local(task).abort_handle());
+    }
+
+    /// A call of ours to a peer has got through.
+    pub fn reached(&self, hash: &InfoHash, peer: SocketAddr) {
+        let mut state = self.state.borrow_mut();
+        let mut torrents = state.torrents.values_mut();
+        let torrent = torrents.find(|torrent| torrent.hash == *hash);
+        if let Some(address) = torrent.and_then(|torrent| torrent.addresses.get_mut(&peer)) {
+            address.reached = true;
+        }
+    }
+
+    /// Whether our call to a peer stands and the one that has come from it does not. When calls
+    /// cross, both sides have to keep the same one.
+    pub fn keeps_own(&self, id: TorrentId, peer: SocketAddr, theirs: &[u8; 20]) -> bool {
+        let state = self.state.borrow();
+        let torrent = state.torrents.get(&id);
+        let address = torrent.and_then(|torrent| torrent.addresses.get(&peer));
+        if !address.is_some_and(|address| address.task.is_some() && address.reached) {
+            return false;
+        }
+        if theirs.starts_with(CLIENT) {
+            return self.peer_id > *theirs;
+        }
+        // The rule of libtorrent, but routers may change the ports that one side sees.
+        let ours = self.udp.port(peer.is_ipv6());
+        ours.is_some_and(|port| port < peer.port())
     }
 
     /// Takes in a peer that has connected to us.

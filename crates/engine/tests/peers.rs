@@ -1028,26 +1028,30 @@ fn a_peer_that_names_others_all_the_time_is_not_heard() {
     });
 }
 
+/// Adds the film with a tracker of its own. Gives where that is told the engine takes connections.
+async fn at_tracker(engine: &Engine, film: &[u8]) -> (InfoHash, SocketAddr) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tracker = format!("http://{}/a", listener.local_addr().unwrap());
+    let hash = engine.add(Source::File(&torrent(film, &tracker))).unwrap();
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+        stream.read_buf(&mut request).await.unwrap();
+    }
+    let request = String::from_utf8(request).unwrap();
+    let port = request.split("&port=").nth(1).unwrap();
+    let port: u16 = port.split('&').next().unwrap().parse().unwrap();
+    (hash, SocketAddr::from(([127, 0, 0, 1], port)))
+}
+
 #[test]
 fn peers_connect_to_the_port_trackers_are_told() {
     run(async {
         let film = film();
         for encrypted in [false, true] {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let tracker = format!("http://{}/a", listener.local_addr().unwrap());
             let engine = engine(8 * PIECE);
-            let file = torrent(&film, &tracker);
-            let hash = engine.add(Source::File(&file)).unwrap();
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                stream.read_buf(&mut request).await.unwrap();
-            }
-            let request = String::from_utf8(request).unwrap();
-            let port = request.split("&port=").nth(1).unwrap();
-            let port: u16 = port.split('&').next().unwrap().parse().unwrap();
+            let (hash, us) = at_tracker(&engine, &film).await;
             let (peer, _) = seed(&film, Manner::default()).await;
-            let us = SocketAddr::from(([127, 0, 0, 1], port));
             // What it sends for a torrent we have not must not count.
             fronts::calls(us, peer, [1; 20], encrypted).await;
             fronts::calls(us, peer, hash, encrypted).await;
@@ -1067,6 +1071,65 @@ fn peers_connect_to_the_port_trackers_are_told() {
             let block = leech.ask(39, 16000, 16384);
             assert_eq!(leech.told(&film).await, Told::Block(block));
             engine.close(&hash);
+        }
+    });
+}
+
+/// Two sockets that datagrams between `one` and `other` go through, as behind two routers: at the
+/// first `one` sees the other, at the second `other` sees the first.
+async fn relay(one: SocketAddr, other: SocketAddr, delay: Duration) -> [SocketAddr; 2] {
+    let near = Rc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let far = Rc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addresses = [&near, &far].map(|socket| socket.local_addr().unwrap());
+    for (from, to, at) in [(Rc::clone(&near), Rc::clone(&far), other), (far, near, one)] {
+        spawn_local(async move {
+            let mut buffer = vec![0; 65536];
+            loop {
+                let (length, _) = from.recv_from(&mut buffer).await.unwrap();
+                let (packet, to) = (buffer[..length].to_vec(), Rc::clone(&to));
+                spawn_local(async move {
+                    sleep(delay).await;
+                    let _ = to.send_to(&packet, at).await;
+                });
+            }
+        });
+    }
+    addresses
+}
+
+/// Peers told of each other by a third call at the same time, and one of the calls has to stay.
+#[test]
+fn calls_that_cross_leave_one_connection() {
+    run(async {
+        let film = film();
+        let mut pairs = Vec::new();
+        for (delay, lag) in [(10, 0), (30, 0), (30, 10), (30, 40), (30, 70), (30, 100)] {
+            let film = Rc::clone(&film);
+            pairs.push(spawn_local(async move {
+                let engines = [engine(8 * PIECE), engine(8 * PIECE)];
+                let (hash, one) = at_tracker(&engines[0], &film).await;
+                let (_, other) = at_tracker(&engines[1], &film).await;
+                let delay = Duration::from_millis(delay);
+                let [near, far] = relay(one, other, delay).await;
+                engines[0].add_peers(&hash, [near]);
+                sleep(Duration::from_millis(lag)).await;
+                engines[1].add_peers(&hash, [far]);
+                let peers = |engine: &Engine| engine.status(&hash).unwrap().peers.connected;
+                let mut connected = [0, 0];
+                // Longer than a call takes, and less than until the next.
+                for _ in 0..4 {
+                    sleep(Duration::from_secs(1)).await;
+                    connected = engines.each_ref().map(peers);
+                    if connected == [1, 1] {
+                        break;
+                    }
+                }
+                (delay, lag, connected)
+            }));
+        }
+        for pair in pairs {
+            let (delay, lag, peers) = pair.await.unwrap();
+            assert_eq!(peers, [1, 1], "{delay:?} each way, {lag} ms between");
         }
     });
 }

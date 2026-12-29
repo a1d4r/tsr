@@ -48,7 +48,7 @@ pub async fn meet(
     known: Option<Way>,
 ) -> io::Result<Met> {
     if let Some(way) = known {
-        let stream = connect(shared, peer, way.utp).await?;
+        let stream = connect(shared, peer, ours, way.utp).await?;
         return greet(stream, ours, way).await?;
     }
     // Some clients take the second of two handshakes and hang up on the first, while we do the
@@ -73,20 +73,25 @@ async fn persuade(
     turn: &Mutex<()>,
 ) -> io::Result<Met> {
     let way = |encrypted| Way { utp, encrypted };
-    let stream = connect(shared, peer, utp).await?;
+    let stream = connect(shared, peer, ours, utp).await?;
     let _turn = turn.lock().await;
     match greet(stream, ours, way(false)).await? {
         Err(error) if error.kind() != ErrorKind::InvalidData => {
-            let stream = connect(shared, peer, utp).await?;
+            let stream = connect(shared, peer, ours, utp).await?;
             greet(stream, ours, way(true)).await?
         }
         met => met,
     }
 }
 
-async fn connect(shared: &Shared, peer: SocketAddr, utp: bool) -> io::Result<Stream> {
+async fn connect(
+    shared: &Shared,
+    peer: SocketAddr,
+    ours: &Handshake,
+    utp: bool,
+) -> io::Result<Stream> {
     timeout(CONNECT, async {
-        Ok(match utp {
+        let stream = match utp {
             false => {
                 let socket = match peer.is_ipv6() {
                     true => TcpSocket::new_v6()?,
@@ -98,7 +103,9 @@ async fn connect(shared: &Shared, peer: SocketAddr, utp: bool) -> io::Result<Str
                 Stream::Tcp(stream)
             }
             true => Stream::Utp(shared.utp(peer.is_ipv6())?.connect(peer).await?),
-        })
+        };
+        shared.reached(&ours.info_hash, peer);
+        Ok(stream)
     })
     .await?
 }
@@ -140,6 +147,7 @@ async fn shake_hands(mut transport: Transport, ours: &Handshake, way: Way) -> io
 /// Shakes hands with a peer that has connected to us, and tells which torrent it is for.
 pub async fn answer(shared: &Shared, stream: tsr_utp::Stream) -> io::Result<(TorrentId, Met)> {
     timeout(HANDSHAKE, async {
+        let peer = stream.peer_addr();
         let mut transport = Transport::new(Stream::Utp(stream));
         let mut input = Vec::new();
         while input.len() < Handshake::LEN {
@@ -166,6 +174,10 @@ pub async fn answer(shared: &Shared, stream: tsr_utp::Stream) -> io::Result<(Tor
         };
         if theirs.peer_id == shared.peer_id {
             return Err(invalid("connected to ourselves"));
+        }
+        // Once we have answered, the peer drops its side of ours.
+        if shared.keeps_own(id, peer, &theirs.peer_id) {
+            return Err(invalid("a call that crosses ours"));
         }
         let mut ours = Handshake::new(theirs.info_hash, shared.peer_id).encode();
         transport.seal(&mut ours);
