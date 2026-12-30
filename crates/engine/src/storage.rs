@@ -370,7 +370,7 @@ impl Storage {
     /// Forgets the error, and logs that it is over.
     pub fn goes_on(&self, name: &str) {
         if self.error.take().is_some() {
-            crate::info!("{name:?} is stored again");
+            crate::info!("the storage of {name:?} works again");
         }
     }
 
