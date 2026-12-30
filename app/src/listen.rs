@@ -54,10 +54,13 @@ pub fn listen(address: SocketAddr, ours: &[&TcpListener]) -> io::Result<TcpListe
             .with_time(PROBE.0)
             .with_interval(PROBE.1);
         SockRef::from(&socket).set_tcp_keepalive(&probe)?;
-        share(&SockRef::from(&socket), !ours.is_empty())?;
+        // Linux before 3.9, as some Synology have it, knows nothing of sharing.
+        if !ours.is_empty() {
+            share(&SockRef::from(&socket), true)?;
+        }
         socket.bind(address)?;
         let listener = socket.listen(1024)?;
-        share(&SockRef::from(&listener), false)?;
+        let _ = share(&SockRef::from(&listener), false);
         Ok(listener)
     };
     let agree = |yes| {

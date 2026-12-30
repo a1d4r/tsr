@@ -239,6 +239,11 @@ mod tests {
                 viewer.body(1000).await;
                 let open = format!(r#"{{"listen":"0.0.0.0:{port}","no_auth":true}}"#);
                 change(&server, &open, 200).await;
+                let is_shared = {
+                    let doors = server.app.doors.borrow();
+                    socket2::SockRef::from(&*doors.plain.as_ref().unwrap().listener).reuse_port()
+                };
+                assert!(!is_shared.unwrap(), "another program could take the port");
                 assert!(echo(server.address).await && echo(elsewhere).await);
                 let mut stranger = Client::new(elsewhere).await;
                 stranger.send(ECHO).await;
