@@ -140,7 +140,7 @@ pub fn apply(app: &Rc<App>, settings: &Settings, ready: Ready) {
         app.accounts.replace(accounts);
     }
     if let Some(keys) = ready.keys {
-        app.library.account.keys.replace(keys);
+        app.library.account.set_keys(keys);
     }
     app.library.engine.configure(settings.limits());
     let trackers = settings.trackers(app.config.allow_loopback);
@@ -187,9 +187,12 @@ pub fn apply(app: &Rc<App>, settings: &Settings, ready: Ready) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::Entry;
     use crate::stand::{Client, Directory, PEM, Server, form, length, post, put, run, show, start};
     use std::fs;
     use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout};
 
     const ECHO: &str = "GET /echo HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
 
@@ -411,11 +414,21 @@ mod tests {
             );
             change(&server, &body, 200).await;
             server.ask(form(&[("storage", "s3")], &show())).await;
-            for (listener, said) in [(tracker, "GET /announce?"), (bucket, "Credential=me/")] {
+            for (listener, said) in [(&tracker, "GET /announce?"), (&bucket, "Credential=me/")] {
                 let (stream, _) = listener.accept().await.unwrap();
                 let head = Client::over(stream).head().await;
                 assert!(head.contains(said), "{head}");
             }
+            let hash = server.engine.list()[0].hash;
+            let failed = |entry: &mut Entry| entry.storage.as_ref()?.error();
+            while server.app.library.with(&hash, failed).flatten().is_none() {
+                sleep(Duration::from_millis(10)).await;
+            }
+            change(&server, r#"{"s3_access_key":"you"}"#, 200).await;
+            // Else it would ask again after five seconds.
+            let again = timeout(Duration::from_secs(3), bucket.accept()).await;
+            let head = Client::over(again.unwrap().unwrap().0).head().await;
+            assert!(head.contains("Credential=you/"), "{head}");
             // One key does not change without the other.
             let secret = server.directory.0.join("secret");
             fs::write(&secret, "y").unwrap();
@@ -425,7 +438,7 @@ mod tests {
             );
             change(&server, &named, 200).await;
             fs::remove_file(&secret).unwrap();
-            let answer = change(&server, r#"{"s3_access_key":"you"}"#, 400).await;
+            let answer = change(&server, r#"{"s3_access_key":"me"}"#, 400).await;
             assert!(answer.contains(r#""key":"s3_secret_key""#), "{answer}");
             change(&server, r#"{"upload_limit":5}"#, 200).await;
         });

@@ -64,7 +64,7 @@ pub enum Place {
 /// What all that is stored in S3 shares.
 #[derive(Default)]
 pub struct Account {
-    pub keys: RefCell<Keys>,
+    keys: RefCell<Keys>,
     /// The settings were changed: what has failed may work now.
     changed: Notify,
     /// The names given out: an object is there only when all of it has come.
