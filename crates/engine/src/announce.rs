@@ -31,7 +31,7 @@ const RESEND: [Duration; 3] = [
 /// What a tracker may choose for the seconds between announces.
 const INTERVAL: (u32, u32) = (60, 3600);
 const DEFAULT_INTERVAL: u32 = 1800;
-/// The same after its first failure and after the others, while there is no peer at all.
+/// The same after its first failure and after the second, while there is no peer at all.
 const HURRY: (u32, u32) = (5, 10);
 /// With so many peers that send, the DHT is searched again only while a reader waits for data all
 /// the same. The pause before that doubles from the one to the other.
@@ -108,11 +108,8 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
                 failures += 1;
                 let state = shared.state.borrow();
                 let torrent = state.torrents.get(&id);
-                match torrent.is_some_and(|torrent| torrent.peers.is_empty()) {
-                    true if failures == 1 => HURRY.0,
-                    true => HURRY.1,
-                    false => INTERVAL.0 << (failures - 1).min(5),
-                }
+                let alone = torrent.is_some_and(|torrent| torrent.peers.is_empty());
+                pause(failures, alone)
             }
         };
         tokio::select! {
@@ -120,6 +117,15 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
             // The DHT has shown at which port others see us, or uTP is on again.
             () = shared.udp.moved(announce.port, || shared.port()) => {}
         }
+    }
+}
+
+/// The seconds to leave a tracker alone after so many failures in a row.
+fn pause(failures: u32, alone: bool) -> u32 {
+    match alone {
+        true if failures == 1 => HURRY.0,
+        true => HURRY.1 << (failures - 2).min(5),
+        false => INTERVAL.0 << (failures - 1).min(5),
     }
 }
 
@@ -253,5 +259,17 @@ pub async fn search(shared: Rc<Shared>, torrent: TorrentId, hash: InfoHash) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tracker_that_fails_is_asked_ever_less_often() {
+        let pauses = |alone| [1, 2, 3, 6, 7, 1000].map(|failures| pause(failures, alone));
+        assert_eq!(pauses(true), [5, 10, 20, 160, 320, 320]);
+        assert_eq!(pauses(false), [60, 120, 240, 1920, 1920, 1920]);
     }
 }
