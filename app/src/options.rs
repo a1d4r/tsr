@@ -131,7 +131,6 @@ pub fn parse(
             return Err(format!("{name} takes no value"));
         }
     }
-    // Others with such names are none of ours: Kubernetes has some for a service called `tsr`.
     let variable = |name: &str| {
         let name = format!("TSR_{}", name.to_ascii_uppercase());
         let Some(value) = variable(&name) else {
@@ -184,6 +183,24 @@ fn bare(text: &str) -> &str {
     let text = text.trim();
     let within = |quote| text.strip_prefix(quote)?.strip_suffix(quote);
     within('"').or_else(|| within('\'')).unwrap_or(text)
+}
+
+/// Those of the variables that look like settings and are none, for they may be misspelt.
+pub fn unknown(variables: impl Iterator<Item = OsString>) -> impl Iterator<Item = String> {
+    let others = ["dir", "config", "allow_loopback", FORCE_ENCRYPTION];
+    variables
+        .filter_map(|name| name.into_string().ok())
+        .filter(move |name| {
+            // Only Windows finds a variable whatever its case.
+            let found = cfg!(windows) || !name.contains(|c: char| c.is_ascii_lowercase());
+            let setting = name.strip_prefix("TSR_").map(str::to_ascii_lowercase);
+            setting.is_some_and(|setting| {
+                let known = others.contains(&setting.as_str())
+                    || KEYS.iter().any(|key| key.name == setting);
+                // Kubernetes has these for services called `tsr` or `tsr-...`.
+                !name.contains("_SERVICE_") && !name.contains("_PORT") && !(found && known)
+            })
+        })
 }
 
 #[cfg(test)]
@@ -357,6 +374,26 @@ mod tests {
         assert_eq!((&*bucket.name, &*bucket.region), ("default", "default"));
         let variables = [variables[0], ("TSR_S3_ENDPOINT", "default")];
         assert!(open("", &variables).settings().s3.is_none());
+    }
+
+    #[test]
+    fn misspelt_variables_are_noticed() {
+        let names = [
+            "TSR_CAHCE",
+            "TSR_CACHE",
+            "TSR_DIR",
+            "TSR_FORCE_ENCRYPTION",
+            "TSR_PORT_8090_TCP",
+            "TSR_SERVICE_HOST",
+            "TSR_MEDIA_PORT",
+            "TSR_MEDIA_PORT_8090_TCP_ADDR",
+            "TSR_MEDIA_SERVICE_PORT_HTTP",
+            "HOME",
+        ];
+        let unknown: Vec<_> = unknown(names.into_iter().map(OsString::from)).collect();
+        assert_eq!(unknown, ["TSR_CAHCE"]);
+        let unknown = super::unknown([OsString::from("TSR_Cache")].into_iter());
+        assert_eq!(unknown.count(), usize::from(!cfg!(windows)));
     }
 
     #[test]

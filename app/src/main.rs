@@ -29,6 +29,9 @@ fn main() -> ExitCode {
     let command = options::parse(std::env::args_os().skip(1), |name| std::env::var_os(name));
     let started = match command {
         Ok(Command::Run(options)) => {
+            for name in options::unknown(std::env::vars_os().map(|(name, _)| name)) {
+                eprintln!("{name} is not a setting");
+            }
             let directory = options.directory.clone();
             Config::open(options).map(|config| (directory, config))
         }

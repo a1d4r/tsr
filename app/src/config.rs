@@ -62,6 +62,9 @@ impl Config {
         let path = options.config.clone().unwrap_or_else(default);
         let shown = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
         let bytes = read(&path).map_err(|error| shown(&error))?;
+        if options.config.is_some() && !path.exists() {
+            eprintln!("{} is not there: no settings are read", path.display());
+        }
         let file = parse(&bytes).map_err(|error| shown(&error))?;
         let values = merge(&options.fixed, &file);
         let settings = Settings::new(&values).map_err(|error| error.text)?;
