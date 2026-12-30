@@ -1,7 +1,6 @@
 # Установка
 
-Готовые файлы лежат в [выпусках](https://github.com/janeblower/tsr/releases). Собрать самому: [building.md](building.md),
-результат окажется в `target/dist`, откуда его и берут примеры ниже.
+Готовые файлы лежат в [выпусках](https://github.com/janeblower/tsr/releases). Собрать самому: [building.md](building.md).
 
 | Куда | Что взять | Как |
 |---|---|---|
@@ -13,10 +12,12 @@
 ## Linux
 
 ```sh
-sudo install -m 755 target/dist/tsr-linux-x86_64 /usr/local/bin/tsr
+curl -fLO https://github.com/janeblower/tsr/releases/latest/download/tsr-linux-x86_64
+curl -fLO https://github.com/janeblower/tsr/releases/latest/download/tsr.service
+sudo install -m 755 tsr-linux-x86_64 /usr/local/bin/tsr
 sudo mkdir -p /etc/tsr
 sudo sh -c "umask 077; cat > /etc/tsr/accounts"     # введите имя:пароль, Enter и Ctrl+D
-sudo install -m 644 dist/tsr.service /etc/systemd/system/
+sudo install -m 644 tsr.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now tsr
 ```

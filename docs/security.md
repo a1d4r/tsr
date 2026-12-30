@@ -19,5 +19,5 @@ HTTPS в службе, `sudo systemctl edit tsr`:
 LoadCredential=cert:/etc/letsencrypt/live/ИМЯ/fullchain.pem
 LoadCredential=key:/etc/letsencrypt/live/ИМЯ/privkey.pem
 ExecStart=
-ExecStart=/usr/local/bin/tsr --listen 127.0.0.1:8090 --listen-tls 0.0.0.0:8443 --cert %d/cert --key %d/key --auth @%d/accounts --dir %S/tsr
+ExecStart=/usr/local/bin/tsr --listen 127.0.0.1:8090 --listen-tls 0.0.0.0:8443 --cert %d/cert --key %d/key --auth @%d/accounts --dir %S/tsr --downloads %S/tsr/downloads
 ```
