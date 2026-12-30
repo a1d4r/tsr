@@ -6,7 +6,7 @@ import { date, size, speed } from "../format.ts";
 import { go, route, TORRENTS } from "../nav.ts";
 import type { Poll } from "../state.ts";
 import { createPoll } from "../state.ts";
-import { t as common } from "../text.ts";
+import { t as common, told } from "../text.ts";
 import { isDownload, nameOf, preloaded, stored, troubleOf } from "../torrent.ts";
 import { EditDialog } from "../torrents/edit.tsx";
 import { doing, setChanges } from "../torrents/listed.ts";
@@ -161,7 +161,7 @@ export function Details(props: { hash: string }): JSX.Element {
                     </p>
                   )}
                 </Show>
-                <ErrorNote text={torrent().storage_error ?? ""} />
+                <ErrorNote text={told(torrent().storage_error ?? "")} />
                 <ErrorNote text={troubleOf(torrent())} />
                 <p class="muted">
                   <Show when={torrent().torrent_size}>

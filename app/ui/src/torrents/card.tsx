@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { size, speed } from "../format.ts";
 import { torrentHref } from "../nav.ts";
-import { t as common } from "../text.ts";
+import { t as common, told } from "../text.ts";
 import { isDownload, nameOf, stored } from "../torrent.ts";
 import type { Torrent } from "../types.ts";
 import { Icon } from "../ui/icons.tsx";
@@ -31,7 +31,7 @@ export function Card(props: CardProps): JSX.Element {
         <Show when={props.torrent.torrent_size && isDownload(props.torrent)}>
           <Progress value={stored(props.torrent)} label={doing(props.torrent)} />
         </Show>
-        <Show when={props.torrent.storage_error}>{(text) => <p class="note bad">{text().replace(/^\/.*: /, "")}</p>}</Show>
+        <Show when={props.torrent.storage_error}>{(text) => <p class="note bad">{told(text()).replace(/^\/.*: /, "")}</p>}</Show>
       </div>
       <div class="now">
         <span class="state">{doing(props.torrent)}</span>

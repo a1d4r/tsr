@@ -1,4 +1,4 @@
-import { dictionary } from "./i18n.ts";
+import { dictionary, lang } from "./i18n.ts";
 
 export const t = dictionary(
   {
@@ -80,3 +80,27 @@ export const t = dictionary(
     copyMagnet: "Copy magnet",
   },
 );
+
+/** What the server and its system say in English, in words for people. The rest is shown as it is. */
+const CAUSES: ReadonlyArray<[RegExp, string, string]> = [
+  [/^error parse link: /, "", ""],
+  [/^cannot (save|store) [^:]+: /, "не удалось сохранить: ", "$&"],
+  [/^cannot delete the files: /, "не удалось удалить файлы: ", "$&"],
+  [/ \(os error \d+\)/, "", ""],
+  [/No space left on device/, "нет места на диске", "the disk is full"],
+  [/Permission denied/, "нет прав", "no permission"],
+  [/No such file or directory/, "нет такого файла или папки", "no such file or folder"],
+  [/Address already in use/, "этот порт занят другой программой", "another program uses this port"],
+  [/Connection refused|no answer|(Connection )?timed out|deadline has elapsed/, "нет ответа", "no answer"],
+  [/failed to lookup address information: .*/, "сайт не найден", "the site is not found"],
+  [
+    / is gone, is its disk mounted\? To download it again, remove the torrent and add it anew$/,
+    " не найден: диск не подключён? Чтобы скачать заново, удалите раздачу без файлов и добавьте снова",
+    " is gone: is its disk mounted? To download it again, remove the torrent and add it anew",
+  ],
+  [/^status (\d+)$/, "сайт ответил ошибкой $1", "the site answered with error $1"],
+  [/^not a torrent file$/, "это не файл .torrent; возможно, сайт просит войти", "not a .torrent file; the site may want you to sign in"],
+];
+
+export const told = (text: string): string =>
+  CAUSES.reduce((shown, [known, ru, en]) => shown.replace(known, lang() === "ru" ? ru : en), text);

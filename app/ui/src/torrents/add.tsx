@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { Keeping } from "../api.ts";
-import { addTorrent, errorMessage, getSettings, isApiError, locked, uploadTorrent } from "../api.ts";
+import { addTorrent, errorMessage, getSettings, locked, uploadTorrent } from "../api.ts";
 import { size } from "../format.ts";
 import type { Details as Description, Settings, Storage, Torrent } from "../types.ts";
 import { Button, IconButton } from "../ui/button.tsx";
@@ -55,7 +55,7 @@ async function askPlaces(): Promise<void> {
   }
 }
 
-async function send(source: string | File, details: Description, keeping: Keeping): Promise<Torrent> {
+function send(source: string | File, details: Description, keeping: Keeping): Promise<Torrent> {
   if (typeof source === "string" && !isLink(source)) {
     throw new Error(/^magnet:/i.test(source) ? t().badMagnet : t().notLink);
   }
@@ -63,11 +63,7 @@ async function send(source: string | File, details: Description, keeping: Keepin
   if (typeof source !== "string" && !/\.torrent$/i.test(source.name)) {
     throw new Error(t().notFile);
   }
-  try {
-    return await (typeof source === "string" ? addTorrent(source, details, keeping) : uploadTorrent(source, details, keeping));
-  } catch (error) {
-    throw isApiError(error) && error.status !== 401 ? new Error(t().refused(error.message)) : error;
-  }
+  return typeof source === "string" ? addTorrent(source, details, keeping) : uploadTorrent(source, details, keeping);
 }
 
 /** Adds links and files at once. What fails stays in the form with its reason, to be mended and tried again. */

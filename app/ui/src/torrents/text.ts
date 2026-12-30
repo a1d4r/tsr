@@ -59,7 +59,6 @@ export const t = dictionary(
       `${plural(count, "Добавлена", "Добавлены", "Добавлено")} ${count} ${plural(count, "раздача", "раздачи", "раздач")}`,
     already: "Эта раздача уже есть в списке",
     lost: (names: string) => `Пропали из списка: список файлов не получен. ${names}`,
-    refused: (reason: string) => `Сервер не принял: ${reason}`,
     failedCount: (count: number) => `Не ${plural(count, "добавлена", "добавлены", "добавлено")}: ${count}`,
 
     edit: "Изменить",
@@ -141,7 +140,6 @@ export const t = dictionary(
     addedCount: (count: number) => `${count} ${plural(count, "torrent", "torrents")} added`,
     already: "This torrent is already in the list",
     lost: (names: string) => `Gone from the list, as no file list came: ${names}`,
-    refused: (reason: string) => `The server refused: ${reason}`,
     failedCount: (count: number) => `Not added: ${count}`,
 
     edit: "Edit",

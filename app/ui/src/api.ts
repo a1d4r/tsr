@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import { forget, keep, recall } from "./storage.ts";
-import { t } from "./text.ts";
+import { t, told as inWords } from "./text.ts";
 import type { Cache, Details, SettingsChange, SettingsDocument, Storage, Torrent, Viewed } from "./types.ts";
 
 const KEY = "tsr-auth";
@@ -98,7 +98,7 @@ function refusal(status: number, text: string): ApiError {
     told.error = text.trim().startsWith("<") ? "" : text.trim();
   }
   const fallback = status === 401 ? t().needSignIn : t().serverError(status);
-  return Object.assign(new Error(told.error || fallback), { status, key: told.key });
+  return Object.assign(new Error(inWords(told.error ?? "") || fallback), { status, key: told.key });
 }
 
 function parse<T>(text: string): T {
