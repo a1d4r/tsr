@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::{Notify, Semaphore};
-use tokio::task::{AbortHandle, spawn_local};
+use tokio::task::spawn_local;
 use tsr_utp::Endpoint;
 use tsr_wire::metadata::Message as MetadataMessage;
 use tsr_wire::peer::Message;
@@ -25,6 +25,7 @@ use crate::queue::{Ports, Source};
 use crate::quota::Quota;
 use crate::schedule::{Order, Peer, Peers, Schedule, Swarm};
 use crate::storage::Storage;
+use crate::task::Task;
 use crate::transport::Transport;
 use crate::upload::{TERM, Upload};
 use crate::{Config, InfoHash, Limits, Mode, announce, incoming, keeper, peer};
@@ -132,7 +133,7 @@ pub struct Torrent {
     pub trackers: Vec<Tracker>,
     pub announces: Rc<Semaphore>,
     /// The task that looks for peers in the DHT, while the torrent is open.
-    search: Option<AbortHandle>,
+    search: Option<Task>,
     /// Bytes of blocks received since the start of the program.
     pub downloaded: u64,
     /// Bytes per second.
@@ -150,7 +151,7 @@ pub struct Torrent {
     pub joined: bool,
     /// Where it is stored or to be, and the task that does so while it is open.
     pub storage: Option<Rc<Storage>>,
-    keeper: Option<AbortHandle>,
+    keeper: Option<Task>,
     used: Instant,
     schedule: Schedule,
     /// Seconds without what is wanted, and whether that was told since it was opened.
@@ -179,7 +180,7 @@ pub struct Tracker {
     /// It has answered since the torrent was opened, if only to refuse.
     answered: bool,
     /// While the torrent is open.
-    task: Option<AbortHandle>,
+    task: Option<Task>,
 }
 
 pub struct Link {
@@ -208,7 +209,7 @@ pub struct Address {
     source: Source,
     /// How it was reached the last time.
     pub way: Option<Way>,
-    task: Option<AbortHandle>,
+    task: Option<Task>,
     /// Which attempt the task is.
     attempt: u64,
     /// Our call has got through, so the peer has heard of us by it.
@@ -372,14 +373,14 @@ impl Shared {
                 torrent.leave_utp(id, &mut state.cache, now);
             } else if !old.utp {
                 // The DHT was not told of us either: the new search does that at once.
-                torrent.search.take().inspect(AbortHandle::abort);
+                torrent.search = None;
             }
             torrent.leave_unlike(id, limits.encryption, &mut state.cache, now);
             torrent.shed(id, limits.connections, &mut state.cache, now);
             if limits.dht {
                 self.search(torrent, id);
-            } else if let Some(search) = torrent.search.take() {
-                search.abort();
+            } else {
+                torrent.search = None;
             }
             torrent.send();
         }
@@ -391,7 +392,7 @@ impl Shared {
         // Test stands have no part in the DHT.
         if !self.loopback && !torrent.is_private() && torrent.search.is_none() {
             let task = announce::search(Rc::clone(self), id, torrent.hash);
-            torrent.search = Some(spawn_local(task).abort_handle());
+            torrent.search = Some(Task::spawn(task));
         }
     }
 
@@ -530,13 +531,11 @@ impl Shared {
     /// Goes on storing a torrent that is open and has a place for it, or looks again at what is
     /// stored.
     fn keep(self: &Rc<Shared>, torrent: &mut Torrent, id: TorrentId) {
-        if let Some(keeper) = torrent.keeper.take() {
-            keeper.abort();
-        }
+        torrent.keeper = None;
         if let (Some(info), Some(storage)) = (&torrent.info, &torrent.storage) {
             let (info, storage) = (Rc::clone(info), Rc::clone(storage));
             let task = keeper::run(Rc::clone(self), id, torrent.hash, info, storage);
-            torrent.keeper = Some(spawn_local(task).abort_handle());
+            torrent.keeper = Some(Task::spawn(task));
         }
     }
 
@@ -618,9 +617,7 @@ impl Shared {
         if !std::mem::replace(&mut torrent.open, false) {
             return;
         }
-        if let Some(keeper) = torrent.keeper.take() {
-            keeper.abort();
-        }
+        torrent.keeper = None;
         if let Some(storage) = &torrent.storage {
             storage.rest();
         }
@@ -641,13 +638,9 @@ impl Shared {
         (torrent.rate, torrent.upload_rate) = (0, 0);
         (torrent.silent, torrent.reported) = (0, false);
         torrent.metadata = Metadata::new(torrent.hash);
-        if let Some(search) = torrent.search.take() {
-            search.abort();
-        }
+        torrent.search = None;
         for address in torrent.addresses.values_mut() {
-            if let Some(task) = address.task.take() {
-                task.abort();
-            }
+            address.task = None;
             // The task ends later, and is not to say then when the next call is due.
             address.attempt = 0;
             address.failures = 0;
@@ -701,9 +694,7 @@ impl Shared {
         }
         self.keep(torrent, id);
         if torrent.is_private() {
-            if let Some(search) = torrent.search.take() {
-                search.abort();
-            }
+            torrent.search = None;
             let announce = torrent.announce(self, &state.cache, id);
             let strangers = |tracker: &mut Tracker| tracker.source == Source::Retracker;
             for mut tracker in torrent.trackers.extract_if(.., strangers) {
@@ -891,9 +882,6 @@ impl Shared {
         };
         if torrent.links.contains_key(&address.id) {
             return;
-        }
-        if let Some(task) = address.task.take() {
-            task.abort();
         }
         torrent.start(peer, |attempt| {
             peer::welcome(Rc::clone(self), id, peer, met, attempt)
@@ -1085,14 +1073,12 @@ impl Tracker {
 
     fn start(&mut self, shared: &Rc<Shared>, id: TorrentId) {
         let task = announce::run(Rc::clone(shared), id, self.url.clone(), self.source);
-        self.task = Some(spawn_local(task).abort_handle());
+        self.task = Some(Task::spawn(task));
     }
 
     /// Says goodbye if it was greeted.
     fn stop(&mut self, shared: &Rc<Shared>, announce: Announce) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+        self.task = None;
         self.answered = false;
         if std::mem::take(&mut self.told) {
             spawn_local(announce::stop(
@@ -1179,7 +1165,7 @@ impl Torrent {
         if let Some(address) = self.addresses.get_mut(&peer) {
             self.last_attempt += 1;
             (address.attempt, address.reached) = (self.last_attempt, false);
-            address.task = Some(spawn_local(task(self.last_attempt)).abort_handle());
+            address.task = Some(Task::spawn(task(self.last_attempt)));
         }
     }
 
@@ -1289,9 +1275,6 @@ impl Torrent {
         let gone: Vec<_> = self.addresses.extract_if(.., these).collect();
         for (_, address) in gone {
             self.disconnect(id, address.id, cache, now);
-            if let Some(task) = address.task {
-                task.abort();
-            }
         }
     }
 
@@ -1341,7 +1324,7 @@ impl Torrent {
             if let Some(address) = self.addresses.get_mut(&link.address) {
                 (address.failures, address.worked) = (1, false);
                 if let Some(task) = &address.task {
-                    task.abort();
+                    task.0.abort();
                 }
             }
             self.metadata.leave(peer, now);
@@ -1719,10 +1702,11 @@ pub mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
             let without = ports.take();
             // As if the DHT was searched, so nobody there was told of us.
-            let search = spawn_local(std::future::pending::<()>()).abort_handle();
+            let task = Task::spawn(std::future::pending());
+            let search = task.0.clone();
             {
                 let mut state = shared.state.borrow_mut();
-                state.torrents.get_mut(&id).unwrap().search = Some(search.clone());
+                state.torrents.get_mut(&id).unwrap().search = Some(task);
             }
             shared.configure(on);
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;

@@ -24,6 +24,7 @@ mod schedule;
 mod simulation;
 mod state;
 mod storage;
+mod task;
 mod transport;
 mod upload;
 
@@ -545,7 +546,7 @@ impl Reader {
                 reading.spare.set(std::mem::take(&mut self.read));
                 self.given = 0;
             }
-            match reading.poll(cx) {
+            match reading.from.poll_recv(cx) {
                 Poll::Pending => {
                     state.cache.watch(self.id, cx.waker());
                     return Some(Poll::Pending);

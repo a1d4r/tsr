@@ -24,7 +24,7 @@ use ring::digest;
 use sha1::{Digest, Sha1};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
-use tokio::task::{AbortHandle, spawn_blocking, spawn_local, yield_now};
+use tokio::task::{spawn_blocking, yield_now};
 use tokio::time::{Instant, sleep, timeout};
 use tsr_wire::bencode::{self, put_bytes, put_int};
 use tsr_wire::torrent::Info;
@@ -33,6 +33,7 @@ pub use s3::{Bucket, Keys};
 
 use crate::InfoHash;
 use crate::cache::pieces_of;
+use crate::task::Task;
 use folder::Stamp;
 
 /// Operations on the files of one torrent at a time. Each takes a thread.
@@ -1045,7 +1046,7 @@ impl Storage {
         let storage = Rc::clone(self);
         let spare = Rc::<Cell<Vec<u8>>>::default();
         let used = Rc::clone(&spare);
-        let task = spawn_local(async move {
+        let task = Task::spawn(async move {
             if let Err(error) = storage.pump(&layout, bytes, &to, &used).await {
                 let _ = to.send(Err(error)).await;
             }
@@ -1053,7 +1054,7 @@ impl Storage {
         Reading {
             from,
             spare,
-            task: task.abort_handle(),
+            _task: task,
         }
     }
 
@@ -1265,26 +1266,10 @@ fn named(path: &Path, error: &io::Error) -> io::Error {
 
 /// What a reader gets of what is stored.
 pub struct Reading {
-    from: mpsc::Receiver<io::Result<Vec<u8>>>,
+    pub from: mpsc::Receiver<io::Result<Vec<u8>>>,
     /// The memory of what was given, for what is read next.
     pub spare: Rc<Cell<Vec<u8>>>,
-    task: AbortHandle,
-}
-
-impl Reading {
-    /// The next bytes, or `None` after the last.
-    pub fn poll(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<io::Result<Vec<u8>>>> {
-        self.from.poll_recv(cx)
-    }
-}
-
-impl Drop for Reading {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
+    _task: Task,
 }
 
 #[cfg(test)]

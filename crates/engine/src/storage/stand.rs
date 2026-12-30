@@ -3,7 +3,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
-use std::future::poll_fn;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -236,7 +235,7 @@ async fn read(
 ) -> std::io::Result<Vec<u8>> {
     let mut reading = storage.read(Rc::clone(layout), bytes);
     let mut all = Vec::new();
-    while let Some(read) = poll_fn(|cx| reading.poll(cx)).await {
+    while let Some(read) = reading.from.recv().await {
         all.extend(read?);
     }
     Ok(all)
