@@ -39,7 +39,8 @@ function Video(props: VideoProps): JSX.Element {
       return;
     }
     const place = resumeAt(video.currentTime, video.duration);
-    if (Math.abs(place - kept) >= 1) {
+    // The server may have been away, and there is no next time.
+    if (Math.abs(place - kept) >= 1 || (parting && kept !== start)) {
       kept = place;
       props.onTime(place, parting);
     }
