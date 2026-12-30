@@ -187,8 +187,9 @@
 .details .player {
   display: block;
   width: 100%;
-  /* The buttons under it stay in sight. */
+  /* The buttons under it stay in sight, unless that leaves too little of the film. */
   max-height: calc(100vh - 17rem);
+  max-height: max(100vh - 17rem, 65vh);
   background: #000;
 }
 
