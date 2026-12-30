@@ -1,7 +1,7 @@
 //! The HTTP/1.1 server: connections, requests and their limits, and sending what a reader has.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{Arguments, Write as _};
 use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -40,6 +40,8 @@ const IDLE: Duration = Duration::from_secs(120);
 const STEP: Duration = Duration::from_secs(30);
 /// How long all of a body may take.
 const BODY: Duration = Duration::from_secs(60);
+/// How often it is said that no connection can be taken.
+const AGAIN: Duration = Duration::from_secs(60);
 /// How long a client may take to read an error before the connection is closed.
 const LINGER: Duration = Duration::from_secs(1);
 /// A client that has said nothing for so long is asked by the system whether it is still there,
@@ -233,21 +235,33 @@ pub fn acceptor(certificate: &Path, key: &Path) -> Result<TlsAcceptor, String> {
 
 /// Takes connections forever.
 pub async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, app: Rc<App>) -> ! {
+    let mut told = None::<Instant>;
+    // It goes on for as long as somebody asks.
+    let mut tell = |text: Arguments<'_>| {
+        if told.is_none_or(|told| told.elapsed() >= AGAIN) {
+            told = Some(Instant::now());
+            tsr_engine::warning!("cannot take a connection: {text}");
+        }
+    };
     loop {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
             Err(error) => {
                 // Mostly there are no descriptors left: some may be by then.
-                tsr_engine::warning!("cannot take a connection: {error}");
+                tell(format_args!("{error}"));
                 sleep(Duration::from_millis(100)).await;
                 continue;
             }
         };
         let full = app.connections.borrow_mut().make_room().is_err();
         if full {
+            tell(format_args!("all {MAX_CONNECTIONS} are taken"));
             if tls.is_none() {
                 let _ = stream.try_write(
-                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    b"HTTP/1.1 503 Service Unavailable\r\n\
+                      Content-Type: application/json; charset=utf-8\r\n\
+                      Content-Length: 32\r\nConnection: close\r\n\r\n\
+                      {\"error\":\"too many connections\"}",
                 );
             }
             continue;
@@ -1265,7 +1279,10 @@ mod tests {
             client.send(much).await;
             client.head().await;
             let mut one_more = Client::new(address).await;
-            assert!(one_more.head().await.starts_with("HTTP/1.1 503"));
+            let head = one_more.head().await;
+            assert!(head.starts_with("HTTP/1.1 503"));
+            let body = one_more.body(length(&head)).await;
+            assert_eq!(body, br#"{"error":"too many connections"}"#);
             drop(idle);
             sleep(Duration::from_millis(200)).await;
             let mut client = Client::new(address).await;
