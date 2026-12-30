@@ -402,7 +402,7 @@ impl Settings {
                 key: key.into(),
             }),
             _ => {
-                let text = "--listen-tls, --cert and --key go together";
+                let text = "listen_tls, cert and key go together";
                 return Err(Invalid::new("listen_tls", text));
             }
         };
@@ -413,12 +413,12 @@ impl Settings {
                 || tls.listen.ip().is_unspecified()
                 || listen.ip().is_unspecified())
         {
-            let text = format!("--listen-tls takes the port of --listen {listen}");
+            let text = format!("listen_tls takes the port of listen, {listen}");
             return Err(Invalid::new("listen_tls", text));
         }
         let auth = text("auth").map(str::to_string);
         if is("no_auth") && auth.is_some() {
-            let text = "--auth and --no-auth contradict each other";
+            let text = "auth and no_auth contradict each other";
             return Err(Invalid::new("no_auth", text));
         }
         let listens = [Some(listen), tls.as_ref().map(|tls| tls.listen)];
@@ -432,7 +432,8 @@ impl Settings {
         {
             let text = format!(
                 "at {open} anyone who can reach it may add torrents: \
-                 set a password with --auth, or confirm with --no-auth"
+                 set a password with --auth or TSR_AUTH, or confirm with --no-auth or \
+                 TSR_NO_AUTH=true"
             );
             return Err(Invalid::new("auth", text));
         }

@@ -79,7 +79,12 @@ pub async fn serve(
     let open = |address| listen(address).map_err(|error| error.to_string());
     let listener = open(settings.listen)?;
     let secret = match &settings.tls {
-        Some(tls) => Some((open(tls.listen)?, acceptor(&tls.certificate, &tls.key)?)),
+        Some(tls) => {
+            let listener = open(tls.listen)?;
+            let acceptor = acceptor(&tls.certificate, &tls.key);
+            let acceptor = acceptor.map_err(|error| format!("cert and key: {error}"))?;
+            Some((listener, acceptor))
+        }
         None => None,
     };
     let engine = Engine::new(tsr_engine::Config {
