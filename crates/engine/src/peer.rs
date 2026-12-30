@@ -45,12 +45,12 @@ const CALLS: Duration = Duration::from_secs(1);
 const MAX_UNASKED: u32 = 256;
 
 /// Leaves the swarm however the task ends: by an error, a panic, or being stopped.
-struct Member {
-    shared: Rc<Shared>,
-    torrent: TorrentId,
-    address: SocketAddr,
-    attempt: u64,
-    peer: Option<PeerId>,
+pub struct Member {
+    pub shared: Rc<Shared>,
+    pub torrent: TorrentId,
+    pub address: SocketAddr,
+    pub attempt: u64,
+    pub peer: Option<PeerId>,
 }
 
 impl Drop for Member {
@@ -62,50 +62,26 @@ impl Drop for Member {
     }
 }
 
-pub async fn run(
-    shared: Rc<Shared>,
-    torrent: TorrentId,
-    address: SocketAddr,
-    way: Option<Way>,
-    attempt: u64,
-) {
-    let mut member = Member {
-        shared: Rc::clone(&shared),
-        torrent,
-        address,
-        attempt,
-        peer: None,
-    };
-    let hash = match shared.state.borrow().torrents.get(&torrent) {
+pub async fn run(member: Member, way: Option<Way>) {
+    let shared = &member.shared;
+    let hash = match shared.state.borrow().torrents.get(&member.torrent) {
         Some(torrent) => torrent.hash,
         None => return,
     };
     let ours = Handshake::new(hash, shared.peer_id);
-    if let Ok(met) = meet(&shared, address, &ours, way).await {
-        // Why a peer left is of no use to anyone: another takes its place.
-        let _ = talk(&shared, &mut member, met).await;
+    if let Ok(met) = meet(shared, member.address, &ours, way).await {
+        welcome(member, met).await;
     }
 }
 
-/// Goes on with a peer that has connected to us.
-pub async fn welcome(
-    shared: Rc<Shared>,
-    torrent: TorrentId,
-    address: SocketAddr,
-    met: Met,
-    attempt: u64,
-) {
-    let mut member = Member {
-        shared: Rc::clone(&shared),
-        torrent,
-        address,
-        attempt,
-        peer: None,
-    };
-    let _ = talk(&shared, &mut member, met).await;
+/// Goes on with a peer that is connected.
+pub async fn welcome(mut member: Member, met: Met) {
+    // Why a peer left is of no use to anyone: another takes its place.
+    let _ = talk(&mut member, met).await;
 }
 
-async fn talk(shared: &Rc<Shared>, member: &mut Member, met: Met) -> io::Result<()> {
+async fn talk(member: &mut Member, met: Met) -> io::Result<()> {
+    let shared = &Rc::clone(&member.shared);
     let Met { theirs, rest, .. } = met;
     let transport = Rc::new(met.transport);
     let mut connection = {

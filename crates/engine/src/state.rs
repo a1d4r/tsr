@@ -21,6 +21,7 @@ use crate::cache::{Cache, PeerId, Shift, TorrentId};
 use crate::connect::{Met, Way};
 use crate::dht::{Dht, Udp};
 use crate::metadata::Metadata;
+use crate::peer::Member;
 use crate::queue::{Ports, Source};
 use crate::quota::Quota;
 use crate::schedule::{Order, Peer, Peers, Schedule, Swarm};
@@ -778,9 +779,7 @@ impl Shared {
             .collect();
         idle.sort_by_key(|&(rank, ..)| rank);
         for (_, peer, way) in idle.into_iter().take(room) {
-            torrent.start(peer, |attempt| {
-                peer::run(Rc::clone(self), id, peer, way, attempt)
-            });
+            self.start(torrent, id, peer, |member| peer::run(member, way));
         }
     }
 }
@@ -805,9 +804,7 @@ impl Shared {
             utp: true,
             encrypted: true,
         });
-        torrent.start(peer, |attempt| {
-            peer::run(Rc::clone(self), id, peer, way, attempt)
-        });
+        self.start(torrent, id, peer, |member| peer::run(member, way));
     }
 
     /// A call of ours to a peer has got through.
@@ -883,9 +880,29 @@ impl Shared {
         if torrent.links.contains_key(&address.id) {
             return;
         }
-        torrent.start(peer, |attempt| {
-            peer::welcome(Rc::clone(self), id, peer, met, attempt)
-        });
+        self.start(torrent, id, peer, |member| peer::welcome(member, met));
+    }
+
+    /// Has a task deal with an address from now on.
+    fn start<T: Future<Output = ()> + 'static>(
+        self: &Rc<Shared>,
+        torrent: &mut Torrent,
+        id: TorrentId,
+        peer: SocketAddr,
+        task: impl FnOnce(Member) -> T,
+    ) {
+        if let Some(address) = torrent.addresses.get_mut(&peer) {
+            torrent.last_attempt += 1;
+            (address.attempt, address.reached) = (torrent.last_attempt, false);
+            let member = Member {
+                shared: Rc::clone(self),
+                torrent: id,
+                address: peer,
+                attempt: address.attempt,
+                peer: None,
+            };
+            address.task = Some(Task::spawn(task(member)));
+        }
     }
 }
 
@@ -1154,19 +1171,6 @@ impl Torrent {
         self.last_peer = self.last_peer.wrapping_add(1);
         let address = Address::new(self.last_peer, source, now);
         self.addresses.insert(peer, address);
-    }
-
-    /// Has a task deal with an address from now on.
-    fn start<T: Future<Output = ()> + 'static>(
-        &mut self,
-        peer: SocketAddr,
-        task: impl FnOnce(u64) -> T,
-    ) {
-        if let Some(address) = self.addresses.get_mut(&peer) {
-            self.last_attempt += 1;
-            (address.attempt, address.reached) = (self.last_attempt, false);
-            address.task = Some(Task::spawn(task(self.last_attempt)));
-        }
     }
 
     /// A tracker has answered. One that has `greeted` us is to be told when we leave.
