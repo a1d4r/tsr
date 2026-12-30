@@ -199,7 +199,7 @@ function AddDialog(): JSX.Element {
               {(bucket) => (
                 <Select
                   label={t().where}
-                  hint={place() === "s3" ? bucket() : known().downloads}
+                  hint={t().places(known().downloads, bucket())}
                   value={place()}
                   options={(["folder", "s3"] as const).map((value) => ({ value, label: t()[value] }))}
                   onValue={setPlace}

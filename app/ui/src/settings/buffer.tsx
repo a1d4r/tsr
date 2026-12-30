@@ -244,7 +244,7 @@ function BySize(props: { form: Form }): JSX.Element {
   return (
     <>
       <div class="total">
-        <span>{t().total}</span>
+        <span>{t().cache}</span>
         <strong>{inMib(cache())}</strong>
       </div>
       <Tape
@@ -258,7 +258,7 @@ function BySize(props: { form: Form }): JSX.Element {
           all: MIB_BEHIND,
           marks: [128, 256, 512],
           bare: true,
-          minor: [128],
+          minor: [128, 256],
         }}
         ahead={{
           value: ahead(),
@@ -308,7 +308,7 @@ export function Buffer(props: { form: Form }): JSX.Element {
       <Line
         long
         label={t().buffer}
-        hint={[...fixed(), byTime() ? t().byTimeHint : t().bySizeHint].join(" ")}
+        hint={[...fixed(), t().bufferHint].join("\n")}
         error={all()
           .map((name) => errors()[name])
           .find(Boolean)}

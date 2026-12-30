@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, createUniqueId, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { Button, IconButton } from "./button.tsx";
 import { focusable, focusOn, isBack, topDialog } from "./focus.ts";
+import { Lines } from "./lines.tsx";
 import { t } from "./text.ts";
 
 type DialogProps = {
@@ -129,7 +130,13 @@ export function ConfirmHost(): JSX.Element {
             </>
           }
         >
-          {question.text}
+          <Show when={question.text}>
+            {(text) => (
+              <p>
+                <Lines text={text()} />
+              </p>
+            )}
+          </Show>
           {question.more?.()}
         </Dialog>
       )}

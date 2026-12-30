@@ -5,6 +5,7 @@ import type { Poll } from "../state.ts";
 import { Button } from "./button.tsx";
 import type { IconName } from "./icons.tsx";
 import { Icon } from "./icons.tsx";
+import { Lines } from "./lines.tsx";
 import { t } from "./text.ts";
 
 /** What to show where there is nothing yet; children say or do what comes next. */
@@ -43,7 +44,9 @@ export function ErrorNote(props: { text: string; onRetry?: () => void }): JSX.El
     <Show when={props.text}>
       <div class="error" role="alert">
         <Icon name="alert" />
-        <span>{props.text}</span>
+        <span>
+          <Lines text={props.text} />
+        </span>
         <Show when={props.onRetry}>
           <Button kind="quiet" onClick={() => props.onRetry?.()}>
             {t().retry}

@@ -5,6 +5,7 @@ import { IconButton } from "../ui/button.tsx";
 import { Choices, NumberField, TextArea, TextField } from "../ui/field.tsx";
 import { cameByKeys, focusable } from "../ui/focus.ts";
 import { Icon } from "../ui/icons.tsx";
+import { Lines } from "../ui/lines.tsx";
 import type { Form } from "./form.ts";
 import { errors } from "./form.ts";
 import { t } from "./text.ts";
@@ -140,8 +141,9 @@ export function Line(props: LineProps): JSX.Element {
         )}
       </Show>
       {props.children}
-      <p id={id} class="hint note" hidden={!hinted()}>
-        {props.hint}
+      {/* Always there: only what comes into it is read aloud. */}
+      <p id={id} class="hint note" aria-live="polite">
+        <Show when={hinted() && props.hint}>{(hint) => <Lines text={hint()} />}</Show>
       </p>
       <Show when={props.error}>
         <p id={props.errorId} class="wrong note bad" role="alert">
@@ -165,7 +167,7 @@ function Row(props: {
   return (
     <Line
       label={props.label}
-      hint={isFixed(props.form, props.name) ? `${originOf(props.form, props.name)} ${props.hint}` : props.hint}
+      hint={isFixed(props.form, props.name) ? `${originOf(props.form, props.name)}\n${props.hint}` : props.hint}
       error={errors()[props.name]}
       errorId={idOf(props.name)}
       fixed={isFixed(props.form, props.name)}
@@ -342,6 +344,7 @@ export function TrackersRow(props: { form: Form }): JSX.Element {
           label={t().trackers}
           hint={t().trackersHint}
           disabled={isLocked(props.form, "trackers")}
+          describedby={wrongId("trackers")}
           rows={6}
           value={list.value()}
           onValue={list.change}

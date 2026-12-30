@@ -6,9 +6,17 @@ export type Mistakes = Partial<Record<SettingKey, string>>;
 
 /** More may well be a slip where it is not known how much there is. In MiB. */
 const MUCH_MEMORY = 1024;
+const ADDRESS = /^([\d.]+|\[[^\]]+\]):\d{1,5}$/;
 const LOCAL_NAMES = [".local", ".lan", ".home.arpa"];
 
 const isLoopback = (address: string): boolean => /^(127\.|\[::1\]:)/.test(address);
+
+/** Whether two addresses cannot be served at once. */
+function clash(one: string, other: string): boolean {
+  const [ip, otherIp] = [one, other].map((address) => address.slice(0, address.lastIndexOf(":")));
+  const samePort = one.slice(one.lastIndexOf(":")) === other.slice(other.lastIndexOf(":"));
+  return samePort && (ip === otherIp || [ip, otherIp].some((every) => every === "0.0.0.0" || every === "[::]"));
+}
 
 const plain = (name: string): string => name.toLowerCase().replace(/\.$/, "");
 
@@ -56,13 +64,22 @@ export function mistakes(now: Read): Mistakes {
   } else if ((now("s3_endpoint") === null) !== (now("s3_bucket") === null)) {
     found[now("s3_bucket") === null ? "s3_bucket" : "s3_endpoint"] = t().bucketToo;
   }
+  const [listen, tls] = [now("listen"), now("listen_tls")];
+  if (!ADDRESS.test(listen)) {
+    found.listen = t().listenForm;
+  }
   const secure = (["listen_tls", "cert", "key"] as const).filter((name) => now(name) === null);
   if (secure.length < 3) {
     for (const name of secure) {
       found[name] = t().together;
     }
   }
-  const seen = [now("listen"), now("listen_tls")].some((address) => address !== null && !isLoopback(address));
+  if (tls !== null && !ADDRESS.test(tls)) {
+    found.listen_tls = t().listenForm;
+  } else if (tls !== null && clash(listen, tls)) {
+    found.listen_tls = t().samePort;
+  }
+  const seen = [listen, tls].some((address) => address !== null && !isLoopback(address));
   if (now("no_auth") && auth !== null) {
     found.no_auth = t().contradiction;
   } else if (seen && !now("no_auth") && auth === null) {

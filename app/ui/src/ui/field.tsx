@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createUniqueId, flush, For, Show } from "solid-js";
+import { Lines } from "./lines.tsx";
 import { Menu } from "./menu.tsx";
 
 type FieldProps = {
@@ -26,7 +27,7 @@ function Frame(props: FrameProps): JSX.Element {
       {props.children}
       <Show when={props.error || props.hint}>
         <p id={`${props.id}-note`} class={["note", { bad: Boolean(props.error) }]}>
-          {props.error || props.hint}
+          <Lines text={props.error || props.hint || ""} />
         </p>
       </Show>
     </div>
@@ -186,9 +187,11 @@ export function Switch(props: SwitchProps): JSX.Element {
         <span>{props.label}</span>
       </label>
       <Show when={props.hint}>
-        <p id={`${id}-note`} class="note">
-          {props.hint}
-        </p>
+        {(hint) => (
+          <p id={`${id}-note`} class="note">
+            <Lines text={hint()} />
+          </p>
+        )}
       </Show>
     </div>
   );

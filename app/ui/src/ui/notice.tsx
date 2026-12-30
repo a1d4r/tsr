@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
 import { IconButton } from "./button.tsx";
+import { Lines } from "./lines.tsx";
 import { t } from "./text.ts";
 
 type Notice = { text: string; bad: boolean };
@@ -29,7 +30,9 @@ export function NoticeHost(): JSX.Element {
       <Show when={notice()}>
         {(shown) => (
           <div class={["notice", { bad: shown().bad }]}>
-            <span>{shown().text}</span>
+            <span>
+              <Lines text={shown().text} />
+            </span>
             <IconButton icon="close" label={t().close} onClick={() => setNotice(undefined)} />
           </div>
         )}

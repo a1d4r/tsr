@@ -85,6 +85,13 @@
 .note.bad {
   color: var(--bad);
 }
+.line {
+  display: block;
+}
+.line:not(:only-child) {
+  padding-left: 0.8em;
+  text-indent: -0.8em;
+}
 .input {
   width: 100%;
   min-width: 0;
@@ -226,10 +233,10 @@ textarea.input {
   display: grid;
   place-items: center;
   width: 2.7rem;
-  height: 1.35rem;
+  height: calc(2.25rem - 6px);
   padding: 0;
   border: 0;
-  border-radius: 0.7rem;
+  border-radius: 1.2rem;
   color: var(--ink);
   background: transparent;
   font-size: 0.85rem;
@@ -252,7 +259,6 @@ textarea.input {
   .choices button {
     width: 3.1rem;
     height: 2.25rem;
-    border-radius: 1.2rem;
   }
 }
 

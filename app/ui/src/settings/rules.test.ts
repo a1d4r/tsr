@@ -59,6 +59,11 @@ void test("what the server would refuse is found at its field", () => {
   assert.deepEqual(keys({ listen_tls: "[::]:443", cert: "a", key: "b" }), ["auth"]);
   assert.deepEqual(keys({ listen: "0.0.0.0:8090", auth: "***" }), []);
   assert.deepEqual(keys({ no_auth: true, auth: "***" }), ["no_auth"]);
+  assert.deepEqual(keys({ listen: "nas" }), ["listen", "auth"]);
+  const secure = { auth: "***", cert: "a", key: "b" };
+  assert.deepEqual(keys({ ...secure, listen_tls: "[::1]" }), ["listen_tls"]);
+  assert.deepEqual(keys({ ...secure, listen_tls: "0.0.0.0:8090" }), ["listen_tls"]);
+  assert.deepEqual(keys({ ...secure, listen_tls: "127.0.0.2:8090" }), []);
   assert.deepEqual(keys({ s3_endpoint: "http://nas:9000" }), ["s3_bucket"]);
   assert.deepEqual(keys({ s3_bucket: "films" }), ["s3_endpoint"]);
   assert.deepEqual(keys({ s3_bucket: "films", s3_endpoint: "nas:9000" }), ["s3_endpoint"]);

@@ -163,7 +163,7 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
       return;
     }
     const warnings = dangers(form.saved, form.now, location.hostname, props.document.memory);
-    if (warnings.length > 0 && !(await confirm({ title: t().risky, text: warnings.join(" "), action: t().save, danger: true }))) {
+    if (warnings.length > 0 && !(await confirm({ title: t().risky, text: warnings.join("\n"), action: t().save, danger: true }))) {
       return;
     }
     await run(async () => {
@@ -174,7 +174,8 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
         if (!isApiError(error) || !key || !(key in props.document.settings)) {
           throw error;
         }
-        refuse({ [key]: t().refused(error.message) });
+        const forms: Partial<Record<string, string>> = { hosts: t().hostsForm, trackers: t().trackersForm, s3_bucket: t().s3_bucketForm };
+        refuse({ [key]: forms[key] ?? t().refused(error.message) });
         return;
       }
       setDone(true);
