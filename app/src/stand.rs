@@ -16,6 +16,7 @@ use tokio::task::spawn_local;
 use tokio::time::timeout;
 use tsr_engine::Engine;
 use tsr_wire::extension::{self, UT_METADATA};
+use tsr_wire::json::{self, Value};
 use tsr_wire::link::hex;
 use tsr_wire::metadata::Message as Metadata;
 use tsr_wire::peer::{Frame, Handshake, Message, parse, piece_header};
@@ -314,4 +315,42 @@ pub fn length(head: &str) -> usize {
     let mut lines = head.lines();
     let line = lines.find_map(|line| line.strip_prefix("Content-Length: "));
     line.map_or(0, |length| length.parse().unwrap())
+}
+
+/// The torrent TorrServer was asked about.
+pub fn season() -> Vec<u8> {
+    torrent(
+        "Show 100% Pure",
+        &[
+            ("s1/Show S01E10.mkv", 100_000),
+            ("s1/Show S01E1.mkv", 120_000),
+            ("s1/Show S01E1.rus.mka", 20_000),
+            ("s1/Show S01E2.mp4", 50_000),
+            ("readme.txt", 10_000),
+        ],
+    )
+}
+
+pub fn field<'a>(value: &'a Value, name: &str) -> &'a str {
+    match value.get(name) {
+        Some(Value::String(text)) => text,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+pub async fn command(server: &Server, path: &str, body: &str) -> Value {
+    let (head, body) = server.ask(post(path, body)).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    match body.is_empty() {
+        true => Value::Null,
+        false => json::parse(&body).unwrap(),
+    }
+}
+
+pub fn number(value: &Value, name: &str) -> u64 {
+    match value.get(name) {
+        None => 0,
+        Some(Value::Number(number)) => number.parse().unwrap(),
+        other => panic!("{name}: {other:?}"),
+    }
 }
