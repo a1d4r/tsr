@@ -134,12 +134,17 @@ fn it_says_what_is_amiss() {
 mod running {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::{SocketAddr, TcpStream};
+    use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
     use std::process::Child;
+    use std::sync::atomic::{AtomicU8, Ordering};
     use std::time::{Duration, Instant};
 
+    /// An IP of its own each time, else another test may be given the same port. Asked over UDP: a
+    /// listener would live on in a program that another test is starting, and take connections.
     fn free() -> SocketAddr {
-        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        static NEXT: AtomicU8 = AtomicU8::new(2);
+        let ip = [127, 0, 0, NEXT.fetch_add(1, Ordering::Relaxed)];
+        let free = UdpSocket::bind((IpAddr::from(ip), 0)).unwrap();
         free.local_addr().unwrap()
     }
 
