@@ -5,7 +5,7 @@ use std::fs;
 use std::time::Duration;
 
 use tokio::time::sleep;
-use tsr_engine::{InfoHash, Limits};
+use tsr_engine::{InfoHash, Limits, Trouble};
 use tsr_wire::json::{self, Value};
 use tsr_wire::link::hex;
 use tsr_wire::torrent::{Torrent, info_hash};
@@ -26,7 +26,7 @@ const TORRENT: &str = "title category poster data timestamp name hash stat stat_
     loaded_size torrent_size preloaded_bytes preload_size download_speed upload_speed total_peers \
     pending_peers active_peers connected_seeders half_open_peers bytes_written \
     bytes_written_data bytes_read bytes_read_data bytes_read_useful_data storage stored_size \
-    storage_path storage_error file_stats";
+    storage_path storage_error trouble file_stats";
 
 fn names(value: &Value) -> Vec<&str> {
     let Value::Object(members) = value else {
@@ -78,6 +78,7 @@ fn no_name_is_missing_in_what_is_told() {
         (busy.download_rate, busy.upload_rate, busy.uploaded) = (1, 1, 1);
         (busy.peers.known, busy.peers.connecting) = (9, 1);
         (busy.peers.connected, busy.peers.seeds) = (1, 1);
+        busy.trouble = Some(Trouble::Stalled);
         let busy = status::torrent(library, &hash, Some(&busy), false).unwrap();
         let all: BTreeSet<_> = names(&told).into_iter().chain(names(&busy)).collect();
         assert_eq!(all, TORRENT.split_whitespace().collect());

@@ -1651,10 +1651,17 @@ mod tests {
             shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
             let without = ports.take();
+            // As if the DHT was searched, so nobody there was told of us.
+            let search = spawn_local(std::future::pending::<()>()).abort_handle();
+            {
+                let mut state = shared.state.borrow_mut();
+                state.torrents.get_mut(&id).unwrap().search = Some(search.clone());
+            }
             shared.configure(on);
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             let with = ports.take();
             assert_eq!((without, with), (vec![1], vec![own]));
+            assert!(search.is_finished());
             drop(dht);
         };
         LocalSet::new().run_until(test).await;

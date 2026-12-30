@@ -1343,6 +1343,29 @@ mod tests {
     }
 
     #[test]
+    fn the_length_of_a_link_is_told_to_our_page_too() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let add = async |hash: &str| {
+                let add = format!(r#"{{"action":"add","save_to_db":true,"link":"{hash}"}}"#);
+                command(&server, "/torrents", &add).await;
+            };
+            // Nobody has these, and no more are looked for at a time.
+            for at in 0..4 {
+                add(&format!("{at:040x}")).await;
+            }
+            let hash = info_hash(Torrent::parse(&show()).unwrap().info_bytes);
+            add(&hex(&hash)).await;
+            let get = format!(r#"{{"action":"get","brief":true,"hash":"{}"}}"#, hex(&hash));
+            command(&server, "/torrents", &get).await;
+            server.meet_peer(&hash).await;
+            while number(&command(&server, "/torrents", &get).await, "torrent_size") == 0 {
+                sleep(Duration::from_millis(10)).await;
+            }
+        });
+    }
+
+    #[test]
     fn a_torrent_file_tells_the_files_of_a_magnet_link() {
         run(async {
             let server = Server::new(Directory::new(), None);

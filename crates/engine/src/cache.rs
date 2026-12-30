@@ -965,6 +965,39 @@ mod tests {
     }
 
     #[test]
+    fn a_piece_without_room_is_awaited_all_the_same() {
+        // Of three pieces that go to S3 as one part the last is still to come.
+        let mut cache = cache(40, 13);
+        let info = Rc::clone(&cache.torrents[&TORRENT].info);
+        let at = |piece: u64| piece * u64::from(info.piece_length);
+        let parts = [at(0)..at(6), at(6)..at(9), at(9)..at(40)];
+        let mut readable = vec![false; 40];
+        readable[..6].fill(true);
+        let goal = Goal::new(&info, parts.into(), vec![true, false, true], readable);
+        cache.pursue(TORRENT, goal);
+        cache.pause(TORRENT, true);
+        let read = |cache: &mut Cache, blocks: Range<u64>| {
+            let bytes = blocks.start * SLOT as u64..blocks.end * SLOT as u64;
+            cache.open(TORRENT, bytes, at(40))
+        };
+        read(&mut cache, 29..32);
+        read(&mut cache, 57..60);
+        let first = read(&mut cache, 12..16);
+        cache.plan(Instant::now());
+        for index in [6, 7] {
+            fill(&mut cache, index, 0);
+            fill(&mut cache, index, 1);
+        }
+        cache.close(first);
+        // Two readers come to it, and there is no room.
+        read(&mut cache, 15..80);
+        read(&mut cache, 15..80);
+        cache.pause(TORRENT, false);
+        cache.plan(Instant::now());
+        assert_eq!(held(&cache), [6, 7, 14, 15, 28, 29]);
+    }
+
+    #[test]
     fn readers_of_what_is_stored_take_no_room() {
         let mut cache = cache(100, 16);
         pursue(&mut cache, 0..50);

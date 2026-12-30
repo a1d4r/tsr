@@ -1425,6 +1425,19 @@ mod tests {
         assert_eq!(noted.unwrap(), now.unwrap());
 
         fs::remove_file(disk.join("Show/b")).unwrap();
+        // That it is not whole any more holds though it cannot be noted.
+        let (notes, aside) = (root.join("notes"), root.join("aside"));
+        let short = open().unwrap();
+        assert!(short.is_whole());
+        let (_, saved, _) = short.prepare(&info, &[0; 20]).await.unwrap();
+        assert_eq!(saved, [true, false]);
+        fs::rename(&notes, &aside).unwrap();
+        fs::create_dir(&notes).unwrap();
+        assert!(short.snapshot().await.is_err());
+        assert!(!short.is_whole());
+        fs::remove_dir(&notes).unwrap();
+        fs::rename(&aside, &notes).unwrap();
+
         assert!(storage.write(&layout, 1, ones).await.unwrap());
         assert_eq!(fs::read(disk.join("Show/b")).unwrap(), [1; 5]);
         storage.delete(&info, Delete::All).await.unwrap();
