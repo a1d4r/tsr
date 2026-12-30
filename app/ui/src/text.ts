@@ -85,13 +85,14 @@ export const t = dictionary(
 const CAUSES: ReadonlyArray<[RegExp, string, string]> = [
   [/^error parse link: /, "", ""],
   [/^cannot (save|store) [^:]+: /, "не удалось сохранить: ", "$&"],
+  [/^cannot listen on /, "не удалось занять ", "$&"],
   [/^cannot delete the files: /, "не удалось удалить файлы: ", "$&"],
   [/ \(os error \d+\)/, "", ""],
   [/No space left on device/, "нет места на диске", "the disk is full"],
   [/Permission denied/, "нет прав", "no permission"],
   [/No such file or directory/, "нет такого файла или папки", "no such file or folder"],
-  [/Address already in use/, "этот порт занят другой программой", "another program uses this port"],
-  [/Connection refused|no answer|(Connection )?timed out|deadline has elapsed/, "нет ответа", "no answer"],
+  [/Address (already )?in use/, "этот порт занят другой программой", "another program uses this port"],
+  [/Connection refused|no answer|((Connection|Operation) )?timed out|deadline has elapsed/, "нет ответа", "no answer"],
   [/failed to lookup address information: .*/, "сайт не найден", "the site is not found"],
   [
     / is gone, is its disk mounted\? To download it again, remove the torrent and add it anew$/,
