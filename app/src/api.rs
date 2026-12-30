@@ -132,6 +132,7 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
     if request.method == "OPTIONS" {
         let head = Head::new(204)
             .header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
+            // Not `X-TSR`: only our page may send that.
             .header(
                 "Access-Control-Allow-Headers",
                 "Accept, Authorization, Content-Type, Origin, Range, X-Requested-With",
@@ -1691,6 +1692,24 @@ mod tests {
             }
             sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    #[test]
+    fn our_page_is_known_behind_a_proxy() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let hash = "0".repeat(40);
+            let delete = format!(r#"{{"action":"rem","hash":"{hash}","delete_files":true}}"#);
+            for (header, status) in [("A: b", 403), ("X-TSR: 1", 200)] {
+                let headers = format!("\r\nHost: a\r\nOrigin: http://b\r\n{header}\r\n");
+                let request = post("/torrents", &delete).replacen("\r\n", &headers, 1);
+                let (head, _) = server.ask(request).await;
+                assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{head}");
+            }
+            // Browsers let other sites send only these.
+            let (head, _) = server.ask("OPTIONS /torrents HTTP/1.1\r\n\r\n").await;
+            assert!(!head.to_lowercase().contains("x-tsr"), "{head}");
+        });
     }
 
     #[test]
