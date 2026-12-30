@@ -39,6 +39,8 @@ const VERSION: &str = concat!("MatriX.153 TSR/", env!("CARGO_PKG_VERSION"));
 /// nothing of the disk.
 const FOREIGN: &str = "a page of another site may not store or delete files";
 
+const OWN: &str = "the folder for downloads is the one with the list of torrents";
+
 pub struct App {
     pub library: Rc<Library>,
     pub accounts: RefCell<Accounts>,
@@ -144,14 +146,15 @@ impl App {
 
     /// What a start puts up with, for the sake of servers that run, but no change is to bring about.
     fn check(&self, changes: &[(String, Value)], new: &Settings) -> Result<(), Invalid> {
-        let mut set = changes.iter().filter(|(_, value)| *value != Value::Null);
+        let set = changes.iter().filter(|(_, value)| *value != Value::Null);
+        let is_changed = |name| set.clone().any(|(changed, _)| changed == name);
         let most = memory::most_cache();
-        if set.any(|(name, _)| name == "cache")
-            && new.cache > self.config.settings().cache
-            && new.cache > most
-        {
+        if is_changed("cache") && new.cache > self.config.settings().cache && new.cache > most {
             let text = format!("there is memory for {} MiB at most", most >> 20);
             return Err(Invalid::new("cache", text));
+        }
+        if is_changed("downloads") && self.library.is_own(&new.downloads) {
+            return Err(Invalid::new("downloads", OWN));
         }
         Ok(())
     }
@@ -161,9 +164,7 @@ impl App {
         let settings = self.config.settings();
         match name {
             "" => Ok(None),
-            "folder" if self.library.is_own(&settings.downloads) => {
-                Err("the folder for downloads is the one with the list of torrents".to_string())
-            }
+            "folder" if self.library.is_own(&settings.downloads) => Err(OWN.to_string()),
             "folder" => Ok(Some(Place::Folder(settings.downloads.clone()))),
             "s3" => match &settings.s3 {
                 Some(bucket) => Ok(Some(Place::S3(bucket.clone()))),
@@ -1680,6 +1681,7 @@ mod tests {
                          \"upload_limit\": 5\n}\n";
             assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
 
+            let own = format!(r#"{{"downloads":{:?}}}"#, server.directory.0);
             for (change, key) in [
                 (r#"{"connections":4}"#, "connections"),
                 (r#"{"upload_limit":6,"cahce":1}"#, "cahce"),
@@ -1700,6 +1702,7 @@ mod tests {
                 (r#"{"listen":"192.0.2.1:4001","no_auth":true}"#, "listen"),
                 (r#"{"download_limit":0}"#, "download_limit"),
                 (r#"{"cache":1073741824}"#, "cache"),
+                (&own, "downloads"),
             ] {
                 let (head, body) = server.ask(put(change)).await;
                 assert!(head.starts_with("HTTP/1.1 400 "), "{change}: {head}");
