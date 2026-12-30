@@ -58,3 +58,4 @@ lto = "fat"
 codegen-units = 1
 # A panic in a connection's task ends only that connection.
 panic = "unwind"
+strip = "symbols"
