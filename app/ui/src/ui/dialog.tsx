@@ -10,7 +10,8 @@ type DialogProps = {
   class?: string;
   /** Read aloud with its title when it opens. */
   told?: boolean;
-  onClose: () => void;
+  /** Without it there is no way out but what the dialog asks for. */
+  onClose?: () => void;
   /** Buttons under the content. */
   actions?: JSX.Element;
   children?: JSX.Element;
@@ -35,9 +36,10 @@ export function Dialog(props: DialogProps): JSX.Element {
     const first = shown.querySelector<HTMLElement>("[autofocus]") ?? focusable(body)[0];
     first?.focus();
     const back = (event: KeyboardEvent): void => {
-      if (isBack(event) && topDialog() === shown) {
+      // Told not to by `cancel`, browsers still close a dialog at the next Esc, and the one under it too.
+      if ((props.onClose ? isBack(event) : event.key === "Escape") && topDialog() === shown) {
         event.preventDefault();
-        props.onClose();
+        props.onClose?.();
       }
     };
     window.addEventListener("keydown", back);
@@ -56,7 +58,13 @@ export function Dialog(props: DialogProps): JSX.Element {
       aria-describedby={props.told ? `${id}-content` : undefined}
       onCancel={(event) => {
         event.preventDefault();
-        props.onClose();
+        props.onClose?.();
+      }}
+      onClose={() => {
+        // The back gesture of a phone is no key.
+        if (!props.onClose && dialog?.isConnected) {
+          dialog.showModal();
+        }
       }}
       onPointerDown={(event) => {
         pressedOutside = event.target === dialog;
@@ -64,14 +72,16 @@ export function Dialog(props: DialogProps): JSX.Element {
       onClick={(event) => {
         // Selecting a text may end outside.
         if (pressedOutside && event.target === dialog) {
-          props.onClose();
+          props.onClose?.();
         }
       }}
     >
       <div class="sheet">
         <header>
           <h2 id={id}>{props.title}</h2>
-          <IconButton icon="close" label={t().close} onClick={() => props.onClose()} />
+          <Show when={props.onClose}>
+            <IconButton icon="close" label={t().close} onClick={() => props.onClose?.()} />
+          </Show>
         </header>
         <div id={`${id}-content`} class="content" ref={body}>
           {props.children}

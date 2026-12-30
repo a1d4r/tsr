@@ -21,8 +21,10 @@ export const errorMessage = (error: unknown): string => (error instanceof Error 
 
 /** Whether the last request got an answer. */
 export const [online, setOnline] = createSignal(true);
-/** Whether the server wants a password we do not have. */
-export const [locked, setLocked] = createSignal(false);
+/** Whether the server wants a password we do not have, and where to ask for it: over a page that was open before, not to lose it. */
+export const [locked, setLocked] = createSignal<false | "page" | "over">(false);
+
+let entered = false;
 
 // Not a signal: a request right after signing in must see the new one.
 let authorization = recall(KEY);
@@ -71,12 +73,15 @@ async function request(path: string, options: Options = {}): Promise<string> {
     clearTimeout(timer);
   }
   setOnline(true);
+  // An answer to a password that was replaced meanwhile says nothing of the new one.
+  if (used === authorization) {
+    entered ||= response.ok;
+    if (response.status === 401) {
+      setLocked(entered ? "over" : "page");
+    }
+  }
   if (response.ok) {
     return text;
-  }
-  // An answer to a password that was replaced meanwhile says nothing of the new one.
-  if (response.status === 401 && used === authorization) {
-    setLocked(true);
   }
   throw refusal(response.status, text);
 }
@@ -129,7 +134,8 @@ export async function signIn(name: string, password: string, remember: boolean):
 export function signOut(): void {
   authorization = null;
   forget(KEY);
-  setLocked(true);
+  entered = false;
+  setLocked("page");
 }
 
 // `brief` leaves out what this page does not read, and what it has already.

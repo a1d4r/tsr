@@ -74,6 +74,10 @@ main {
   max-width: 22rem;
   margin: 8vh auto 0;
 }
+.dialog .login {
+  max-width: none;
+  margin: 0;
+}
 @media (max-width: 480px) {
   .top {
     padding: 0 0.75rem;

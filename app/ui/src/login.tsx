@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal } from "solid-js";
-import { signIn } from "./api.ts";
+import { createSignal, Show } from "solid-js";
+import { locked, signIn } from "./api.ts";
 import { createAction } from "./state.ts";
 import { t } from "./text.ts";
 import { Button } from "./ui/button.tsx";
@@ -20,7 +20,9 @@ export function Login(): JSX.Element {
         void run(() => signIn(name(), password(), remember()));
       }}
     >
-      <h1>{t().signIn}</h1>
+      <Show when={locked() === "page"}>
+        <h1>{t().signIn}</h1>
+      </Show>
       <TextField label={t().name} value={name()} onValue={setName} autocomplete="username" autofocus />
       <TextField
         label={t().password}

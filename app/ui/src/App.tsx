@@ -12,7 +12,7 @@ import { t } from "./text.ts";
 import { AddHost } from "./torrents/add.tsx";
 import { Torrents } from "./torrents/torrents.tsx";
 import { IconButton } from "./ui/button.tsx";
-import { ConfirmHost } from "./ui/dialog.tsx";
+import { ConfirmHost, Dialog } from "./ui/dialog.tsx";
 import { walkWithArrows } from "./ui/focus.ts";
 import { Icon } from "./ui/icons.tsx";
 import { NoticeHost } from "./ui/notice.tsx";
@@ -76,7 +76,7 @@ export function App(): JSX.Element {
     { defer: true },
   );
   createEffect(
-    locked,
+    () => locked() === "page",
     () => {
       (main?.querySelector<HTMLElement>("[autofocus]") ?? main)?.focus();
     },
@@ -112,7 +112,7 @@ export function App(): JSX.Element {
       </header>
       <main ref={main} tabindex={-1}>
         <Switch fallback={<Torrents />}>
-          <Match when={locked()}>
+          <Match when={locked() === "page"}>
             <Login />
           </Match>
           <Match when={openHash()} keyed>
@@ -126,6 +126,11 @@ export function App(): JSX.Element {
       </Show>
       <Show when={!locked()}>
         <ConfirmHost />
+      </Show>
+      <Show when={locked() === "over"}>
+        <Dialog title={t().signIn}>
+          <Login />
+        </Dialog>
       </Show>
       <NoticeHost />
     </>
