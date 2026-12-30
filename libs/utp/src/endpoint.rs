@@ -6,7 +6,7 @@ use std::future::poll_fn;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, ErrorKind, IoSlice, IoSliceMut};
 use std::iter;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
@@ -48,6 +48,14 @@ pub struct Stream {
     slot: Rc<Slot>,
 }
 
+/// A connection by the address of its peer and the id its packets come with, which the peer may
+/// have chosen.
+type Key = (IpAddr, u16, u16);
+
+fn key(peer: SocketAddr, id: u16) -> Key {
+    (peer.ip(), peer.port(), id)
+}
+
 struct Slot {
     peer: SocketAddr,
     connection: RefCell<Connection>,
@@ -62,7 +70,7 @@ struct Slot {
 struct Shared {
     socket: UdpSocket,
     epoch: Instant,
-    slots: RefCell<HashMap<u16, Rc<Slot>>>,
+    slots: RefCell<HashMap<Key, Rc<Slot>>>,
     memory: usize,
     /// How much of `memory` is taken.
     held: Cell<usize>,
@@ -134,7 +142,7 @@ impl Endpoint {
     pub async fn connect(&self, peer: SocketAddr) -> io::Result<Stream> {
         let id = iter::repeat_with(random)
             .take(100)
-            .find(|id| !self.0.slots.borrow().contains_key(id))
+            .find(|&id| !self.0.slots.borrow().contains_key(&key(peer, id)))
             .ok_or(ErrorKind::AddrNotAvailable)?;
         let stream = Stream {
             shared: Rc::clone(&self.0),
@@ -265,7 +273,7 @@ impl Shared {
     }
 
     fn open(&self, peer: SocketAddr, connection: Connection) -> Rc<Slot> {
-        let id = connection.id();
+        let key = key(peer, connection.id());
         let slot = Rc::new(Slot {
             peer,
             connection: RefCell::new(connection),
@@ -274,7 +282,7 @@ impl Shared {
             writer: Cell::default(),
             touched: Cell::new(false),
         });
-        self.slots.borrow_mut().insert(id, Rc::clone(&slot));
+        self.slots.borrow_mut().insert(key, Rc::clone(&slot));
         slot
     }
 
@@ -323,7 +331,8 @@ impl Shared {
     fn close_if_done(&self, slot: &Slot) {
         let connection = slot.connection.borrow();
         if connection.is_abandoned() && connection.is_done() {
-            self.slots.borrow_mut().remove(&connection.id());
+            let key = key(slot.peer, connection.id());
+            self.slots.borrow_mut().remove(&key);
             self.held.set(self.held.get() - slot.held.take());
         }
     }
@@ -345,15 +354,12 @@ impl Shared {
         let syn = packet.header.kind == Kind::Syn;
         // What follows a SYN comes with the next id.
         let id = packet.header.id.wrapping_add(syn.into());
-        let slot = self.slots.borrow().get(&id).cloned();
+        let slot = self.slots.borrow().get(&key(from, id)).cloned();
         let Some(slot) = slot else {
             return syn
                 .then(|| self.accept(&packet.header, from, now))
                 .flatten();
         };
-        if (slot.peer.ip(), slot.peer.port()) != (from.ip(), from.port()) {
-            return None;
-        }
         self.with(&slot, |c| c.receive(&packet, now));
         Some(slot)
     }
@@ -712,6 +718,36 @@ mod tests {
             let peer = incoming.try_recv().unwrap().peer_addr();
             assert_eq!(peer, client.local_addr().unwrap());
             assert!(incoming.try_recv().is_err());
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    /// Two peers may choose the same number: neither knows of the other.
+    #[tokio::test]
+    async fn peers_with_the_same_id_are_told_apart() {
+        let test = async {
+            let (server, at) = Endpoint::bind("127.0.0.1:0").await;
+            let mut incoming = server.listen();
+            for count in 1..=2 {
+                let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let mut connection = Connection::connect(7, 5, 0);
+                let mut syn = Vec::new();
+                connection.flush(0, &mut |datagram| {
+                    syn = datagram.to_vec();
+                    true
+                });
+                client.send_to(&syn, at).await.unwrap();
+                let mut buffer = [0; 100];
+                let answer = client.recv(&mut buffer);
+                let answer = tokio::time::timeout(Duration::from_secs(1), answer).await;
+                assert!(answer.is_ok(), "peer {count} is not answered");
+                assert_eq!(server.connections(), count);
+            }
+            let (one, two) = (incoming.try_recv().unwrap(), incoming.try_recv().unwrap());
+            drop(one);
+            eventually("the first stays", || server.connections() == 1).await;
+            drop(two);
+            eventually("the second stays", || server.connections() == 0).await;
         };
         LocalSet::new().run_until(test).await;
     }
