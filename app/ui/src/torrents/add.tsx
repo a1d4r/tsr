@@ -38,6 +38,8 @@ let running = false;
 export const openAdd = (): void => void setAdding(true);
 
 const sources = (): Array<string | File> => [...readLinks(text()), ...files()];
+/** Whether closing the page would lose something: what is being added stays in the form until the server has it. */
+export const drafted = (): boolean => sources().length > 0;
 const busy = (): boolean => progress() !== undefined;
 
 async function askPlaces(): Promise<void> {

@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, flush, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { baseName, errorMessage, playlistUrl, preloadFile, streamUrl } from "../api.ts";
 import { clock } from "../format.ts";
+import { handOver } from "../nav.ts";
 import { stateOf, troubleOf } from "../torrent.ts";
 import type { Torrent, TorrentFile } from "../types.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
@@ -224,7 +225,7 @@ export function FileDialog(props: FileDialogProps): JSX.Element {
         </Show>
         <For each={players(url(), props.file.path, navigator.userAgent)} keyed={(player) => player.name}>
           {(player) => (
-            <LinkButton href={player().href} icon="external">
+            <LinkButton href={player().href} icon="external" onClick={handOver}>
               {player().name === "app" ? t().openInApp : t().openIn(player().name)}
             </LinkButton>
           )}

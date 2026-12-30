@@ -4,12 +4,12 @@ import { locked, online } from "./api.ts";
 import { Details } from "./details/details.tsx";
 import { lang } from "./i18n.ts";
 import { Login } from "./login.tsx";
-import { parse, route, setRoute, torrentHref, TORRENTS } from "./nav.ts";
+import { isHandingOver, parse, route, setRoute, torrentHref, TORRENTS } from "./nav.ts";
 import { Preferences } from "./preferences.tsx";
 import { edits } from "./settings/form.ts";
 import { Settings } from "./settings/settings.tsx";
 import { t } from "./text.ts";
-import { AddHost } from "./torrents/add.tsx";
+import { AddHost, drafted } from "./torrents/add.tsx";
 import { Torrents } from "./torrents/torrents.tsx";
 import { IconButton } from "./ui/button.tsx";
 import { ConfirmHost, Dialog } from "./ui/dialog.tsx";
@@ -25,7 +25,7 @@ const openHash = (): string | undefined => {
 const unsaved = (): boolean => Object.keys(edits()).length > 0;
 
 function leaving(event: BeforeUnloadEvent): void {
-  if (unsaved()) {
+  if (!isHandingOver() && (unsaved() || drafted())) {
     event.preventDefault();
   }
 }

@@ -20,3 +20,11 @@ export function go(href: string): void {
   history.pushState(null, "", href);
   setRoute(parse(href));
 }
+
+let handedOver = -Infinity;
+
+/** To a player of this device: to the browser it looks like leaving, but the page stays. */
+export const handOver = (): void => void (handedOver = performance.now());
+
+// Firefox tells of leaving a little after the click.
+export const isHandingOver = (): boolean => performance.now() - handedOver < 1000;
