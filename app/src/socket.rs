@@ -11,7 +11,7 @@ use tokio_rustls::server::TlsStream;
 use tsr_wire::head::MAX_HEAD;
 
 /// What is encrypted ahead of a slow client.
-const AHEAD: usize = 256 << 10;
+const AHEAD: usize = 64 << 10;
 
 enum Stream {
     Plain(TcpStream),
