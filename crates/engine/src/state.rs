@@ -61,6 +61,18 @@ const MAX_ANNOUNCES: usize = 64;
 const MAX_OWN_ANNOUNCES: usize = 16;
 /// How the peer ids of this program begin, whatever its version.
 const CLIENT: &[u8] = b"-TS";
+/// The same of this version.
+const VERSION: &str = concat!(
+    "-TS",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    env!("CARGO_PKG_VERSION_MINOR"),
+    env!("CARGO_PKG_VERSION_PATCH"),
+    "0-"
+);
+const _: () = assert!(
+    VERSION.len() == 8,
+    "a peer id has one character for each number of the version: choose a letter for ten and more"
+);
 /// What a buffer of messages keeps when it is empty: most of them have held no block.
 const SPARE: usize = 4 << 10;
 const TICK: Duration = Duration::from_millis(100);
@@ -239,8 +251,10 @@ impl Address {
 
 impl Shared {
     pub fn new(config: Config) -> Rc<Shared> {
-        let mut peer_id = *b"-TS0400-            ";
-        for byte in &mut peer_id[8..] {
+        let mut peer_id = [0; 20];
+        let (version, rest) = peer_id.split_at_mut(VERSION.len());
+        version.copy_from_slice(VERSION.as_bytes());
+        for byte in rest {
             *byte = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-."
                 [random() as usize % 64];
         }
