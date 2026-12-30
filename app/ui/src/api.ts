@@ -46,7 +46,8 @@ type Options = {
 
 async function request(path: string, options: Options = {}): Promise<string> {
   const used = authorization;
-  const headers: Record<string, string> = { "X-Requested-With": "tsr" };
+  // Behind a proxy the server cannot tell our page by its address. Another site may not send `X-TSR`.
+  const headers: Record<string, string> = { "X-Requested-With": "tsr", "X-TSR": "1" };
   if (used !== null) {
     headers.Authorization = used;
   }
