@@ -348,6 +348,7 @@
   .settings .rail {
     flex-direction: row;
     overflow-x: auto;
+    scroll-behavior: smooth;
     scroll-padding: 0 2.5rem;
     border-right: 0;
     scrollbar-width: none;
@@ -410,5 +411,18 @@
   }
   .setting .act {
     justify-content: space-between;
+  }
+}
+
+/* Enlarged four times, the page has no room for a part that scrolls. */
+@media (max-width: 640px) and (max-height: 20rem) {
+  .dialog.settings {
+    overflow: auto;
+  }
+  .settings .sheet {
+    height: auto;
+  }
+  .settings .panel {
+    overflow: visible;
   }
 }

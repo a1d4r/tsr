@@ -120,7 +120,7 @@ function Marks(props: { side: SideProps }): JSX.Element {
             class={{ minor: props.side.minor.includes(mark) }}
             style={{ "--at": String(placeOf(mark, props.side.all) / (props.side.all.length - 1)) }}
           >
-            {props.side.bare && mark !== props.side.marks.at(-1) ? mark : props.side.text(mark)}
+            {props.side.bare && mark !== props.side.marks[props.side.marks.length - 1] ? mark : props.side.text(mark)}
           </span>
         )}
       </For>

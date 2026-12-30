@@ -8,7 +8,7 @@ import type { Torrent } from "../types.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { confirm } from "../ui/dialog.tsx";
 import { Select, TextField } from "../ui/field.tsx";
-import { focusIfLost } from "../ui/focus.ts";
+import { cameByKeys, focusIfLost } from "../ui/focus.ts";
 import { Menu } from "../ui/menu.tsx";
 import { notify, notifyError } from "../ui/notice.tsx";
 import { Empty, Loaded, Progress } from "../ui/status.tsx";
@@ -59,7 +59,7 @@ export function Torrents(): JSX.Element {
 
   const showAll = (): void => {
     // Only keys need the focus back: on a phone it would open the keyboard.
-    const byKeys = document.activeElement?.matches(":focus-visible");
+    const byKeys = cameByKeys();
     setSearch("");
     setCategory(undefined);
     flush();

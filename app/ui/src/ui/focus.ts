@@ -12,6 +12,16 @@ export function focusable(root: ParentNode): Array<HTMLElement> {
 
 const canFocus = (element: Element): element is Element & HTMLOrSVGElement => "focus" in element;
 
+/** Whether the focus came by a key and not by a pointer. */
+export function cameByKeys(): boolean {
+  try {
+    return document.activeElement?.matches(":focus-visible") ?? false;
+  } catch {
+    // Chrome before 86 does not know the selector.
+    return true;
+  }
+}
+
 /** Gives the focus back to what had it, if that is still there. */
 export function focusOn(element: Element | null): void {
   if (element?.isConnected && canFocus(element)) {
@@ -90,13 +100,24 @@ function isSeen(element: HTMLElement): boolean {
   return box.bottom > 0 && box.top < window.innerHeight;
 }
 
+const BACK = new Set(["BrowserBack", "GoBack", "XF86Back"]);
+
+/** Whether the key is the one that leaves, as remotes of TV sets name it. */
+export const isBack = (event: KeyboardEvent): boolean => BACK.has(event.key);
+
+/** The dialog over all others. */
+export function topDialog(): Element | undefined {
+  const open = document.querySelectorAll("dialog[open]");
+  return open[open.length - 1];
+}
+
 /** Lets the arrows of a remote or a keyboard walk over the page. */
 export function walkWithArrows(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !isDirection(event.key)) {
     return;
   }
   const active = document.activeElement;
-  const root = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body;
+  const root = topDialog() ?? document.body;
   const lost = !active || active === document.body || active.matches("[tabindex='-1'], dialog");
   if (!lost && keepsArrow(active, event.key)) {
     return;

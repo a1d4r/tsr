@@ -8,6 +8,7 @@ const paths = ["/api", "/torrent", "/cache", "/viewed", "/playlist", "/stream", 
 // One self-contained index.html, embedded into the tsr binary.
 export default defineConfig({
   plugins: [solid(), viteSingleFile()],
-  build: { target: "es2020" },
+  // What TV sets of 2021 can read.
+  build: { target: "es2019" },
   server: { proxy: Object.fromEntries(paths.map((path) => [path, server])) },
 });

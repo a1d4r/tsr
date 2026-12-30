@@ -96,7 +96,7 @@ export function NumberField(props: NumberFieldProps): JSX.Element {
           aria-invalid={props.error || props.describedby ? "true" : undefined}
           aria-describedby={noteOf(id, props)}
           onInput={(event) => {
-            const digits = event.currentTarget.value.replaceAll(/\D/g, "");
+            const digits = event.currentTarget.value.replace(/\D/g, "");
             props.onValue(digits === "" ? null : Number(digits));
             flush();
             event.currentTarget.value = String(props.value ?? "");

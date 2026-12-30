@@ -86,9 +86,10 @@ function refusal(status: number, text: string): ApiError {
   try {
     told = parse(text);
   } catch {
-    told.error = text.trim();
+    // A proxy before the server answers with a page.
+    told.error = text.trim().startsWith("<") ? "" : text.trim();
   }
-  const fallback = status === 401 ? t().needSignIn : `HTTP ${status}`;
+  const fallback = status === 401 ? t().needSignIn : t().serverError(status);
   return Object.assign(new Error(told.error || fallback), { status, key: told.key });
 }
 
@@ -98,7 +99,12 @@ function parse<T>(text: string): T {
 }
 
 async function ask<T>(path: string, options?: Options): Promise<T> {
-  return parse<T>(await request(path, options));
+  const text = await request(path, options);
+  try {
+    return parse<T>(text);
+  } catch {
+    throw new Error(t().notServer);
+  }
 }
 
 const command = (path: string, json: Record<string, string | number | boolean>): Promise<string> => request(path, { json });

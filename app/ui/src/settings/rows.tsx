@@ -3,7 +3,7 @@ import { createSignal, createUniqueId, flush, Show } from "solid-js";
 import type { Mode, SettingKey } from "../types.ts";
 import { IconButton } from "../ui/button.tsx";
 import { Choices, NumberField, TextArea, TextField } from "../ui/field.tsx";
-import { focusable } from "../ui/focus.ts";
+import { cameByKeys, focusable } from "../ui/focus.ts";
 import { Icon } from "../ui/icons.tsx";
 import type { Form } from "./form.ts";
 import { errors } from "./form.ts";
@@ -71,7 +71,7 @@ export const isLocked = (form: Form, name: SettingKey): boolean => !form.documen
 /** Where a setting was fixed at the start. */
 export const originOf = (form: Form, name: SettingKey): string =>
   form.document().settings[name].source === "flag"
-    ? t().byFlag(`--${name.replaceAll("_", "-")}`)
+    ? t().byFlag(`--${name.replace(/_/g, "-")}`)
     : t().byVariable(`TSR_${name.toUpperCase()}`);
 
 export function canReset(form: Form, name: SettingKey): boolean {
@@ -108,7 +108,7 @@ export function Line(props: LineProps): JSX.Element {
   let line: HTMLDivElement | undefined;
   const reset = (): void => {
     // The button goes away. Only keys need the focus back: on a phone it would open the keyboard.
-    const byKeys = document.activeElement?.matches(":focus-visible");
+    const byKeys = cameByKeys();
     props.onReset?.();
     flush();
     if (byKeys && line) {

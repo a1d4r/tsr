@@ -1,12 +1,14 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, createUniqueId, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { Button, IconButton } from "./button.tsx";
-import { focusable, focusOn } from "./focus.ts";
+import { focusable, focusOn, isBack, topDialog } from "./focus.ts";
 import { t } from "./text.ts";
 
 type DialogProps = {
   title: string;
   class?: string;
+  /** Read aloud with its title when it opens. */
+  told?: boolean;
   onClose: () => void;
   /** Buttons under the content. */
   actions?: JSX.Element;
@@ -31,7 +33,15 @@ export function Dialog(props: DialogProps): JSX.Element {
     shown.showModal();
     const first = shown.querySelector<HTMLElement>("[autofocus]") ?? focusable(body)[0];
     first?.focus();
+    const back = (event: KeyboardEvent): void => {
+      if (isBack(event) && topDialog() === shown) {
+        event.preventDefault();
+        props.onClose();
+      }
+    };
+    window.addEventListener("keydown", back);
     return () => {
+      window.removeEventListener("keydown", back);
       // The page takes no focus while the dialog is open.
       shown.close();
       focusOn(opener);
@@ -42,6 +52,7 @@ export function Dialog(props: DialogProps): JSX.Element {
       ref={dialog}
       class={["dialog", props.class]}
       aria-labelledby={id}
+      aria-describedby={props.told ? `${id}-content` : undefined}
       onCancel={(event) => {
         event.preventDefault();
         props.onClose();
@@ -61,7 +72,7 @@ export function Dialog(props: DialogProps): JSX.Element {
           <h2 id={id}>{props.title}</h2>
           <IconButton icon="close" label={t().close} onClick={() => props.onClose()} />
         </header>
-        <div class="content" ref={body}>
+        <div id={`${id}-content`} class="content" ref={body}>
           {props.children}
         </div>
         <Show when={props.actions}>
@@ -105,6 +116,7 @@ export function ConfirmHost(): JSX.Element {
       {(question) => (
         <Dialog
           title={question.title}
+          told
           onClose={() => question.answer(false)}
           actions={
             <>

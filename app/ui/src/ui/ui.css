@@ -484,3 +484,25 @@ textarea.input {
   height: 100%;
   object-fit: cover;
 }
+
+/* There the browser takes away the backgrounds, which are all that tells one state from another. */
+@media (forced-colors: active) {
+  .choices button[aria-checked="true"],
+  .rail button[aria-selected="true"],
+  .button[aria-pressed="true"],
+  .switch input:checked,
+  .progress span,
+  .dot {
+    forced-color-adjust: none;
+    color: HighlightText !important;
+    background: Highlight !important;
+  }
+  .choices button[aria-checked="false"]::before,
+  .switch input::before {
+    forced-color-adjust: none;
+    background: ButtonText !important;
+  }
+  .switch input:checked::before {
+    background: HighlightText !important;
+  }
+}

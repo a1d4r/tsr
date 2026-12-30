@@ -54,6 +54,7 @@ type FilesProps = {
 
 function Row(props: { file: TorrentFile; list: FilesProps }): JSX.Element {
   const type = (): string => kind(props.file.path);
+  const about = (what: string): string => `${what}: ${baseName(props.file.path)}`;
   const viewed = (): boolean => props.list.viewed.has(props.file.id);
   return (
     <div class={["file", { seen: viewed(), next: props.list.next?.id === props.file.id }]}>
@@ -65,7 +66,7 @@ function Row(props: { file: TorrentFile; list: FilesProps }): JSX.Element {
           </span>
         }
       >
-        <IconButton icon="check" label={t().viewed} pressed={viewed()} onClick={() => props.list.onMark(props.file, !viewed())} />
+        <IconButton icon="check" label={about(t().viewed)} pressed={viewed()} onClick={() => props.list.onMark(props.file, !viewed())} />
       </Show>
       <button type="button" class="name" onClick={() => props.list.onOpen(props.file, false)}>
         <span>{baseName(props.file.path)}</span>
@@ -75,10 +76,10 @@ function Row(props: { file: TorrentFile; list: FilesProps }): JSX.Element {
         </span>
       </button>
       <Show when={playsHere(props.file.path)} fallback={<span class="kind" />}>
-        <IconButton icon="play" label={t().watchHere} onClick={() => props.list.onOpen(props.file, true)} />
+        <IconButton icon="play" label={about(t().watchHere)} onClick={() => props.list.onOpen(props.file, true)} />
       </Show>
       <span class="copy">
-        <IconButton icon="copy" label={t().copyLink} onClick={() => void copyAndTell(streamUrl(props.list.hash, props.file))} />
+        <IconButton icon="copy" label={about(t().copyLink)} onClick={() => void copyAndTell(streamUrl(props.list.hash, props.file))} />
       </span>
     </div>
   );

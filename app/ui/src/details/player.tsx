@@ -13,9 +13,6 @@ import { ErrorNote } from "../ui/status.tsx";
 import { extension, kind, players, playsHere, resumeAt } from "./media.ts";
 import { t } from "./text.ts";
 
-// How remotes of TV sets name the button that leaves.
-const BACK = new Set(["BrowserBack", "GoBack", "XF86Back"]);
-
 /** How often the place is kept while a film goes on, in seconds. */
 const KEEP = 15;
 
@@ -175,17 +172,6 @@ export function FileDialog(props: FileDialogProps): JSX.Element {
     }
   };
 
-  const back = (event: KeyboardEvent): void => {
-    if (BACK.has(event.key)) {
-      event.preventDefault();
-      props.onClose();
-    }
-  };
-  onSettled(() => {
-    window.addEventListener("keydown", back);
-    return () => window.removeEventListener("keydown", back);
-  });
-
   return (
     <Dialog title={name()} onClose={() => props.onClose()}>
       <Show when={playing()}>
@@ -241,8 +227,11 @@ export function FileDialog(props: FileDialogProps): JSX.Element {
             {t().fromHere}
           </LinkButton>
           <Button icon={!preloading() && answer() === "" ? "check" : "download"} busy={preloading()} onClick={() => void preload()}>
-            <span aria-live="polite">{preloading() ? stateOf(props.torrent) : answer() === "" ? t().preloadedHere : t().preload}</span>
+            {preloading() ? stateOf(props.torrent) : answer() === "" ? t().preloadedHere : t().preload}
           </Button>
+          <span class="unseen" role="status">
+            {!preloading() && answer() === "" ? t().preloadedHere : ""}
+          </span>
         </Show>
       </div>
     </Dialog>

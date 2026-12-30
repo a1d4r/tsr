@@ -5,7 +5,7 @@ import { createAction, createPoll } from "../state.ts";
 import type { SettingKey, SettingsDocument } from "../types.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { confirm, Dialog } from "../ui/dialog.tsx";
-import { focusable } from "../ui/focus.ts";
+import { cameByKeys, focusable } from "../ui/focus.ts";
 import type { IconName } from "../ui/icons.tsx";
 import { Icon } from "../ui/icons.tsx";
 import { notify } from "../ui/notice.tsx";
@@ -57,7 +57,7 @@ function Tabs(props: {
     window.addEventListener("resize", look);
     return () => window.removeEventListener("resize", look);
   });
-  const scroll = (way: number): void => rail?.scrollBy({ left: way * rail.clientWidth * 0.6, behavior: "smooth" });
+  const scroll = (way: number): void => rail?.scrollBy({ left: way * rail.clientWidth * 0.6 });
   return (
     <div class={["tabs", more()]}>
       <div class="rail" role="tablist" aria-label={t().title} ref={rail} onScroll={look}>
@@ -95,7 +95,7 @@ function Tabs(props: {
   );
 }
 
-function Editor(props: { document: SettingsDocument; refresh: () => Promise<void>; onSignOut: () => void }): JSX.Element {
+function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocument) => void; onSignOut: () => void }): JSX.Element {
   const form = createForm(() => props.document);
   const { busy, error, run } = createAction();
   const [tab, setTab] = createSignal<TabName>("playback");
@@ -136,7 +136,7 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
 
   /** Runs what turns the save buttons off and keeps the place of those who came by keys. */
   const leave = (work: () => void): void => {
-    const byKeys = document.activeElement?.matches(":focus-visible");
+    const byKeys = cameByKeys();
     work();
     flush();
     if (byKeys) {
@@ -168,7 +168,7 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
     }
     await run(async () => {
       try {
-        await saveSettings(sent);
+        props.onSaved(await saveSettings(sent));
       } catch (error) {
         const key = isApiError(error) ? error.key : undefined;
         if (!isApiError(error) || !key || !(key in props.document.settings)) {
@@ -177,7 +177,6 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
         refuse({ [key]: t().refused(error.message) });
         return;
       }
-      await props.refresh();
       setDone(true);
       leave(() => settle(made));
       notify(t().saved);
@@ -273,7 +272,7 @@ export function Settings(props: { onClose: () => void }): JSX.Element {
   const poll = createPoll(getSettings, { every: 10_000 });
   return (
     <Dialog title={t().title} class="settings" onClose={props.onClose}>
-      <Loaded poll={poll}>{(document) => <Editor document={document()} refresh={poll.refresh} onSignOut={props.onClose} />}</Loaded>
+      <Loaded poll={poll}>{(document) => <Editor document={document()} onSaved={poll.set} onSignOut={props.onClose} />}</Loaded>
     </Dialog>
   );
 }

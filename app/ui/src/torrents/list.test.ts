@@ -38,14 +38,7 @@ void test("links are read line by line", () => {
   const hash = "0123456789abcdef0123456789ABCDEF01234567";
   assert.deepEqual(readLinks(` ${hash}\r\n\n${hash}\nmagnet:?xt=1&dn=a b\n`), [hash, "magnet:?xt=1&dn=a b"]);
   const magnet = `magnet:?dn=a&xt=urn:btih:${hash}`;
-  for (const good of [
-    hash,
-    magnet,
-    `${magnet}&tr=b`,
-    magnet.replaceAll(":", "%3A").replace("%3A", ":"),
-    "HTTP://host/a",
-    "a2".repeat(16),
-  ]) {
+  for (const good of [hash, magnet, `${magnet}&tr=b`, magnet.replace(/:/g, "%3A").replace("%3A", ":"), "HTTP://host/a", "a2".repeat(16)]) {
     assert.ok(isLink(good), good);
   }
   for (const bad of ["film", hash.slice(1), "ftp://host/a", "magnet:", "magnet:?dn=a", magnet.slice(0, -1), `${magnet}0`]) {

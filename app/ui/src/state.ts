@@ -9,6 +9,8 @@ export type Poll<T> = {
   error: Accessor<string>;
   /** Asks at once, after a change made here. */
   refresh: () => Promise<void>;
+  /** Takes what the server has just told instead of asking. */
+  set: (value: T) => void;
 };
 
 /** Asks again and again while the component lives and its tab is seen. */
@@ -19,6 +21,11 @@ export function createPoll<T>(load: () => Promise<T>, options: { every?: number;
   let last = 0;
   let over = false;
 
+  const later = (): void => {
+    if (!document.hidden) {
+      timer = setTimeout(() => void refresh(), options.every ?? 1500);
+    }
+  };
   const refresh = async (): Promise<void> => {
     // What was begun before the component went away may still ask.
     if (over) {
@@ -42,9 +49,17 @@ export function createPoll<T>(load: () => Promise<T>, options: { every?: number;
       setData(() => value);
     }
     setError(failure);
-    if (!document.hidden) {
-      timer = setTimeout(() => void refresh(), options.every ?? 1500);
+    later();
+  };
+  const set = (value: T): void => {
+    if (over) {
+      return;
     }
+    clearTimeout(timer);
+    last += 1;
+    setData(() => value);
+    setError("");
+    later();
   };
 
   const seen = (): void => {
@@ -64,7 +79,7 @@ export function createPoll<T>(load: () => Promise<T>, options: { every?: number;
       document.removeEventListener("visibilitychange", seen);
     };
   });
-  return { data, error, refresh };
+  return { data, error, refresh, set };
 }
 
 export type Action = {

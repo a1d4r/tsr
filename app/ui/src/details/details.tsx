@@ -133,9 +133,7 @@ export function Details(props: { hash: string }): JSX.Element {
                 <Show when={torrent().name && torrent().name !== nameOf(torrent())}>
                   <p class="note">{torrent().name}</p>
                 </Show>
-                <p class="muted" role="status">
-                  {stateOf(torrent())}
-                </p>
+                <p class="muted">{stateOf(torrent())}</p>
                 <Show when={torrent().stat === 2}>
                   <Progress value={preloaded(torrent())} label={stateOf(torrent())} />
                 </Show>

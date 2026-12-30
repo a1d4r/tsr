@@ -14,5 +14,8 @@ export default defineConfig({
     "react/refs": "off",
     "react/purity": "off",
     "react/rules-of-hooks": "off",
+    // Browsers of TV sets are older than these.
+    "unicorn/prefer-at": "off",
+    "unicorn/prefer-string-replace-all": "off",
   },
 });

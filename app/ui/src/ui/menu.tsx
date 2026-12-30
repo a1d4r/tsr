@@ -80,7 +80,7 @@ export function Menu(props: MenuProps): JSX.Element {
     const at = items.findIndex((item) => item.matches(":focus"));
     const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[event.key];
     if (next !== undefined) {
-      items.at(next % items.length)?.focus();
+      items[(next + items.length) % items.length]?.focus();
     } else if (["Escape", "Tab", "ArrowLeft", "ArrowRight"].includes(event.key)) {
       close();
     } else {

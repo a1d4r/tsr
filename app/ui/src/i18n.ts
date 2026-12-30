@@ -28,6 +28,7 @@ export const dictionary =
 
 /** The form of a word for a number: one, few and many in Russian, one and many in English. */
 export function plural(count: number, ...forms: ReadonlyArray<string>): string {
-  const at = { zero: -1, one: 0, two: 1, few: 1, many: 2, other: -1 }[new Intl.PluralRules(lang()).select(count)];
-  return forms.at(at) ?? "";
+  const last = forms.length - 1;
+  const at = { zero: last, one: 0, two: 1, few: 1, many: 2, other: last }[new Intl.PluralRules(lang()).select(count)];
+  return forms[at] ?? "";
 }
