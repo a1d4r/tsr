@@ -1783,9 +1783,13 @@ fn peers_over_the_limit_are_left() {
         let film = film();
         let engine = engine(8 * PIECE);
         let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
-        for _ in 0..4 {
+        for _ in 0..3 {
             engine.add_peers(&hash, [seed(&film, Manner::default()).await.0]);
         }
+        let (socket, _taken) = fronts::port(Ipv4Addr::LOCALHOST).await;
+        let listener = socket.listen(16).unwrap();
+        engine.add_peers(&hash, [listener.local_addr().unwrap()]);
+        let mut choking = accept(&listener).await;
         let connected = || engine.status(&hash).unwrap().peers.connected;
         while connected() < 4 {
             sleep(Duration::from_millis(10)).await;
@@ -1796,6 +1800,8 @@ fn peers_over_the_limit_are_left() {
             ..Limits::default()
         });
         assert_eq!(connected(), 2);
+        // The least useful goes first, and its connection does not stay open.
+        let _ = choking.read_to_end(&mut Vec::new()).await;
         sleep(Duration::from_millis(300)).await;
         assert_eq!(connected(), 2);
         let mut reader = open(&engine, &hash, 0..LENGTH).await;

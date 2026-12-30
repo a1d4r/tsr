@@ -199,7 +199,6 @@ pub struct Link {
     pub told: Option<Instant>,
     /// When it last had us call one of them.
     pub pointed: Option<Instant>,
-    task: Option<AbortHandle>,
 }
 
 pub struct Address {
@@ -1032,7 +1031,6 @@ impl State {
             told: None,
             pointed: None,
             wake: Rc::default(),
-            task: entry.task.clone(),
         };
         torrent.links.insert(peer, link);
         Some(peer)
@@ -1342,12 +1340,12 @@ impl Torrent {
         if let Some(link) = self.links.remove(&peer) {
             if let Some(address) = self.addresses.get_mut(&link.address) {
                 (address.failures, address.worked) = (1, false);
+                if let Some(task) = &address.task {
+                    task.abort();
+                }
             }
             self.metadata.leave(peer, now);
             self.swarm(id, cache, now).leave(peer);
-            if let Some(task) = link.task {
-                task.abort();
-            }
         }
     }
 
