@@ -288,11 +288,12 @@ impl Cache {
                     piece: *at as u32,
                 };
                 if self.need(key, ahead) > 0 {
-                    if self.kept.contains(&key) && !self.pieces.contains_key(&key) {
-                        self.awaited -= self.slots_of(key);
-                    }
+                    let absent = self.kept.contains(&key) && !self.pieces.contains_key(&key);
+                    let awaited = if absent { self.slots_of(key) } else { 0 };
+                    self.awaited -= awaited;
                     self.make_room(key, ahead, victims);
                     if !self.room(key, ahead) {
+                        self.awaited += awaited;
                         return false;
                     }
                     self.admit(key);
