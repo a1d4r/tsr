@@ -354,11 +354,12 @@ mod tests {
             fs::write(&accounts, "me:one").unwrap();
             let named = format!(r#"{{"auth":{:?}}}"#, format!("@{}", accounts.display()));
             change(&server, &named, 200).await;
-            let ask = |account: &str, body: &str| {
+            let known = |account: &str, request: String| {
                 let account = crate::access::base64(account.as_bytes());
                 let line = format!("\r\nAuthorization: Basic {account}\r\n\r\n");
-                put(body).replacen("\r\n\r\n", &line, 1)
+                request.replacen("\r\n\r\n", &line, 1)
             };
+            let ask = |account: &str, body: &str| known(account, put(body));
             fs::write(&accounts, "me:two").unwrap();
             let (head, _) = server.ask(ask("me:one", "{}")).await;
             assert!(head.starts_with("HTTP/1.1 200"), "{head}");
@@ -366,10 +367,21 @@ mod tests {
             assert!(head.starts_with("HTTP/1.1 401"), "{head}");
             // Without the file the accounts stay, and other settings can be changed.
             fs::remove_file(&accounts).unwrap();
-            for (body, status) in [(r#"{"upload_limit":5}"#, "200"), (&named, "400")] {
+            for (body, status) in [
+                (r#"{"upload_limit":5}"#, "200"),
+                (&named, "400"),
+                ("{}", "400"),
+            ] {
                 let (head, _) = server.ask(ask("me:two", body)).await;
                 assert!(head.starts_with(&format!("HTTP/1.1 {status}")), "{head}");
             }
+            // A client of TorrServer that changes nothing does not ask for the file.
+            let same = post(
+                "/settings",
+                r#"{"action":"set","sets":{"UploadRateLimit":5}}"#,
+            );
+            let (head, _) = server.ask(known("me:two", same)).await;
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
         });
     }
 

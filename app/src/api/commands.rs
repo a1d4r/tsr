@@ -133,6 +133,8 @@ pub async fn settings(
         _ => return refuse(400, "action is empty"),
     };
     let done = match changes {
+        // To clients of TorrServer this is not a wish to have files read anew.
+        Ok(changes) if changes.is_empty() && reset.is_empty() => Ok(()),
         Ok(changes) => app.configure(to, request, &changes, &reset).await,
         Err(invalid) => Err(invalid.into()),
     };

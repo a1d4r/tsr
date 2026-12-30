@@ -120,10 +120,12 @@ impl App {
         }
         let draft = self.config.draft(changes, reset)?;
         let asked = |names: &[&str]| {
-            names.iter().any(|name| {
-                changes.iter().any(|(changed, _)| changed == name)
-                    || self.config.is_changed(&draft, name)
-            })
+            // With nothing to change it is the files that are to be read anew.
+            changes.is_empty() && reset.is_empty()
+                || names.iter().any(|name| {
+                    changes.iter().any(|(changed, _)| changed == name)
+                        || self.config.is_changed(&draft, name)
+                })
         };
         self.check(changes, draft.settings())?;
         let ready = apply::prepare(draft.settings(), asked, &self.doors.borrow())?;
