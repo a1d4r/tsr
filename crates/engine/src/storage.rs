@@ -19,7 +19,7 @@ use ring::digest;
 use sha1::{Digest, Sha1};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::{AbortHandle, spawn_blocking, spawn_local, yield_now};
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 use tsr_wire::bencode::{self, put_bytes, put_int};
 use tsr_wire::torrent::Info;
 
@@ -42,6 +42,10 @@ const MIN_PART: u64 = 5 << 20;
 const MAX_PARTS: u64 = 10_000;
 /// How often reading goes on where it was cut off, with nothing read in between. The pauses grow.
 const ATTEMPTS: u32 = 5;
+/// How long S3 may take to give the next part to a reader, and how long to try again for: a player
+/// waits meanwhile.
+const ANSWER: Duration = Duration::from_secs(15);
+const GIVE_UP: Duration = Duration::from_secs(30);
 /// Notes about files, not units, have this bit.
 const FILE: u32 = 1 << 31;
 
@@ -1075,6 +1079,7 @@ impl Storage {
         for bytes in cut(part, READ) {
             let mut out = spare.take();
             out.resize((bytes.end - bytes.start) as usize, 0);
+            let since = Instant::now();
             loop {
                 let read = async {
                     let mut open = match body.take() {
@@ -1087,12 +1092,16 @@ impl Storage {
                     s3::read(&mut open, &mut out).await?;
                     io::Result::Ok(open)
                 };
-                match read.await {
+                match s3::within(ANSWER, read).await {
                     Ok(open) => {
                         (body, failed) = (Some(open), 0);
                         break;
                     }
-                    Err(error) if error.kind() == ErrorKind::NotFound || failed == ATTEMPTS => {
+                    Err(error)
+                        if error.kind() == ErrorKind::NotFound
+                            || failed == ATTEMPTS
+                            || since.elapsed() >= GIVE_UP =>
+                    {
                         return Err(error);
                     }
                     Err(_) => {
