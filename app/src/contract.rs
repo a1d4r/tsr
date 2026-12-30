@@ -72,7 +72,7 @@ fn no_name_is_missing_in_what_is_told() {
         let (library, hash) = (&server.app.library, hash_of(&show()));
         library.with(&hash, |entry| {
             let storage = entry.storage.as_ref().unwrap();
-            storage.set_error(Some("the disk is full".to_string()));
+            storage.fail(format_args!("Show"), "the disk is full".to_string());
         });
         let mut busy = server.engine.status(&hash).unwrap();
         (busy.download_rate, busy.upload_rate, busy.uploaded) = (1, 1, 1);

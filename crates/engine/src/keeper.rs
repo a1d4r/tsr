@@ -31,11 +31,10 @@ pub async fn run(
         let Err(error) = store(&shared, id, &hash, &info, &storage).await else {
             return;
         };
-        let error = error.to_string();
-        if storage.error().as_ref() != Some(&error) {
-            crate::warning!("{:?} is not stored: {error}", info.name);
-        }
-        storage.set_error(Some(error));
+        storage.fail(
+            format_args!("{:?} is not stored", info.name),
+            error.to_string(),
+        );
         {
             let mut state = shared.state.borrow_mut();
             state.cache.pause(id, true);
@@ -70,6 +69,7 @@ async fn store(
         state.plan(Instant::now());
     }
     storage.snapshot().await?;
+    let was_whole = storage.is_whole();
     let mut noted = Instant::now();
     while shared.state.borrow().cache.pursues(id) {
         if noted.elapsed() >= SNAPSHOT && storage.has_news() {
@@ -87,7 +87,7 @@ async fn store(
         let stored = matches!(written, Ok(true));
         state.cache.written(id, unit, stored);
         if stored {
-            storage.set_error(None);
+            storage.goes_on(&info.name);
             for piece in storage.readable(&layout, unit) {
                 state.cache.set_readable(id, piece..piece + 1, true);
             }
@@ -97,7 +97,10 @@ async fn store(
         written?;
     }
     storage.finish(&layout).await?;
-    storage.set_error(None);
+    storage.goes_on(&info.name);
+    if !was_whole {
+        crate::info!("{:?} is stored whole", info.name);
+    }
     let mut state = shared.state.borrow_mut();
     state.cache.release_stored(id);
     shared.leave_swarm(&mut state, id);

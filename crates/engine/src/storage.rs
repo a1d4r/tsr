@@ -7,6 +7,7 @@ mod s3;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Arguments;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::ops::Range;
@@ -358,8 +359,19 @@ impl Storage {
         self.error.borrow().clone()
     }
 
-    pub fn set_error(&self, error: Option<String>) {
-        self.error.replace(error);
+    /// Notes why it does not go on, and says so if that is news.
+    pub fn fail(&self, what: Arguments<'_>, error: String) {
+        if self.error.borrow().as_ref() != Some(&error) {
+            crate::warning!("{what}: {error}");
+        }
+        self.error.replace(Some(error));
+    }
+
+    /// Notes that it does.
+    pub fn goes_on(&self, name: &str) {
+        if self.error.take().is_some() {
+            crate::info!("{name:?} is stored again");
+        }
     }
 
     /// The file or the folder of the torrent, or where it is going to be.

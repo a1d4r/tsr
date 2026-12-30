@@ -542,7 +542,7 @@ impl Reader {
                         && let Some(storage) = &torrent.storage
                         && storage.is_whole()
                     {
-                        storage.set_error(None);
+                        storage.goes_on(&torrent.name);
                     }
                     return Some(Poll::Ready(Ok(())));
                 }
@@ -552,7 +552,8 @@ impl Reader {
                     let (torrent, bytes) = state.cache.stored(self.id)?;
                     let storage = state.torrents.get(&torrent)?.storage.as_ref()?;
                     if !storage.is_lost(&error) {
-                        storage.set_error(Some(error.to_string()));
+                        let name = &state.torrents[&torrent].name;
+                        storage.fail(format_args!("{name:?} cannot be read"), error.to_string());
                         return Some(Poll::Ready(Err(error)));
                     }
                     self.shared.doubt(state, torrent, bytes.start);

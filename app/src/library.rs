@@ -213,10 +213,8 @@ impl Library {
                 };
                 if let Err(error) = library.wake(&hash).await
                     && let Some(storage) = storage.upgrade()
-                    && storage.error().as_ref() != Some(&error)
                 {
-                    tsr_engine::warning!("{}: {error}", hex(&hash));
-                    storage.set_error(Some(error));
+                    storage.fail(format_args!("{}", hex(&hash)), error);
                 }
                 library.attend(&hash).await;
                 drop(turn);
