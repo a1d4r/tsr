@@ -64,8 +64,9 @@ impl<'a> Torrent<'a> {
         if input.len() > MAX_SIZE {
             return Err("torrent file too large");
         }
-        let (value, _) = bencode::parse_prefix(input)?;
-        let file = value.dict().ok_or("not a torrent file")?;
+        let not_one = "not a torrent file";
+        let (value, _) = bencode::parse_prefix(input).map_err(|_| not_one)?;
+        let file = value.dict().ok_or(not_one)?;
         let info = file
             .get("info")
             .and_then(Value::dict)
