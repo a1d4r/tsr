@@ -46,6 +46,7 @@ const LOOK: Duration = Duration::from_secs(2);
 const STALLED: u32 = 150;
 const RETRY: Duration = Duration::from_secs(30);
 const EXTENSION: &str = "torrent";
+const REMOVING: &str = "the torrent is being removed";
 /// What of a torrent is stored is noted in a file with this.
 const NOTES: &str = "pieces";
 
@@ -86,6 +87,8 @@ pub struct Entry {
     pub storage: Option<Rc<Storage>>,
     /// There is a task that sees to that.
     downloading: bool,
+    /// Its files are being deleted, and then it goes.
+    removing: bool,
 }
 
 impl Entry {
@@ -477,6 +480,9 @@ impl Library {
         save: bool,
         place: Option<Place>,
     ) -> Result<(), String> {
+        if self.with(&hash, |entry| entry.removing) == Some(true) {
+            return Err(REMOVING.to_string());
+        }
         let save = save || place.is_some();
         let status = self.engine.status(&hash);
         let known = self.with(&hash, |entry| entry.storage.is_some());
@@ -639,7 +645,15 @@ impl Library {
     ) -> Result<(), String> {
         let mut removed = Ok(());
         for hash in hashes {
-            let storage = self.with(hash, |entry| entry.storage.take()).flatten();
+            if self.with(hash, |entry| entry.removing) == Some(true) {
+                removed = Err(REMOVING.to_string());
+                continue;
+            }
+            let storage = self.with(hash, |entry| {
+                entry.removing = entry.storage.is_some();
+                entry.storage.take()
+            });
+            let storage = storage.flatten();
             if let Some(storage) = storage {
                 let info = self.origin(hash).await.map(|(info, _)| info);
                 self.engine.remove(hash);
@@ -647,7 +661,16 @@ impl Library {
                     && self.unresolved(hash).is_none()
                     && let Err(error) = delete(&storage, info, what).await
                 {
-                    self.with(hash, |entry| entry.storage = Some(storage));
+                    self.with(hash, |entry| {
+                        entry.storage = Some(storage);
+                        entry.removing = false;
+                    });
+                    // It may have been saved meanwhile, as one that is not stored.
+                    if let Err(error) = self.store(hash).await {
+                        tsr_engine::warning!("{}: {error}", hex(hash));
+                    }
+                    // Somebody may have opened it meanwhile.
+                    self.attach(hash);
                     self.download(*hash);
                     removed = Err(format!("cannot delete the files: {error}"));
                     continue;
@@ -945,6 +968,53 @@ mod tests {
             let (loaded, entry) = load(&library.path(&hash), &library.account).unwrap();
             assert_eq!((loaded, entry.magnet), (hash, None));
             assert!(entry.length > 0);
+        });
+    }
+
+    #[test]
+    fn what_is_being_removed_is_not_added() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let library = &server.app.library;
+            let downloads = server.directory.0.join("downloads");
+            let (show, details) = (show(), Details::default);
+            let place = || Some(Place::Folder(downloads.clone()));
+            let hash = library.add_file(&show, details(), true, place()).await;
+            let hashes = [hash.unwrap()];
+            server.meet_peer(&hashes[0]).await;
+            let is_whole = |entry: &mut Entry| {
+                let storage = entry.storage.as_ref();
+                storage.is_some_and(|storage| storage.is_whole())
+            };
+            while library.with(&hashes[0], is_whole) != Some(true) {
+                sleep(Duration::from_millis(10)).await;
+            }
+            let remove = || library.remove(&hashes, Some(Delete::All));
+            let add = || library.add_file(&show, details(), true, place());
+            let busy = || Err(REMOVING.to_string());
+
+            // The disk is away, so it stays, and is stored as before.
+            let away = server.directory.0.join("away");
+            fs::rename(&downloads, &away).unwrap();
+            let set = library.set(&hashes[0], details());
+            let (removed, added, set) = tokio::join!(remove(), add(), set);
+            assert_eq!(set, Ok(()));
+            let (_, saved) = load(&library.path(&hashes[0]), &library.account).unwrap();
+            assert!(saved.storage.is_some());
+            assert!(removed.is_err_and(|error| error != REMOVING));
+            assert_eq!(added, busy());
+            assert_eq!(library.with(&hashes[0], is_whole), Some(true));
+            fs::rename(&away, &downloads).unwrap();
+            // It was opened meanwhile, and has no peers now.
+            let mut reader = library.engine.open(&hashes[0], 0, 0..9).await.unwrap();
+            assert!(reader.ready().await.is_ok());
+            assert_eq!(add().await, Ok(hashes[0]));
+
+            let (removed, again, added) = tokio::join!(remove(), remove(), add());
+            assert_eq!((removed, again), (Ok(()), busy().map(drop)));
+            assert_eq!(added, busy());
+            assert!(!library.knows(&hashes[0]) && !library.path(&hashes[0]).exists());
+            assert_eq!(add().await, Ok(hashes[0]));
         });
     }
 
