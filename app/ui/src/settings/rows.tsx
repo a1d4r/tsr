@@ -92,9 +92,12 @@ export function fixedText(form: Form, names: ReadonlyArray<SettingKey>): Array<s
 /** What a restart brings back, and what sets it. */
 export const backText = (value: string, origin: string): string => (value && origin ? `${value} (${origin})` : value || origin);
 
+/** The usual preload goes by the memory there is by then. */
+const defaultText = (form: Form, name: SettingKey): string => (name === "preload" ? t().half : textOf(name, form.defaultOf(name)));
+
 function configText(form: Form, name: SettingKey): string {
   const origin = originOf(form, name);
-  return backText(origin && isSecret(name) ? "" : textOf(name, origin ? form.configOf(name) : form.defaultOf(name)), origin);
+  return backText(origin && isSecret(name) ? "" : origin ? textOf(name, form.configOf(name)) : defaultText(form, name), origin);
 }
 
 /** Whether there is anything to take back: a change until a restart, an edit or what a file sets. */
@@ -189,9 +192,7 @@ export function Line(props: LineProps): JSX.Element {
 /** A setting, and the way back to what it was before it was changed. */
 function Row(props: { form: Form; name: RowKey; long?: boolean; onReset?: () => void; children: JSX.Element }): JSX.Element {
   const resetText = (): string =>
-    props.form.isPassing(props.name)
-      ? t().backTo(configText(props.form, props.name))
-      : t().resetTo(props.name === "preload" ? t().half : textOf(props.name, props.form.defaultOf(props.name)));
+    props.form.isPassing(props.name) ? t().backTo(configText(props.form, props.name)) : t().resetTo(defaultText(props.form, props.name));
   return (
     <Line
       label={t()[props.name]}
