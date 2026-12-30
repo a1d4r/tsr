@@ -186,16 +186,16 @@ impl Connection {
         };
         self.keep = request.keep_alive();
         self.bodiless = request.method == "HEAD";
-        let mut codings = request
-            .headers
-            .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case("transfer-encoding"));
-        self.body = match (codings.next(), codings.next()) {
+        let codings = {
+            let mut all = request.header_all("transfer-encoding");
+            (all.next(), all.next())
+        };
+        self.body = match codings {
             (None, _) => match content_length(&request) {
                 Some(length) => Unread::Length(length),
                 None => return self.refuse(400, "bad Content-Length").await,
             },
-            (Some((_, coding)), None) if coding.eq_ignore_ascii_case(b"chunked") => Unread::Chunked,
+            (Some(coding), None) if coding.eq_ignore_ascii_case(b"chunked") => Unread::Chunked,
             _ => return self.refuse(501, "unknown transfer coding").await,
         };
         Ok(Some(request))
@@ -389,13 +389,12 @@ fn split_target(request: &mut Request) {
 
 /// The length of the body, 0 without one. `None` if it is not a number or there are several.
 fn content_length(request: &Request) -> Option<u64> {
-    let named = |(name, _): &&(String, Vec<u8>)| name.eq_ignore_ascii_case("content-length");
-    let mut lengths = request.headers.iter().filter(named);
-    let Some((_, length)) = lengths.next() else {
+    let mut lengths = request.header_all("content-length");
+    let Some(length) = lengths.next() else {
         return Some(0);
     };
     let digits = !length.is_empty() && length.iter().all(u8::is_ascii_digit);
-    let single = lengths.all(|(_, other)| other == length);
+    let single = lengths.all(|other| other == length);
     let text = std::str::from_utf8(length).ok()?;
     (digits && single).then(|| text.parse().ok())?
 }

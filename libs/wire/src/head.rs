@@ -72,6 +72,11 @@ impl Request {
         first(&self.headers, name)
     }
 
+    /// Every value of a header, in order.
+    pub fn header_all(&self, name: &str) -> impl Iterator<Item = &[u8]> {
+        all(&self.headers, name)
+    }
+
     /// Whether any value of `name` has `token` in its comma-separated list.
     pub fn has_token(&self, name: &str, token: &str) -> bool {
         all(&self.headers, name).any(|value| {
