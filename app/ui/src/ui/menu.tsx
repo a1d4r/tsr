@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { focusable } from "./focus.ts";
+import { focusable, isBack } from "./focus.ts";
 import type { IconName } from "./icons.tsx";
 import { Icon } from "./icons.tsx";
 
@@ -81,7 +81,7 @@ export function Menu(props: MenuProps): JSX.Element {
     const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[event.key];
     if (next !== undefined) {
       items[(next + items.length) % items.length]?.focus();
-    } else if (["Escape", "Tab", "ArrowLeft", "ArrowRight"].includes(event.key)) {
+    } else if (isBack(event) || ["Escape", "Tab", "ArrowLeft", "ArrowRight"].includes(event.key)) {
       close();
     } else {
       return;
