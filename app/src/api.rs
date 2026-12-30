@@ -89,6 +89,15 @@ impl App {
         Ok(app)
     }
 
+    /// Whether the client may do what needs the password. One that guesses waits for the answer.
+    async fn admits(&self, to: &mut Connection, request: &Request) -> bool {
+        let admitted = self.accounts.borrow().admit(request);
+        if !admitted && request.header("authorization").is_some() {
+            to.delay(WRONG).await;
+        }
+        admitted
+    }
+
     /// Asked once more after a pause: there may be another password since the request began, or its
     /// address may be closed.
     fn still_admits(&self, to: &Connection, request: &Request) -> bool {
@@ -234,10 +243,7 @@ pub async fn answer(app: &Rc<App>, to: &mut Connection, request: &Request) -> io
         let head = Head::new(405).header("Allow", allowed);
         return to.respond(head, b"").await;
     }
-    let admitted = app.accounts.borrow().admit(request);
-    if !admitted && request.header("authorization").is_some() {
-        to.delay(WRONG).await;
-    }
+    let admitted = app.admits(to, request).await;
     if command && !admitted {
         return unauthorized(to).await;
     }
@@ -368,10 +374,7 @@ async fn interface_settings(
             .respond(Head::new(405).header("Allow", "GET, PUT"), b"")
             .await;
     }
-    if !app.accounts.borrow().admit(request) {
-        if request.header("authorization").is_some() {
-            to.delay(WRONG).await;
-        }
+    if !app.admits(to, request).await {
         return unauthorized(to).await;
     }
     if request.method == "PUT" {
