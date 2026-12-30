@@ -422,7 +422,7 @@
     display: none;
   }
   .buffer .amount {
-    width: min(10rem, 100%);
+    width: min(8rem, 100%);
     margin-left: 0;
   }
   .buffer .amount.next {
@@ -430,7 +430,7 @@
   }
   .buffer .amount input {
     padding-inline: 0.35rem;
-    font-size: 1.15rem;
+    font-size: max(1rem, 16px);
   }
   .setting.long .choices {
     width: 100%;
