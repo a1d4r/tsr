@@ -1,26 +1,49 @@
 services:
   tsr:
-    image: tsr
+    image: ghcr.io/janeblower/tsr
     build: ..
     restart: unless-stopped
+    # The owner of ./data, or nothing is kept: "id -u" and "id -g" tell. Others go into .env.
+    user: "${PUID:-1000}:${PGID:-1000}"
     ports:
       - "8090:8090"
     environment:
-      TSR_CONFIG: /config/tsr.json
-      TSR_AUTH: "@/run/secrets/accounts"
-    # Without a password anyone who reaches the port can add and delete torrents. Only for a network
-    # you trust: remove TSR_AUTH and both "secrets", and uncomment this.
-    # command: ["--no-auth"]
-    secrets:
-      - accounts
+      # In .env, in single quotes: TSR_AUTH='name:password'
+      TSR_AUTH: ${TSR_AUTH?put TSR_AUTH='name:password' into .env}
+      # Without a password whoever reaches the port can add and delete torrents and change the
+      # settings. Only for a network you trust, in .env: TSR_AUTH= and TSR_NO_AUTH=true
+      TSR_NO_AUTH:
+      # Taken from .env too, if set there. What they mean: docs/settings.md. TSR_LISTEN, TSR_LISTEN_TLS,
+      # TSR_CERT, TSR_KEY and TSR_DOWNLOADS are not here: they need changes in "ports" and "volumes".
+      TSR_HOSTS:
+      TSR_CACHE:
+      TSR_READ_AHEAD:
+      TSR_BY_TIME:
+      TSR_SECONDS_AHEAD:
+      TSR_SECONDS_BEHIND:
+      TSR_PRELOAD:
+      TSR_CONNECTIONS:
+      TSR_DISCONNECT_TIMEOUT:
+      TSR_DOWNLOAD_LIMIT:
+      TSR_UPLOAD_LIMIT:
+      TSR_DHT:
+      TSR_PEX:
+      TSR_UTP:
+      TSR_ENCRYPTION:
+      TSR_IPV6:
+      TSR_TRACKERS:
+      TSR_S3_ENDPOINT:
+      TSR_S3_REGION:
+      TSR_S3_BUCKET:
+      TSR_S3_PREFIX:
+      TSR_S3_ACCESS_KEY:
+      TSR_S3_SECRET_KEY:
+      TSR_LOG:
     volumes:
-      - data:/data
-      # Downloads go to /data/downloads. To have them in a folder of this machine:
-      # sudo chown 65532 /srv/video
+      # The list of torrents, config.json and downloads.
+      - ./data:/data
+      # Downloads in a folder of their own, of the same owner. First: mkdir -p data/downloads
       # - /srv/video:/data/downloads
-      # Read-only: the web interface shows the settings but does not change them. To edit them there,
-      # replace "ro" with "rw" and give the file to the server: sudo chown 65532 tsr.json
-      - ./tsr.json:/config/tsr.json:ro
     read_only: true
     cap_drop: [ALL]
     security_opt:
@@ -28,10 +51,3 @@ services:
     # Every peer, tracker and player takes one.
     ulimits:
       nofile: 8192
-
-secrets:
-  accounts:
-    file: ./accounts
-
-volumes:
-  data:
