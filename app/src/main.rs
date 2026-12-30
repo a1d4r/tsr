@@ -1,3 +1,7 @@
+//! The server. A request goes through `listen`, `http` and `api` to `library`, which has the torrents
+//! and the engine. Settings come from `options` and the file to `config`, are checked in `settings`
+//! and put to work by `apply`.
+
 mod access;
 mod api;
 mod apply;

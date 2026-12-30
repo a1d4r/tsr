@@ -1,6 +1,10 @@
 //! Everything about torrents that is not a wire format: peers, trackers, DHT, the scheduler and
 //! the piece cache. It hands out byte ranges of files and knows nothing of the HTTP server.
 //!
+//! A [`Reader`] opens a window in the `cache`; `schedule` says which peer to ask for its blocks, and
+//! `peer` receives them. `keeper` takes whole pieces from the cache to `storage`. `state` has all
+//! that these share.
+//!
 //! All of it runs on one thread, in the tasks of a [`tokio::runtime::LocalRuntime`].
 
 mod address;
