@@ -62,7 +62,9 @@ Usage: tsr [OPTIONS]
   --help                     print this help
 
 A variable stands for each flag: TSR_UPLOAD_LIMIT for --upload-limit, TSR_NO_AUTH=true for
---no-auth. Flags go before variables, and variables before the file.
+--no-auth. Flags go before variables, and variables before the file. \"default\"
+undoes what the file says: TSR_UPLOAD_LIMIT=default is no limit. To --downloads and the texts for
+S3 it is a name like any other.
 ";
 
 #[derive(Debug, PartialEq)]
@@ -326,6 +328,35 @@ mod tests {
             assert!(error.starts_with(&named), "{error}");
         }
         assert!(trackers("/no/such/file").is_err());
+    }
+
+    #[test]
+    fn the_file_can_be_undone() {
+        let directory = crate::stand::Directory::new();
+        std::fs::create_dir(&directory.0).unwrap();
+        let file = r#"{"auth": "a:b", "download_limit": 5, "trackers": [], "hosts": ["a"],
+            "s3_endpoint": "https://a", "s3_bucket": "default", "cache": 20}"#;
+        std::fs::write(directory.0.join("config.json"), file).unwrap();
+        let variables = [
+            ("TSR_DIR", directory.0.to_str().unwrap()),
+            ("TSR_AUTH", "default"),
+            ("TSR_NO_AUTH", "true"),
+            ("TSR_DOWNLOAD_LIMIT", "default"),
+            ("TSR_TRACKERS", "default"),
+            ("TSR_HOSTS", "default"),
+            ("TSR_CACHE", "default"),
+            ("TSR_DOWNLOADS", "default"),
+            ("TSR_S3_REGION", "default"),
+        ];
+        let settings = open("", &variables).settings();
+        assert_eq!((&settings.auth, settings.download_limit), (&None, None));
+        assert!(settings.trackers.is_none() && settings.hosts.is_empty());
+        assert_eq!((settings.cache, settings.preload), (64 << 20, 32 << 20));
+        assert!(settings.downloads.ends_with("default"));
+        let bucket = settings.s3.as_ref().unwrap();
+        assert_eq!((&*bucket.name, &*bucket.region), ("default", "default"));
+        let variables = [variables[0], ("TSR_S3_ENDPOINT", "default")];
+        assert!(open("", &variables).settings().s3.is_none());
     }
 
     #[test]

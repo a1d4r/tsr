@@ -214,6 +214,7 @@ fn merge(fixed: &Fixed, file: &Values) -> Values {
     for key in &KEYS {
         let given = fixed.get(key.name).map(|(_, value)| value);
         let value = given.or_else(|| file.get(key.name)).cloned();
+        let value = value.filter(|value| *value != Value::Null);
         let value = value.unwrap_or_else(|| key.default(&values));
         values.insert(key.name, value);
     }

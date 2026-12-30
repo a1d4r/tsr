@@ -166,6 +166,14 @@ impl Key {
 
     /// Reads what a flag or a variable says.
     pub fn read(&self, text: &str) -> Result<Value, String> {
+        // These may be called so.
+        let is_name = matches!(
+            self.kind,
+            Kind::Folder | Kind::Text | Kind::Bucket | Kind::Secret
+        );
+        if text == "default" && !is_name {
+            return Ok(Value::Null);
+        }
         let value = match self.kind {
             Kind::Switch => Value::Bool(switch(text)?),
             Kind::Number(..) => match text.parse::<u64>() {
