@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { flush } from "solid-js";
-import type { Setting, SettingsChange, SettingsDocument } from "../types.ts";
+import type { Setting, SettingsDocument } from "../types.ts";
 import type { Form } from "./form.ts";
 import { createForm, discard, edits } from "./form.ts";
 
@@ -96,20 +96,13 @@ void test("the usual preload goes by the memory there is by then", () => {
   assert.equal(form.now("preload"), 128);
 });
 
-const lowered = (preload: Setting<number>, cache: number | undefined): SettingsChange["preload"] => {
-  const document = { ...given(true), settings: { ...given(true).settings, preload } };
+void test("less memory leaves the preload that was set", () => {
+  const document = given(true);
+  document.settings.preload = { value: 200, default: 128, source: "file" };
   const form = createForm(() => document);
-  form.change("cache", cache);
+  form.change("cache", 64);
   flush();
-  return form.edits().preload;
-};
-
-void test("less memory lowers a preload that it may change", () => {
-  const file: Setting<number> = { value: 200, default: 128, source: "file" };
-  const passing: Setting<number> = { ...file, source: "session", config: { value: 30, source: "env" } };
-  assert.deepEqual([lowered(file, 100), lowered(passing, 100), lowered({ ...file, source: "env" }, 100)], [100, 100, undefined]);
-  // The memory goes back to 128 of the start, and the file is not to change for that.
-  assert.deepEqual([lowered(file, undefined), lowered(passing, undefined)], [undefined, 128]);
+  assert.deepEqual([form.edits(), form.now("preload")], [{ cache: 64 }, 200]);
 });
 
 void test("a password taken off until a restart can be given back", () => {

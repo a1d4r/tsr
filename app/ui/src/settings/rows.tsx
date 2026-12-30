@@ -222,14 +222,15 @@ function Row(props: {
 export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
   // An emptied field means the default, but showing it at once would get in the way of typing.
   const [emptied, setEmptied] = createSignal(false);
+  // Of a preload the server takes no more than there is memory.
+  const least = (value: number): number => (props.name === "preload" ? Math.min(value, props.form.now("cache")) : value);
   const value = (): number | null => {
     const now = props.form.now(props.name);
-    return emptied() && now === props.form.defaultOf(props.name) ? null : now;
+    return now === null || (emptied() && now === props.form.defaultOf(props.name)) ? null : least(now);
   };
   const change = (next: number | null): void => {
     setEmptied(next === null);
-    const most = props.name === "preload" ? props.form.now("cache") : Infinity;
-    props.form.change(props.name, next === null ? null : Math.min(next, most));
+    props.form.change(props.name, next === null ? null : least(next));
   };
   return (
     <Row form={props.form} name={props.name} label={t()[props.name]} hint={t()[`${props.name}Hint`]} onReset={() => setEmptied(false)}>

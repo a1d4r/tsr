@@ -9,7 +9,6 @@ export type Form = {
   /** The same with the edits. */
   now: Read;
   defaultOf: Read;
-  /** The edits as they are to be sent. */
   edits: () => SettingsChange;
   /** What a restart returns a setting to if it was changed only until then; else what is in force. */
   configOf: Read;
@@ -82,15 +81,6 @@ export function createForm(document: () => SettingsDocument): Form {
       preload: { ...all.preload, value, default: half },
     };
   };
-  /** With the preload lowered to the memory. The edit itself stays: the memory may be typed digit by digit. */
-  const lowered = (): SettingsChange => {
-    const all = edits();
-    const { source, value } = document().settings.preload;
-    // One in the file is left alone when the memory only goes back to what it was at the start.
-    const follows = source === "session" || (source === "file" && all.cache !== undefined);
-    const own = !("preload" in all) && "cache" in all && follows ? value : all.preload;
-    return own && own > cache() ? { ...all, preload: cache() } : all;
-  };
   const of = <K extends SettingKey>(key: K): SettingsDocument["settings"][K] => settings()[key];
   const saved: Read = (key) => of(key).value;
   const defaultOf: Read = (key) => of(key).default;
@@ -103,7 +93,7 @@ export function createForm(document: () => SettingsDocument): Form {
     return config?.value === undefined ? value : config.value;
   };
   const now: Read = (key) => {
-    const all = lowered();
+    const all = edits();
     return key in all ? (all[key] === undefined ? configOf(key) : (all[key] ?? defaultOf(key))) : saved(key);
   };
   /** Whether a flag or a variable says that no password is needed: with one in the file the server would not start. */
@@ -127,5 +117,5 @@ export function createForm(document: () => SettingsDocument): Form {
     });
     setErrors((all) => ({ ...all, [key]: undefined }));
   };
-  return { document, saved, now, defaultOf, configOf, isPassing, edits: lowered, change };
+  return { document, saved, now, defaultOf, configOf, isPassing, edits, change };
 }
