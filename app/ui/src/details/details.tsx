@@ -41,8 +41,9 @@ function Facts(props: { torrent: Torrent }): JSX.Element {
   const peers = (): string => t().ofKnown(String(props.torrent.active_peers ?? 0), String(props.torrent.total_peers ?? 0));
   // Peers that have everything take nothing, and a zero next to them looks like a fault.
   const onlySeeds = (): boolean => {
-    const { active_peers: active = 0, connected_seeders: seeds = 0, upload_speed: up = 0 } = props.torrent;
-    return up === 0 && seeds > 0 && seeds >= active * 0.8;
+    const { active_peers: active = 0, connected_seeders: seeds = 0, bytes_written: given = 0 } = props.torrent;
+    // Not the speed: it comes and goes, and the buttons below would go up and down with it.
+    return given === 0 && seeds > 0 && seeds >= active * 0.8;
   };
   return (
     <>
