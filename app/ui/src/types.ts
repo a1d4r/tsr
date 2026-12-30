@@ -32,7 +32,7 @@ export type Torrent = {
   file_stats?: Array<TorrentFile>;
 };
 
-/** No tracker answers, nobody has it, no peer lets us in, those that do send nothing. */
+/** No tracker answers, those that do name no peers, no peer lets us in, the connected send nothing. */
 export type Trouble = "trackers" | "nobody" | "unreachable" | "stalled";
 
 export type Storage = "folder" | "s3";
