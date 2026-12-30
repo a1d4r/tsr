@@ -20,7 +20,7 @@ use crate::config::{Config, Failure};
 use crate::files::{self, Files};
 use crate::library::{Details, Library};
 use crate::page::Page;
-use crate::server::{self, Connection, Connections, Head};
+use crate::server::{Connection, Connections, Head};
 use crate::settings::{self, Invalid};
 use crate::{playlist, preload, status, viewed};
 
@@ -75,7 +75,7 @@ impl App {
     async fn configure(&self, changes: &[(String, Value)]) -> Result<(), Failure> {
         self.config.update(changes).await?;
         let settings = self.config.settings();
-        let trackers = server::trackers(&settings, self.config.allow_loopback);
+        let trackers = settings.trackers(self.config.allow_loopback);
         match settings.keys() {
             Ok(keys) => drop(self.library.account.keys.replace(keys)),
             Err(error) => tsr_engine::warning!("{error}"),

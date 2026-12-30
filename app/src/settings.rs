@@ -25,6 +25,21 @@ const SECONDS_BEHIND: (u64, u64) = (0, 3600);
 const CONNECTIONS: (u64, u64) = (5, 200);
 const DISCONNECT: (u64, u64) = (5, 3600);
 
+/// Asked about every torrent that is not private: the public trackers that answered at the end of
+/// 2026, and the one some providers run for their own networks.
+const TRACKERS: [&str; 10] = [
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://tracker.bittor.pw:1337/announce",
+    "udp://tracker.theoks.net:6969/announce",
+    "udp://tracker.dler.com:6969/announce",
+    "http://tracker.internetwarriors.net:1337/announce",
+    "http://tracker2.itzmx.com:6961/announce",
+    "http://tracker.opentrackr.org:1337/announce",
+    "http://retracker.local/announce",
+];
+
 /// What is shown in place of a password.
 pub const HIDDEN: &str = "***";
 
@@ -493,6 +508,16 @@ impl Settings {
             utp: self.utp,
             encryption: self.encryption,
             ipv6: self.ipv6,
+        }
+    }
+
+    /// The trackers asked about every torrent that is not private.
+    pub fn trackers(&self, allow_loopback: bool) -> Vec<String> {
+        match &self.trackers {
+            Some(trackers) => trackers.clone(),
+            // A test stand asks nobody outside.
+            None if allow_loopback => Vec::new(),
+            None => TRACKERS.map(str::to_string).into(),
         }
     }
 

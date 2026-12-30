@@ -27,7 +27,6 @@ use crate::api::{self, App};
 use crate::config::Config;
 use crate::file;
 use crate::library::Library;
-use crate::settings::Settings;
 use crate::socket::Socket;
 
 /// A player has two or three connections, a page of Lampa a few more.
@@ -50,20 +49,6 @@ const PROBE: (Duration, Duration) = (Duration::from_secs(60), Duration::from_sec
 /// What may wait in a socket besides what is on its way.
 #[cfg(target_os = "linux")]
 const UNSENT: u32 = 128 << 10;
-/// Asked about every torrent that is not private: the public trackers that answered at the end of
-/// 2026, and the one some providers run for their own networks.
-const TRACKERS: [&str; 10] = [
-    "udp://tracker.torrent.eu.org:451/announce",
-    "udp://open.stealth.si:80/announce",
-    "udp://open.demonii.com:1337/announce",
-    "udp://tracker.bittor.pw:1337/announce",
-    "udp://tracker.theoks.net:6969/announce",
-    "udp://tracker.dler.com:6969/announce",
-    "http://tracker.internetwarriors.net:1337/announce",
-    "http://tracker2.itzmx.com:6961/announce",
-    "http://tracker.opentrackr.org:1337/announce",
-    "http://retracker.local/announce",
-];
 /// How long the trackers have to hear that we leave.
 const FAREWELL: Duration = Duration::from_secs(2);
 /// After so many bytes without a pause others get their turn.
@@ -94,7 +79,7 @@ pub async fn serve(
     let engine = Engine::new(tsr_engine::Config {
         limits: settings.limits(),
         allow_loopback: config.allow_loopback,
-        trackers: trackers(&settings, config.allow_loopback),
+        trackers: settings.trackers(config.allow_loopback),
     });
     let rules = Rules {
         // Whoever has a password may have a server of torrent files at home.
@@ -161,16 +146,6 @@ fn signals() -> io::Result<impl AsyncFnMut()> {
             _ = close.recv() => {}
         }
     })
-}
-
-/// The trackers asked about every torrent that is not private.
-pub fn trackers(settings: &Settings, allow_loopback: bool) -> Vec<String> {
-    match &settings.trackers {
-        Some(trackers) => trackers.clone(),
-        // A test stand asks nobody outside.
-        None if allow_loopback => Vec::new(),
-        None => TRACKERS.map(str::to_string).into(),
-    }
 }
 
 /// Ends all work in good order: what was to be saved is, and the trackers know that we are gone.
