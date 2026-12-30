@@ -23,7 +23,7 @@ use tsr_wire::chunked::{Chunked, Next};
 use tsr_wire::head::{Error, Request};
 
 use crate::api::{self, App};
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::file;
 use crate::socket::Socket;
 
@@ -59,6 +59,11 @@ pub async fn serve(directory: &Path, config: Config) -> Result<(), String> {
     let mut stop = signals().map_err(|error| format!("cannot wait for signals: {error}"))?;
     let app = App::open(directory, config)?;
     app.library.resume();
+    if let Err(error) = config::try_to_write(&directory.join("new")) {
+        let whose = whose(directory).unwrap_or_default();
+        let directory = directory.display();
+        tsr_engine::warning!("nothing can be kept in {directory}: {error}{whose}");
+    }
     stop().await;
     app.stopping.set(true);
     app.doors.take();
@@ -69,6 +74,26 @@ pub async fn serve(directory: &Path, config: Config) -> Result<(), String> {
         () = stop() => {}
     }
     Ok(())
+}
+
+/// Whose the directory is and who we are: in a container that is most often the reason.
+#[cfg(unix)]
+fn whose(directory: &Path) -> io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata(directory)?;
+    let we = std::fs::metadata("/proc/self")?;
+    Ok(format!(
+        "; it belongs to {}:{}, and the server runs as {}:{}",
+        owner.uid(),
+        owner.gid(),
+        we.uid(),
+        we.gid()
+    ))
+}
+
+#[cfg(not(unix))]
+fn whose(_: &Path) -> io::Result<String> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// What waits for the next request to stop.

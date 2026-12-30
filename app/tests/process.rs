@@ -233,4 +233,18 @@ mod running {
         assert_eq!(server.0.wait().unwrap().code(), Some(0));
         assert!(asked.elapsed() < Duration::from_secs(2), "nothing is open");
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_directory_that_nothing_can_be_kept_in_is_named() {
+        let arguments = ["--listen", "127.0.0.1:0"];
+        let mut server = Running::start(Path::new("/proc/self"), &arguments, &[]);
+        let mut said = String::new();
+        server.1.read_line(&mut said).unwrap();
+        // Told to stop, it closes the log: the test then ends without the line, too.
+        server.signal("TERM");
+        server.1.read_to_string(&mut said).unwrap();
+        assert!(said.contains("nothing can be kept in /proc/self"), "{said}");
+        assert!(said.contains("the server runs as"), "{said}");
+    }
 }

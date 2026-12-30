@@ -391,7 +391,7 @@ fn writable(path: &Path) -> Result<(), &'static str> {
     })
 }
 
-fn try_to_write(path: &Path) -> io::Result<()> {
+pub fn try_to_write(path: &Path) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true);
     match options.open(path) {
