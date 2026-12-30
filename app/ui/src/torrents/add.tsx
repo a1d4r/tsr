@@ -78,6 +78,8 @@ async function add(): Promise<void> {
   }
   setMissing(all.length === 0);
   if (all.length === 0) {
+    // On a phone it may be scrolled away, and the reason with it.
+    document.querySelector<HTMLElement>(".torrent-form textarea")?.focus();
     return;
   }
   running = true;
