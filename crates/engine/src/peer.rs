@@ -27,9 +27,10 @@ const KEEP_ALIVE: Duration = Duration::from_secs(100);
 /// The buffer all connections read into in turns: room for the longest message, kept in part, and
 /// a read on top.
 pub const SCRATCH: usize = 128 << 10;
-/// How much is read at once: when a block is expected, all of it, and what may follow one.
-const FRESH: usize = SLOT + PIECE_HEADER;
-const TAIL: usize = 4 << 10;
+/// How much is read at once: when a block is expected, all of it, and what may follow one. With the
+/// header of the next its data goes straight to its slot, and a short read tells of an empty socket.
+const FRESH: usize = SLOT + 2 * PIECE_HEADER;
+const TAIL: usize = PIECE_HEADER;
 /// The longest message taken, if the bitfield is not longer.
 const MAX_MESSAGE: usize = 32 << 10;
 /// The bitfield of a torrent of the most pieces an info dictionary has room for.
