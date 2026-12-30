@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { baseName, errorMessage, playlistUrl, preloadFile, streamUrl } from "../api.ts";
 import { clock } from "../format.ts";
-import { stateOf } from "../torrent.ts";
+import { stateOf, troubleOf } from "../torrent.ts";
 import type { Torrent, TorrentFile } from "../types.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
 import { CopyButton } from "../ui/copy-button.tsx";
@@ -185,11 +185,11 @@ export function FileDialog(props: FileDialogProps): JSX.Element {
           }}
           onBelow={() => actions && focusable(actions)[0]?.focus()}
         />
-        <Show when={kind(props.file.path) === "video"}>
+        <Show when={kind(props.file.path) === "video" && !props.torrent.trouble}>
           <p class="note">{t().codecs}</p>
         </Show>
       </Show>
-      <ErrorNote text={failed() ? t().failed : ""} />
+      <ErrorNote text={troubleOf(props.torrent) || (failed() ? t().failed : "")} />
       <ErrorNote text={answer() ?? ""} />
       <Show when={media() && !here()}>
         <p>{t().unplayable(extension(props.file.path).toUpperCase())}</p>

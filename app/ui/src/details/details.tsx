@@ -6,7 +6,7 @@ import { date, size, speed } from "../format.ts";
 import { go, TORRENTS } from "../nav.ts";
 import { createPoll } from "../state.ts";
 import { t as common } from "../text.ts";
-import { isDownload, nameOf, preloaded, stateOf, stored } from "../torrent.ts";
+import { isDownload, nameOf, preloaded, stateOf, stored, troubleOf } from "../torrent.ts";
 import { EditDialog } from "../torrents/edit.tsx";
 import { TorrentMenu } from "../torrents/menu.tsx";
 import type { Torrent, TorrentFile } from "../types.ts";
@@ -148,6 +148,7 @@ export function Details(props: { hash: string }): JSX.Element {
                   )}
                 </Show>
                 <ErrorNote text={torrent().storage_error ?? ""} />
+                <ErrorNote text={troubleOf(torrent())} />
                 <p class="muted">
                   <Show when={torrent().torrent_size}>
                     {(bytes) => (

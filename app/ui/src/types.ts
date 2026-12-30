@@ -29,11 +29,16 @@ export type Torrent = {
   storage_path?: string;
   /** Why storing or reading fails now. The server goes on trying. */
   storage_error?: string;
+  /** Why nothing comes though it is wanted, once that has lasted. */
+  trouble?: Trouble;
   bytes_written?: number;
   bytes_read?: number;
   /** Known once the torrent is open and peers have described it. */
   file_stats?: Array<TorrentFile>;
 };
+
+/** No tracker answers, nobody has it, no peer lets us in, those that do send nothing. */
+export type Trouble = "trackers" | "nobody" | "unreachable" | "stalled";
 
 export type Storage = "folder" | "s3";
 
