@@ -563,10 +563,12 @@ pub const TORRSERVER: [&str; 12] = [
 
 /// What to change for the settings of TorrServer to become `sets`, `now` being what they are.
 /// Clients send all of them back: one that is the same was not touched. Like there, numbers out
-/// of bounds become the nearest good ones, `most` MiB being that of the cache.
+/// of bounds become the nearest good ones, `most` MiB being that of the cache. The preload is a
+/// share of the cache there: a `chosen` one stays the same share when only the cache changes.
 pub fn from_torrserver(
     sets: &Value,
     now: &Value,
+    chosen: bool,
     most: u64,
 ) -> Result<Vec<(String, Value)>, Invalid> {
     let given = |name: &str| sets.get(name).filter(|value| **value != Value::Null);
@@ -594,7 +596,7 @@ pub fn from_torrserver(
         cache = cache.clamp(MIN_CACHE, most.clamp(MIN_CACHE, MAX_CACHE));
         change("cache", cache.into());
     }
-    if changed("PreloadCache") {
+    if changed("PreloadCache") || changed("CacheSize") && chosen {
         let percent = number("PreloadCache")?.min(100);
         change("preload", (cache.saturating_mul(percent) / 100).into());
     }

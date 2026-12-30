@@ -477,7 +477,8 @@ async fn settings(
     let changes = match action.as_str() {
         "set" => match body.get("sets") {
             Some(sets @ Value::Object(_)) => {
-                settings::from_torrserver(sets, &now, memory::most_cache() >> 20)
+                let chosen = matches!(app.config.origin("preload"), "file" | "session");
+                settings::from_torrserver(sets, &now, chosen, memory::most_cache() >> 20)
             }
             _ => return refuse(400, "sets is empty"),
         },
@@ -1749,6 +1750,18 @@ mod tests {
             assert_eq!(settings.preload, settings.cache);
             let now = status::settings(&settings);
             assert_eq!(number(&now, "PreloadCache"), 100);
+            // One that nobody chose goes on being half of it, whatever that is.
+            command(&server, "/settings", r#"{"action":"def"}"#).await;
+            let body = r#"{"action":"set","sets":{"CacheSize":67108864}}"#;
+            command(&server, "/settings", body).await;
+            assert_eq!(server.app.config.origin("preload"), "default");
+            // The preload stays the same share of the cache, which the memory there is bounds.
+            let half = put(r#"{"reset":["cache"],"preload":8}"#);
+            assert!(server.ask(half).await.0.starts_with("HTTP/1.1 200"));
+            let body = r#"{"action":"set","sets":{"CacheSize":67108864}}"#;
+            command(&server, "/settings", body).await;
+            let settings = server.app.config.settings();
+            assert_eq!((settings.cache, settings.preload), (64 << 20, 32 << 20));
             let body = r#"{"action":"set","sets":{"CacheSize":1125899906842624}}"#;
             command(&server, "/settings", body).await;
             let most = memory::most_cache() >> 20 << 20;
