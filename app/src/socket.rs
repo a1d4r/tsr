@@ -201,7 +201,7 @@ mod tests {
     use tsr_engine::fetch::cryptography;
 
     use super::*;
-    use crate::server::acceptor;
+    use crate::listen::acceptor;
     use crate::stand::run;
 
     /// Peers may give nothing for a while, and a player needs all there is until then.
