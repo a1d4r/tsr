@@ -22,6 +22,7 @@ use tsr_engine::fetch::cryptography;
 use crate::api::App;
 use crate::file;
 use crate::http::{Connection, HEAD};
+use crate::settings::Invalid;
 use crate::socket::Socket;
 
 /// A player has two or three connections, a page of Lampa a few more.
@@ -86,22 +87,25 @@ fn share(_: &SockRef<'_>, _: bool) -> io::Result<()> {
 }
 
 /// Reads a certificate, with those that vouch for it, and its key, all in PEM.
-pub fn acceptor(certificate: &Path, key: &Path) -> Result<TlsAcceptor, String> {
-    let shown = |path: &Path, error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
-    let read = |path| file::read(path).map_err(|error| shown(path, &error));
-    let chain = CertificateDer::pem_slice_iter(&read(certificate)?)
+pub fn acceptor(certificate: &Path, key: &Path) -> Result<TlsAcceptor, Invalid> {
+    let refused = |name, path: &Path, error: &dyn std::fmt::Display| {
+        Invalid::new(name, format!("{}: {error}", path.display()))
+    };
+    let read = |name, path| file::read(path).map_err(|error| refused(name, path, &error));
+    let chain = CertificateDer::pem_slice_iter(&read("cert", certificate)?)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| shown(certificate, &error))?;
+        .map_err(|error| refused("cert", certificate, &error))?;
     if chain.is_empty() {
-        return Err(shown(certificate, &"no certificate in PEM"));
+        return Err(refused("cert", certificate, &"no certificate in PEM"));
     }
-    let private = PrivateKeyDer::from_pem_slice(&read(key)?).map_err(|error| match error {
-        // The headers of an old encrypted key are not base64.
-        pem::Error::NoItemsFound | pem::Error::Base64Decode(_) => {
-            shown(key, &"no valid unencrypted key in PEM")
-        }
-        error => shown(key, &error),
-    })?;
+    let private =
+        PrivateKeyDer::from_pem_slice(&read("key", key)?).map_err(|error| match error {
+            // The headers of an old encrypted key are not base64.
+            pem::Error::NoItemsFound | pem::Error::Base64Decode(_) => {
+                refused("key", key, &"no valid unencrypted key in PEM")
+            }
+            error => refused("key", key, &error),
+        })?;
     let mut config = ServerConfig::builder_with_provider(cryptography())
         .with_safe_default_protocol_versions()
         .and_then(|config| {
@@ -109,7 +113,7 @@ pub fn acceptor(certificate: &Path, key: &Path) -> Result<TlsAcceptor, String> {
                 .with_no_client_auth()
                 .with_single_cert(chain, private)
         })
-        .map_err(|error| shown(certificate, &error))?;
+        .map_err(|error| refused("cert", certificate, &error))?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(config)))
 }

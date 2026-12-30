@@ -97,10 +97,7 @@ pub fn prepare(
     doors: &Doors,
 ) -> Result<Ready, Invalid> {
     let tls = settings.tls.as_ref();
-    let certificate = tls.map(|tls| {
-        let read = acceptor(&tls.certificate, &tls.key);
-        read.map_err(|error| Invalid::new("cert", error))
-    });
+    let certificate = tls.map(|tls| acceptor(&tls.certificate, &tls.key));
     let taken = |key, address, old| {
         let taken = doors.take(address, old);
         taken.map_err(|error| Invalid::new(key, error.to_string()))
@@ -292,6 +289,7 @@ mod tests {
                 let pem = format!("-----BEGIN {kind}-----\n{headers}AAAA\n-----END {kind}-----\n");
                 fs::write(&key, pem).unwrap();
                 let refused = change(&server, &bad, 400).await;
+                assert!(refused.contains(r#""key":"key""#), "{refused}");
                 assert!(refused.contains("no valid unencrypted key"), "{refused}");
             }
             assert!(!server.app.accounts.borrow().required());
