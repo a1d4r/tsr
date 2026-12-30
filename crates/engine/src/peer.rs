@@ -115,20 +115,8 @@ async fn talk(shared: &Rc<Shared>, member: &mut Member, met: Met) -> io::Result<
             return Ok(());
         };
         member.peer = Some(peer);
-        let connection = Connection {
-            torrent: member.torrent,
-            peer,
-            address: member.address,
-            fast: theirs.fast(),
-            rest,
-            early: Vec::new(),
-            exchanged: Vec::new(),
-            called: None,
-            block: None,
-            fed: false,
-            introduced: false,
-            unasked: 0,
-        };
+        let mut connection = Connection::new(member.torrent, peer, member.address);
+        (connection.fast, connection.rest) = (theirs.fast(), rest);
         connection.greet(&mut state, &theirs, shared.port());
         connection
     };
@@ -166,6 +154,23 @@ struct Connection {
 }
 
 impl Connection {
+    fn new(torrent: TorrentId, peer: PeerId, address: SocketAddr) -> Connection {
+        Connection {
+            torrent,
+            peer,
+            address,
+            fast: false,
+            rest: Vec::new(),
+            early: Vec::new(),
+            exchanged: Vec::new(),
+            called: None,
+            block: None,
+            fed: false,
+            introduced: false,
+            unasked: 0,
+        }
+    }
+
     /// The first messages.
     fn greet(&self, state: &mut State, theirs: &Handshake, port: Option<u16>) {
         let Some(torrent) = state.torrents.get_mut(&self.torrent) else {
@@ -643,5 +648,40 @@ impl Connection {
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::task::LocalSet;
+    use tsr_wire::torrent::BLOCK;
+
+    use super::*;
+    use crate::state::tests::{rivals, seed};
+
+    #[tokio::test]
+    async fn what_a_liar_has_sent_is_asked_for_anew() {
+        let test = async {
+            let (shared, [_, id]) = rivals();
+            let mut now = Instant::now();
+            shared.tick(now);
+            let mut state = shared.state.borrow_mut();
+            seed(&mut state, id, id + 1);
+            let mut liar = Connection::new(id, id, ([8, 8, 8, 8], 1).into());
+            // The first is of a piece not whole yet when the other turns out to be wrong.
+            for (index, begin) in [(1, 0), (0, 0), (0, BLOCK)] {
+                now += Duration::from_millis(100);
+                let length = BLOCK;
+                let block = Block {
+                    index,
+                    begin,
+                    length,
+                };
+                liar.begin(&mut state, block, &[], now).unwrap();
+                liar.finish(&mut state, now);
+            }
+            assert!(!state.cache.lacks(id));
+        };
+        LocalSet::new().run_until(test).await;
     }
 }

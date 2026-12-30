@@ -440,7 +440,7 @@ impl Shared {
         }
     }
 
-    fn tick(self: &Rc<Shared>, now: Instant) {
+    pub fn tick(self: &Rc<Shared>, now: Instant) {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
         state.ticks = state.ticks.wrapping_add(1);
@@ -1410,26 +1410,34 @@ pub fn random() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use tokio::task::LocalSet;
     use tsr_wire::peer::Handshake;
+    use tsr_wire::torrent::BLOCK;
 
     use super::*;
+    use crate::cache::Goal;
     use crate::schedule::Pieces;
     use crate::transport::Stream;
 
     const PEERS: usize = 50;
     const IDLE: Duration = Duration::from_secs(30);
 
-    fn torrent() -> (Rc<Shared>, TorrentId) {
-        let info = Info {
+    const PIECE: u64 = 2 * BLOCK as u64;
+
+    fn info() -> Info {
+        Info {
             name: String::new(),
-            length: 1,
-            piece_length: 1,
-            pieces: vec![[0; 20]].into(),
+            length: 3 * PIECE,
+            piece_length: PIECE as u32,
+            pieces: vec![[0; 20]; 3].into(),
             files: Vec::new(),
             private: false,
-        };
+        }
+    }
+
+    /// A torrent of three pieces, two blocks each.
+    fn torrent() -> (Rc<Shared>, TorrentId) {
         let shared = Shared::new(Config {
             limits: Limits {
                 cache: 1 << 20,
@@ -1443,11 +1451,50 @@ mod tests {
             &shared,
             [0; 20],
             String::new(),
-            Some((info, &[])),
+            Some((info(), &[])),
             Vec::new(),
         );
         drop(state);
         (shared, id)
+    }
+
+    /// Connects a peer that has everything and gives it.
+    pub fn seed(state: &mut State, id: TorrentId, peer: PeerId) {
+        let torrent = state.torrents.get_mut(&id).unwrap();
+        let mut seed = Peer::default();
+        (seed.pieces, seed.choked) = (Pieces::all(3), false);
+        torrent.peers.insert(peer, seed);
+    }
+
+    /// How many blocks it was asked for.
+    fn asked(state: &State, id: TorrentId, peer: PeerId) -> usize {
+        state.torrents[&id].peers[&peer].owes().count()
+    }
+
+    /// Has a torrent stored, of which these pieces already are.
+    fn store(state: &mut State, id: TorrentId, saved: [bool; 3]) {
+        let units = (0..3).map(|at| at * PIECE..(at + 1) * PIECE).collect();
+        let goal = Goal::new(&info(), units, saved.to_vec(), saved.to_vec());
+        state.cache.pursue(id, goal);
+    }
+
+    /// A torrent that is only stored and one that is read, with a peer of the same number each.
+    pub fn rivals() -> (Rc<Shared>, [TorrentId; 2]) {
+        let (shared, stored) = torrent();
+        let mut state = shared.state.borrow_mut();
+        let name = String::new();
+        let read = state.add(&shared, [1; 20], name, Some((info(), &[])), Vec::new());
+        for id in [stored, read] {
+            shared.open(&mut state, id, Instant::now());
+        }
+        store(&mut state, stored, [false; 3]);
+        state.cache.open(read, 0..3 * PIECE, 3 * PIECE);
+        state.plan(Instant::now());
+        for id in [stored, read] {
+            seed(&mut state, id, id);
+        }
+        drop(state);
+        (shared, [stored, read])
     }
 
     fn address(at: usize) -> SocketAddr {
@@ -1843,15 +1890,85 @@ mod tests {
             let now = Instant::now();
             let mut state = shared.state.borrow_mut();
             shared.open(&mut state, id, now);
-            let mut peer = Peer::default();
-            (peer.pieces, peer.choked) = (Pieces::all(1), false);
-            state.torrents.get_mut(&id).unwrap().peers.insert(7, peer);
-            let asked = |state: &State| state.torrents[&id].peers[&7].owes().count();
+            seed(&mut state, id, 7);
             state.plan(now);
-            assert_eq!(asked(&state), 0);
+            assert_eq!(asked(&state, id, 7), 0);
             state.cache.open(id, 0..1, 1);
             state.plan(now);
-            assert_eq!(asked(&state), 1);
+            assert_eq!(asked(&state, id, 7), 2);
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
+    async fn a_reader_gets_the_place_that_has_become_free() {
+        let test = async {
+            let (shared, id) = torrent();
+            let now = Instant::now();
+            let mut state = shared.state.borrow_mut();
+            shared.open(&mut state, id, now);
+            state.cache.resize(PIECE as usize);
+            let first = state.cache.open(id, 0..PIECE, PIECE);
+            state.plan(now);
+            let second = state.cache.open(id, PIECE..2 * PIECE, 2 * PIECE);
+            state.cache.starve(second, now);
+            state.plan(now);
+            assert!(!state.cache.admitted(second));
+            state.cache.close(first);
+            drop(state);
+            shared.tick(now);
+            assert!(shared.state.borrow().cache.admitted(second));
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
+    async fn what_is_read_is_asked_for_before_what_is_stored() {
+        let test = async {
+            let (shared, [stored, read]) = rivals();
+            // A block in every tick.
+            let limit = u64::from(SECOND * BLOCK);
+            shared.state.borrow_mut().cache.allowance = Quota::new(Some(limit));
+            shared.tick(Instant::now());
+            let state = shared.state.borrow();
+            let asked = [stored, read].map(|id| asked(&state, id, id));
+            assert_eq!(asked, [0, 1]);
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
+    async fn nothing_is_asked_for_to_be_stored_while_a_reader_is_served() {
+        let test = async {
+            for (rate, all) in [(0, 6), (1, 0)] {
+                let (shared, [stored, read]) = rivals();
+                let mut state = shared.state.borrow_mut();
+                state.torrents.get_mut(&read).unwrap().rate = rate;
+                drop(state);
+                shared.tick(Instant::now());
+                let state = shared.state.borrow();
+                assert_eq!(asked(&state, stored, stored), all);
+            }
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_takes_nothing_does_not_go_first_for_long() {
+        let test = async {
+            let (shared, id) = torrent();
+            let now = Instant::now();
+            let mut state = shared.state.borrow_mut();
+            shared.open(&mut state, id, now);
+            store(&mut state, id, [true, false, false]);
+            state.cache.open(id, 0..3 * PIECE, 3 * PIECE);
+            state.plan(now);
+            assert!(state.cache.hungry(id));
+            drop(state);
+            for _ in 0..30 * SECOND {
+                shared.tick(now);
+            }
+            assert!(!shared.state.borrow().cache.hungry(id));
         };
         LocalSet::new().run_until(test).await;
     }
