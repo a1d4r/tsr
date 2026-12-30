@@ -37,7 +37,7 @@ async fn behind(outside: UdpSocket, other: SocketAddr) -> (Endpoint, SocketAddr)
             }
         }
     });
-    (Endpoint::new(inside, 1 << 20), seen)
+    (Endpoint::new(inside, 1 << 20).unwrap(), seen)
 }
 
 async fn routers() -> [(Endpoint, SocketAddr); 2] {

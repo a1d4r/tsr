@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+quinn-udp = { version = "0.6", default-features = false }
 socket2 = "0.6"
 tokio.workspace = true
 

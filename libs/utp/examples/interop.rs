@@ -43,7 +43,7 @@ impl Link {
             SocketAddr::V4(_) => "0.0.0.0:0",
             SocketAddr::V6(_) => "[::]:0",
         };
-        let endpoint = Endpoint::new(UdpSocket::bind(any).await?, 4 << 20);
+        let endpoint = Endpoint::new(UdpSocket::bind(any).await?, 4 << 20)?;
         Ok(Link::Utp(endpoint.connect(address).await?))
     }
 

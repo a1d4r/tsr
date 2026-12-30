@@ -80,7 +80,7 @@ impl Udp {
         let socket = UdpSocket::bind((any, 0))?;
         socket.set_nonblocking(true)?;
         let socket = tokio::net::UdpSocket::from_std(socket)?;
-        let endpoint = Rc::new(Endpoint::new(socket, MEMORY));
+        let endpoint = Rc::new(Endpoint::new(socket, MEMORY)?);
         self.sockets.borrow_mut()[at] = Rc::downgrade(&endpoint);
         self.votes[at].set(Vote::default());
         Ok(endpoint)

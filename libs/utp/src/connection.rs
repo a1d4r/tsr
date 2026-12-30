@@ -29,7 +29,7 @@ const MAX_NUMBERED: usize = 1024;
 const MAX_EARLY: usize = MAX_SACK * 8;
 /// Charged for a packet past a gap besides its data, or empty ones would cost memory for free.
 const EARLY_OVERHEAD: usize = 64;
-/// An empty receive buffer larger than this is given back. A block and its header fit.
+/// An empty receive buffer larger than this is to be given back. A block and its header fit.
 const SPARE: usize = 32 << 10;
 const _: () = assert!(SPARE <= MIN_LIMIT);
 
@@ -253,6 +253,21 @@ impl Connection {
         self.limit = limit.clamp(MIN_LIMIT, MAX_LIMIT);
     }
 
+    /// Lends a buffer for received data to a connection that has none.
+    pub fn lend(&mut self, spare: &mut Vec<VecDeque<u8>>) {
+        if self.data.capacity() == 0
+            && let Some(buffer) = spare.pop()
+        {
+            self.data = buffer;
+        }
+    }
+
+    /// Takes the buffer back when nothing is in it, or an idle connection would keep it.
+    pub fn reclaim(&mut self) -> Option<VecDeque<u8>> {
+        let idle = self.data.is_empty() && self.data.capacity() > SPARE;
+        idle.then(|| std::mem::take(&mut self.data))
+    }
+
     fn send_limit(&self) -> usize {
         self.limit.min(SEND_LIMIT)
     }
@@ -291,9 +306,6 @@ impl Connection {
             }
         }
         self.data.drain(..read);
-        if self.data.is_empty() && self.data.capacity() > SPARE {
-            self.data = VecDeque::new();
-        }
         // Not after every read: the acknowledgments of what comes tell the window anyway.
         if self.window() >= self.advertised + self.limit / 2 && !self.ended {
             self.ack_now = true;

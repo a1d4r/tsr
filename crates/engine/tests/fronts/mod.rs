@@ -239,7 +239,7 @@ pub async fn calls(us: SocketAddr, peer: SocketAddr, hash: [u8; 20], encrypted: 
     to.write_all(&hello.encode()).await.unwrap();
     to.read_exact(&mut [0; Handshake::LEN]).await.unwrap();
     let (taken, socket) = port(peer.ip()).await;
-    let endpoint = Endpoint::new(socket, 1 << 20);
+    let endpoint = Endpoint::new(socket, 1 << 20).unwrap();
     let stream = endpoint.connect(us).await.unwrap();
     spawn_local(async move {
         let _taken = taken;

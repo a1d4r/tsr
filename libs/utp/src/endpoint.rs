@@ -1,7 +1,7 @@
 //! The connections of one UDP socket and the task that serves them.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::poll_fn;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, ErrorKind, IoSlice, IoSliceMut};
@@ -12,20 +12,23 @@ use std::rc::Rc;
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
+use quinn_udp::{UdpSockRef, UdpSocketState};
 use socket2::SockRef;
 use tokio::net::UdpSocket;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use crate::Micros;
+use crate::batch::{Outbox, Receiver};
 use crate::connection::Connection;
 use crate::packet::{self, Header, Kind};
 
-/// The largest datagram there is.
-const DATAGRAM: usize = 64 << 10;
 const RECEIVE_BUFFER: usize = 4 << 20;
 /// How many datagrams are read before the readers of the connections get their turn.
 const BATCH: usize = 64;
+/// How many receive buffers wait for the next connection that needs one, and how large each may be.
+/// To have the system make them anew for every batch costs as much as all else that is done with it.
+const SPARES: (usize, usize) = (8, 256 << 10);
 /// Connections that wait to be taken; more are turned away.
 const WAITING: usize = 16;
 
@@ -69,11 +72,14 @@ struct Slot {
 
 struct Shared {
     socket: UdpSocket,
+    batches: UdpSocketState,
+    outbox: Outbox,
     epoch: Instant,
     slots: RefCell<HashMap<Key, Rc<Slot>>>,
     memory: usize,
     /// How much of `memory` is taken.
     held: Cell<usize>,
+    spares: RefCell<Vec<VecDeque<u8>>>,
     /// When the driver wakes by itself. A connection only ever moves it closer: a wakeup too many
     /// costs less than looking for the next one after every packet.
     alarm: Cell<Option<Micros>>,
@@ -87,16 +93,20 @@ struct Shared {
 impl Endpoint {
     /// Serves uTP on `socket` from a task of the current `LocalRuntime`. The data of all connections
     /// takes `memory` bytes; when they are taken, a connection still gets 64 KiB each way.
-    pub fn new(socket: UdpSocket, memory: usize) -> Endpoint {
+    pub fn new(socket: UdpSocket, memory: usize) -> io::Result<Endpoint> {
         // What comes while the thread is busy with something else waits there. The kernel cuts the
         // number down to its own limit, and that is still twice what a socket starts with.
         let _ = SockRef::from(&socket).set_recv_buffer_size(RECEIVE_BUFFER);
+        let batches = UdpSocketState::new(UdpSockRef::from(&socket))?;
         let shared = Rc::new(Shared {
             socket,
+            batches,
+            outbox: Outbox::default(),
             epoch: Instant::now(),
             slots: RefCell::default(),
             memory,
             held: Cell::new(0),
+            spares: RefCell::default(),
             alarm: Cell::new(None),
             blocked: Cell::new(false),
             driver: Notify::new(),
@@ -104,7 +114,7 @@ impl Endpoint {
             others: RefCell::default(),
         });
         tokio::task::spawn_local(drive(Driving(Rc::clone(&shared))));
-        Endpoint(shared)
+        Ok(Endpoint(shared))
     }
 
     /// Takes the connections that peers open from now on, until the endpoint is dropped. The peer
@@ -291,7 +301,15 @@ impl Shared {
         let mut connection = slot.connection.borrow_mut();
         let others = self.held.get() - slot.held.get();
         connection.set_limit(self.memory.saturating_sub(others));
+        let mut spares = self.spares.borrow_mut();
+        connection.lend(&mut spares);
         let result = work(&mut connection);
+        if let Some(spare) = connection.reclaim()
+            && spares.len() < SPARES.0
+            && spare.capacity() <= SPARES.1
+        {
+            spares.push(spare);
+        }
         slot.held.set(connection.held());
         self.held.set(others + connection.held());
         result
@@ -300,15 +318,22 @@ impl Shared {
     /// Sends what a connection has to send; returns whether the alarm has moved.
     fn flush(&self, slot: &Slot) -> bool {
         let mut connection = slot.connection.borrow_mut();
+        let (socket, batches) = (&self.socket, &self.batches);
+        // What another connection has left there: an error is not about this one.
+        let mut flushed = !matches!(self.outbox.send(socket, batches), Ok(false));
         let mut error = None;
-        let flushed = connection.flush(self.now(), &mut |datagram| {
-            match self.socket.try_send_to(datagram, slot.peer) {
-                Err(refused) if refused.kind() == ErrorKind::WouldBlock => return false,
-                Err(refused) => error = Some(refused.kind()),
-                Ok(_) => {}
-            }
-            true
-        });
+        if flushed {
+            let mut took = |sent: io::Result<bool>| {
+                sent.unwrap_or_else(|refused| {
+                    error = Some(refused.kind());
+                    true
+                })
+            };
+            flushed = connection.flush(self.now(), &mut |datagram| {
+                took(self.outbox.put(socket, batches, datagram, slot.peer))
+            });
+            flushed &= took(self.outbox.send(socket, batches));
+        }
         // Later a datagram that could not be sent is one of those that get lost.
         if let Some(error) = error
             && !connection.is_connected()
@@ -412,7 +437,7 @@ impl Drop for Driving {
 
 async fn drive(driving: Driving) {
     let shared = &driving.0;
-    let mut buffer = vec![0; DATAGRAM].into_boxed_slice();
+    let mut receiver = Receiver::new();
     let mut touched: Vec<Rc<Slot>> = Vec::new();
     let mut sleep = pin!(tokio::time::sleep_until(shared.epoch));
     let mut armed = None;
@@ -437,17 +462,20 @@ async fn drive(driving: Driving) {
             }
             _ = shared.socket.readable() => {
                 let now = shared.now();
-                for _ in 0..BATCH {
-                    let (length, from) = match shared.socket.try_recv_from(&mut buffer) {
-                        Ok(received) => received,
+                let mut left = BATCH;
+                while left > 0 {
+                    let received = receiver.receive(&shared.socket, &shared.batches, |datagram, from| {
+                        if let Some(slot) = shared.deliver(datagram, from, now)
+                            && !slot.touched.replace(true)
+                        {
+                            touched.push(slot);
+                        }
+                    });
+                    match received {
+                        Ok(count) => left = left.saturating_sub(count.max(1)),
                         Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                         // Tells of an earlier datagram; the ones to come are not affected.
-                        Err(_) => continue,
-                    };
-                    if let Some(slot) = shared.deliver(&buffer[..length], from, now)
-                        && !slot.touched.replace(true)
-                    {
-                        touched.push(slot);
+                        Err(_) => left -= 1,
                     }
                 }
                 touched.iter().for_each(|slot| slot.wake());
@@ -492,7 +520,7 @@ mod tests {
         async fn bind(address: &str) -> (Endpoint, SocketAddr) {
             let socket = UdpSocket::bind(address).await.unwrap();
             let address = socket.local_addr().unwrap();
-            (Endpoint::new(socket, 4 * MIB), address)
+            (Endpoint::new(socket, 4 * MIB).unwrap(), address)
         }
 
         fn connections(&self) -> usize {

@@ -3,6 +3,7 @@
 //! Made for downloading: what arrives is acknowledged in batches, a connection has no timer of
 //! its own, and its memory is bounded whatever the peer sends.
 
+mod batch;
 mod congestion;
 #[doc(hidden)]
 pub mod connection;

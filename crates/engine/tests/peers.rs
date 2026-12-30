@@ -1025,7 +1025,7 @@ fn a_peer_is_not_greeted_over_two_ways_at_once() {
         let (listener, socket) = fronts::port(Ipv4Addr::LOCALHOST).await;
         let listener = listener.listen(16).unwrap();
         let address = listener.local_addr().unwrap();
-        let endpoint = Endpoint::new(socket, 1 << 20);
+        let endpoint = Endpoint::new(socket, 1 << 20).unwrap();
         let mut incoming = endpoint.listen();
         engine.add_peers(&hash, [address]);
         let (tcp, utp) = tokio::join!(listener.accept(), incoming.recv());
@@ -1206,7 +1206,7 @@ fn a_peer_waits_for_those_that_say_nothing() {
         let engine = engine(8 * PIECE);
         let (hash, us) = at_tracker(&engine, &film).await;
         let (peer, _) = seed(&film, Manner::default()).await;
-        let silent = Endpoint::new(UdpSocket::bind("127.0.0.1:0").await.unwrap(), 1 << 20);
+        let silent = Endpoint::new(UdpSocket::bind("127.0.0.1:0").await.unwrap(), 1 << 20).unwrap();
         let mut streams = Vec::new();
         for _ in 0..16 {
             streams.push(silent.connect(us).await.unwrap());
@@ -2038,13 +2038,13 @@ fn a_peer_that_is_here_already_is_not_answered() {
             while engine.status(&hash).unwrap().peers.connected == 0 {
                 sleep(Duration::from_millis(5)).await;
             }
-            let endpoint = Endpoint::new(udp, 1 << 20);
+            let endpoint = Endpoint::new(udp, 1 << 20).unwrap();
             assert!(call(&endpoint, us, hash).await.is_none(), "we called it");
             assert_eq!(engine.status(&hash).unwrap().peers.connected, 1);
 
             // One that called us first.
             let (_taken, udp) = fronts::port(Ipv4Addr::LOCALHOST).await;
-            let endpoint = Endpoint::new(udp, 1 << 20);
+            let endpoint = Endpoint::new(udp, 1 << 20).unwrap();
             let _theirs = call(&endpoint, us, hash).await.unwrap();
             while engine.status(&hash).unwrap().peers.connected == 1 {
                 sleep(Duration::from_millis(5)).await;
