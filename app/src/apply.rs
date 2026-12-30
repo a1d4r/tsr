@@ -179,7 +179,7 @@ pub fn apply(app: &Rc<App>, settings: &Settings, ready: Ready) {
         let (version, listen) = (env!("CARGO_PKG_VERSION"), settings.listen);
         tsr_engine::info!("tsr {version} serves http://{listen}");
         if let Some(tls) = &settings.tls {
-            tsr_engine::info!("and https://{}", tls.listen);
+            tsr_engine::info!("tsr {version} serves https://{}", tls.listen);
         }
     }
 }
