@@ -1146,7 +1146,7 @@ impl Torrent {
     }
 
     /// Whether there is more of it to store.
-    fn is_downloading(&self) -> bool {
+    pub fn is_downloading(&self) -> bool {
         self.storage.as_ref().is_some_and(|it| !it.is_whole())
     }
 
@@ -1732,6 +1732,40 @@ pub mod tests {
             drop(dht);
         };
         LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn trackers_that_fail_are_asked_soon_while_somebody_waits() {
+        let (shared, id) = torrent();
+        shared.configure(Limits {
+            dht: false,
+            ..Limits::default()
+        });
+        let site = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        shared.set_trackers(vec![format!("http://{}/a", site.local_addr().unwrap())]);
+        shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+        site.accept().await.unwrap();
+        let pauses = async |count| {
+            let mut pauses = Vec::new();
+            for _ in 0..count {
+                let start = tokio::time::Instant::now();
+                site.accept().await.unwrap();
+                pauses.push(start.elapsed().as_secs());
+            }
+            pauses
+        };
+        assert_eq!(pauses(4).await, [5, 10, 10, 10]);
+        let nowhere = std::path::PathBuf::from("nowhere");
+        let place = crate::storage::Place::Folder(nowhere.clone());
+        let storage = Storage::open(place, nowhere, Rc::default()).unwrap();
+        let reader = {
+            let mut state = shared.state.borrow_mut();
+            state.torrents.get_mut(&id).unwrap().storage = Some(Rc::new(storage));
+            state.cache.open(id, 0..PIECE, PIECE)
+        };
+        assert_eq!(pauses(2).await, [10, 10]);
+        shared.state.borrow_mut().cache.close(reader);
+        assert_eq!(pauses(3).await, [20, 40, 80]);
     }
 
     #[tokio::test]

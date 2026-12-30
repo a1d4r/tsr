@@ -115,7 +115,12 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
                 if let Some(torrent) = torrent.as_mut().filter(|_| refused) {
                     torrent.answer(&url, false);
                 }
-                let alone = torrent.is_some_and(|torrent| torrent.peers.is_empty());
+                let alone = torrent.as_ref().is_some_and(|it| it.peers.is_empty());
+                let stored = torrent.is_some_and(|torrent| torrent.is_downloading());
+                // Whoever waits at the screen is to see that the network is back.
+                if alone && (!stored || state.cache.readers(id).next().is_some()) {
+                    failures = failures.min(2);
+                }
                 pause(failures, alone)
             }
         };
