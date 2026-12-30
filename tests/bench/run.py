@@ -92,6 +92,7 @@ SCENARIOS = {
     "idle": (FAST, None, None, 60),
     "full": (FAST, "get", [], 62),
     "fullq": (FAST, "get", [], 0),
+    **{f"full-{modes}": ([*FAST, "-modes", modes], "get", [], 0) for modes in ("mse", "utp")},
     "full1": (["-peers", "1"], "get", [], 0),
     "paced": (FAST, "get", ["-rate", "5e6", "-len", str(330 * 10**6)], 0),
     "par4": (FAST, "get", GET4, 0),
