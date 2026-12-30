@@ -521,6 +521,11 @@ impl Reader {
                 self.reading = Some(storage.read(layout, bytes));
                 continue;
             };
+            // Else a second call after `Pending` would put an empty buffer over the spare one.
+            if self.given > 0 {
+                reading.spare.set(std::mem::take(&mut self.read));
+                self.given = 0;
+            }
             match reading.poll(cx) {
                 Poll::Pending => {
                     state.cache.watch(self.id, cx.waker());
