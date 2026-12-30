@@ -1,6 +1,8 @@
 mod access;
 mod api;
 mod config;
+#[cfg(test)]
+mod contract;
 mod file;
 mod files;
 mod library;
