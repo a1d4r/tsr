@@ -132,14 +132,15 @@ pub fn parse(
     // Others with such names are none of ours: Kubernetes has some for a service called `tsr`.
     let variable = |name: &str| {
         let name = format!("TSR_{}", name.to_ascii_uppercase());
+        let Some(value) = variable(&name) else {
+            return Ok(None);
+        };
+        let Ok(value) = value.into_string() else {
+            return Err(format!("{name} is not UTF-8"));
+        };
         // Compose files leave variables empty that nobody has set.
-        match variable(&name).filter(|value| !value.is_empty()) {
-            Some(value) => match value.into_string() {
-                Ok(value) => Ok(Some((name, value))),
-                Err(_) => Err(format!("{name} is not UTF-8")),
-            },
-            None => Ok(None),
-        }
+        let value = bare(&value);
+        Ok((!value.is_empty()).then(|| (name, value.to_string())))
     };
     for key in &KEYS {
         if !fixed.contains_key(key.name)
@@ -173,6 +174,14 @@ pub fn parse(
         allow_loopback,
         fixed,
     }))
+}
+
+/// Without the space around it and without the quotes that `docker run --env-file` and the lists in
+/// Compose files leave on.
+fn bare(text: &str) -> &str {
+    let text = text.trim();
+    let within = |quote| text.strip_prefix(quote)?.strip_suffix(quote);
+    within('"').or_else(|| within('\'')).unwrap_or(text)
 }
 
 #[cfg(test)]
@@ -276,6 +285,20 @@ mod tests {
         }
         let error = try_open("", &[("TSR_DHT", "maybe")]).err().unwrap();
         assert!(error.contains("TSR_DHT"), "{error}");
+        let variables = [
+            ("TSR_AUTH", "\"a:b\""),
+            ("TSR_CACHE", " 32\r\n"),
+            ("TSR_S3_PREFIX", "'films'"),
+            ("TSR_DHT", "''"),
+        ];
+        let Ok(Command::Run(options)) = read("", &variables) else {
+            panic!("the variables are refused");
+        };
+        let given = options.fixed.values().map(|(_, value)| value.clone());
+        assert_eq!(
+            given.collect::<Vec<_>>(),
+            ["a:b".into(), 32.into(), "films".into()]
+        );
     }
 
     #[test]
