@@ -15,7 +15,6 @@ use super::{
 };
 use crate::http::Connection;
 use crate::library::{Details, Library};
-use crate::settings::Invalid;
 use crate::{access, memory, status, viewed};
 
 /// A form with a torrent file of the largest size, and the rest of the form.
@@ -145,15 +144,8 @@ pub async fn settings(
     match done {
         Ok(()) => Ok(None),
         Err(failure) => {
-            let (status, Invalid { key, text }) = explain(failure);
-            refuse(
-                status,
-                if key.is_empty() {
-                    text
-                } else {
-                    format!("{key}: {text}")
-                },
-            )
+            let (status, invalid) = explain(failure);
+            refuse(status, invalid.to_string())
         }
     }
 }
