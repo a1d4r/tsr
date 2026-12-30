@@ -231,7 +231,7 @@ fn players_are_told_when_the_cache_is_too_small() {
         drop(player);
         sleep(Duration::from_secs(1)).await;
         assert_eq!(connected(), 2);
-        let limits = server.app.config.settings().limits();
+        let limits = server.app.config.settings().limits;
         server.engine.configure(Limits {
             cache: PIECE / 2,
             ..limits

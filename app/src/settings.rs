@@ -367,23 +367,9 @@ pub struct Settings {
     pub auth: Option<String>,
     /// Names to answer to without a password, besides those only a local network gives out.
     pub hosts: Vec<String>,
-    /// In bytes, and so are the next ones.
-    pub cache: u64,
-    /// The percentage of the cache for what is not watched yet.
-    pub read_ahead: u64,
-    /// Instead of that: the seconds of a film to keep.
-    pub time: Option<Time>,
+    pub limits: Limits,
+    /// In bytes.
     pub preload: u64,
-    pub download_limit: Option<u64>,
-    pub upload_limit: Option<u64>,
-    pub connections: u64,
-    /// In seconds.
-    pub disconnect_timeout: u64,
-    pub dht: bool,
-    pub pex: bool,
-    pub utp: bool,
-    pub encryption: Mode,
-    pub ipv6: Mode,
     /// None: those built in.
     pub trackers: Option<Vec<String>>,
     /// Where torrents are stored, from the root on.
@@ -423,8 +409,7 @@ impl Settings {
         let mode = |name| text(name).and_then(mode).unwrap_or_default();
         let address = |name| text(name).and_then(|text| text.parse::<SocketAddr>().ok());
         let limit = |name| number(values, name).map(|kib| kib << 10);
-        let mib = |name| number(values, name).unwrap_or(0) << 20;
-        let seconds = |name| number(values, name).unwrap_or(0) as u16;
+        let count = |name| number(values, name).unwrap_or(0);
 
         let listen = address("listen").ok_or_else(|| Invalid::new("listen", "is missing"))?;
         let tls = match (address("listen_tls"), text("cert"), text("key")) {
@@ -481,29 +466,31 @@ impl Settings {
             region: text("s3_region").unwrap_or("us-east-1").to_string(),
             prefix: owned("s3_prefix").trim_matches('/').to_string(),
         });
-        let cache = mib("cache");
+        let cache = count("cache") << 20;
         Ok(Settings {
             listen,
             tls,
             auth,
             hosts: list("hosts").unwrap_or_default(),
-            cache,
-            read_ahead: number(values, "read_ahead").unwrap_or(0),
-            time: is("by_time").then(|| Time {
-                ahead: seconds("seconds_ahead"),
-                behind: seconds("seconds_behind"),
-            }),
+            limits: Limits {
+                cache: cache as usize,
+                ahead: count("read_ahead") as u8,
+                time: is("by_time").then(|| Time {
+                    ahead: count("seconds_ahead") as u16,
+                    behind: count("seconds_behind") as u16,
+                }),
+                connections: count("connections") as usize,
+                idle: Duration::from_secs(count("disconnect_timeout")),
+                download: limit("download_limit"),
+                upload: limit("upload_limit"),
+                dht: is("dht"),
+                pex: is("pex"),
+                utp: is("utp"),
+                encryption: mode("encryption"),
+                ipv6: mode("ipv6"),
+            },
             // More would push out what was fetched first.
-            preload: mib("preload").min(cache),
-            download_limit: limit("download_limit"),
-            upload_limit: limit("upload_limit"),
-            connections: number(values, "connections").unwrap_or(0),
-            disconnect_timeout: number(values, "disconnect_timeout").unwrap_or(0),
-            dht: is("dht"),
-            pex: is("pex"),
-            utp: is("utp"),
-            encryption: mode("encryption"),
-            ipv6: mode("ipv6"),
+            preload: (count("preload") << 20).min(cache),
             trackers: list("trackers"),
             downloads,
             s3,
@@ -511,23 +498,6 @@ impl Settings {
             s3_secret_key: owned("s3_secret_key"),
             log: text("log").and_then(level).unwrap_or(Level::Info),
         })
-    }
-
-    pub fn limits(&self) -> Limits {
-        Limits {
-            cache: self.cache as usize,
-            ahead: self.read_ahead as u8,
-            time: self.time,
-            connections: self.connections as usize,
-            idle: Duration::from_secs(self.disconnect_timeout),
-            download: self.download_limit,
-            upload: self.upload_limit,
-            dht: self.dht,
-            pex: self.pex,
-            utp: self.utp,
-            encryption: self.encryption,
-            ipv6: self.ipv6,
-        }
     }
 
     /// The trackers asked about every torrent that is not private.

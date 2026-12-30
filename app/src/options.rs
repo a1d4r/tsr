@@ -240,8 +240,11 @@ mod tests {
         let config = open("", NOTHING);
         let settings = config.settings();
         assert_eq!(settings.listen.to_string(), "127.0.0.1:8090");
-        assert_eq!((settings.cache, settings.preload), (64 << 20, 32 << 20));
-        assert_eq!(settings.limits(), tsr_engine::Limits::default());
+        assert_eq!(
+            (settings.limits.cache, settings.preload),
+            (64 << 20, 32 << 20)
+        );
+        assert_eq!(settings.limits, tsr_engine::Limits::default());
         assert!(settings.trackers.is_none() && !config.allow_loopback);
         for line in [
             "--listen 0.0.0.0:80 --no-auth --cache 128 --allow-loopback --upload-limit 300 \
@@ -258,16 +261,18 @@ mod tests {
                 key: "k".into(),
             };
             assert_eq!(settings.tls, Some(tls));
-            assert_eq!(settings.cache, 128 << 20);
-            assert_eq!(settings.upload_limit, Some(300 << 10));
-            assert!(config.allow_loopback && !settings.dht && settings.pex);
+            assert_eq!(settings.limits.cache, 128 << 20);
+            assert_eq!(settings.limits.upload, Some(300 << 10));
+            assert!(config.allow_loopback && !settings.limits.dht && settings.limits.pex);
         }
-        let settings = open("--encryption off --ipv6=on", NOTHING).settings();
+        let limits = open("--encryption off --ipv6=on", NOTHING)
+            .settings()
+            .limits;
         assert_eq!(
-            (settings.encryption, settings.ipv6),
+            (limits.encryption, limits.ipv6),
             (Mode::Never, Mode::Always)
         );
-        let time = |line| open(line, NOTHING).settings().limits().time;
+        let time = |line| open(line, NOTHING).settings().limits.time;
         let (ahead, behind) = (60, 15);
         assert_eq!(time("--seconds-ahead 60"), None);
         assert_eq!(
@@ -293,7 +298,7 @@ mod tests {
         let settings = open("--cache 128", &variables).settings();
         assert_eq!(settings.listen.to_string(), "0.0.0.0:80");
         assert_eq!(settings.hosts, ["tv.example", "b.example"]);
-        assert_eq!(settings.cache, 128 << 20);
+        assert_eq!(settings.limits.cache, 128 << 20);
         for (line, variables, encryption) in [
             ("--force-encryption true", NOTHING, Mode::Always),
             ("", &[("TSR_FORCE_ENCRYPTION", "false")], Mode::Auto),
@@ -303,7 +308,10 @@ mod tests {
                 Mode::Never,
             ),
         ] {
-            assert_eq!(open(line, variables).settings().encryption, encryption);
+            assert_eq!(
+                open(line, variables).settings().limits.encryption,
+                encryption
+            );
         }
         let error = try_open("", &[("TSR_DHT", "maybe")]).err().unwrap();
         assert!(error.contains("TSR_DHT"), "{error}");
@@ -369,9 +377,12 @@ mod tests {
             ("TSR_S3_REGION", "default"),
         ];
         let settings = open("", &variables).settings();
-        assert_eq!((&settings.auth, settings.download_limit), (&None, None));
+        assert_eq!((&settings.auth, settings.limits.download), (&None, None));
         assert!(settings.trackers.is_none() && settings.hosts.is_empty());
-        assert_eq!((settings.cache, settings.preload), (64 << 20, 32 << 20));
+        assert_eq!(
+            (settings.limits.cache, settings.preload),
+            (64 << 20, 32 << 20)
+        );
         assert!(settings.downloads.ends_with("default"));
         let bucket = settings.s3.as_ref().unwrap();
         assert_eq!((&*bucket.name, &*bucket.region), ("default", "default"));

@@ -142,7 +142,7 @@ pub fn apply(app: &Rc<App>, settings: &Settings, ready: Ready) {
     if let Some(keys) = ready.keys {
         app.library.account.set_keys(keys);
     }
-    app.library.engine.configure(settings.limits());
+    app.library.engine.configure(settings.limits);
     let trackers = settings.trackers(app.config.allow_loopback);
     app.library.engine.set_trackers(trackers);
     if app.stopping.get() {
@@ -456,8 +456,8 @@ mod tests {
             );
             assert!(first.0.starts_with("HTTP/1.1 200") && second.0.starts_with("HTTP/1.1 200"));
             let settings = server.app.config.settings();
-            assert_eq!(settings.upload_limit, Some(5 << 10));
-            assert_eq!(settings.download_limit, Some(6 << 10));
+            assert_eq!(settings.limits.upload, Some(5 << 10));
+            assert_eq!(settings.limits.download, Some(6 << 10));
         });
     }
 
@@ -473,11 +473,11 @@ mod tests {
             let def = post("/settings", r#"{"action":"def"}"#);
             assert!(server.ask(def).await.0.starts_with("HTTP/1.1 200"));
             let config = &server.app.config;
-            assert_eq!(config.settings().connections, 50);
+            assert_eq!(config.settings().limits.connections, 50);
             assert_eq!(config.origin("connections"), "session");
             assert_eq!(config.origin("dht"), "default");
             change(&server, r#"{"reset":["connections"]}"#, 200).await;
-            assert_eq!(config.settings().connections, 60);
+            assert_eq!(config.settings().limits.connections, 60);
         });
     }
 

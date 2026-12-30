@@ -62,7 +62,12 @@ pub fn start(
     settings: &Settings,
 ) -> Option<JoinHandle<()>> {
     let info = &files.info;
-    let parts = parts(info, &info.files[file], settings.cache, settings.preload);
+    let parts = parts(
+        info,
+        &info.files[file],
+        settings.limits.cache as u64,
+        settings.preload,
+    );
     let preload = library.with(&hash, |entry| {
         if entry
             .preload

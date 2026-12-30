@@ -63,7 +63,7 @@ impl App {
         let ready = apply::prepare(&settings, |_| true, &Doors::default());
         let ready = ready.map_err(|error| error.to_string())?;
         let engine = Engine::new(tsr_engine::Config {
-            limits: settings.limits(),
+            limits: settings.limits,
             allow_loopback: config.allow_loopback,
             trackers: settings.trackers(config.allow_loopback),
         });
@@ -145,7 +145,8 @@ impl App {
         let set = changes.iter().filter(|(_, value)| *value != Value::Null);
         let is_changed = |name| set.clone().any(|(changed, _)| changed == name);
         let most = memory::most_cache();
-        if is_changed("cache") && new.cache > self.config.settings().cache && new.cache > most {
+        let (old, cache) = (self.config.settings().limits.cache, new.limits.cache);
+        if is_changed("cache") && cache > old && cache as u64 > most {
             let text = format!("there is memory for {} MiB at most", most >> 20);
             return Err(Invalid::new("cache", text));
         }
@@ -705,10 +706,13 @@ mod tests {
             assert!(server.ask(stranger).await.0.starts_with("HTTP/1.1 403"));
             assert!(server.ask(limit).await.0.starts_with("HTTP/1.1 200"));
             let settings = server.app.config.settings();
-            assert_eq!((settings.upload_limit, settings.cache), (None, 16 << 20));
+            assert_eq!(
+                (settings.limits.upload, settings.limits.cache),
+                (None, 16 << 20)
+            );
             let sets = sets("\"DisableUTP\":false", "\"DisableUTP\":true");
             assert!(server.ask(sets).await.0.starts_with("HTTP/1.1 200"));
-            assert!(!server.app.config.settings().utp);
+            assert!(!server.app.config.settings().limits.utp);
             let sets = |now| {
                 let mut body = String::new();
                 torrserver::settings(&server.app.config.settings()).write(&mut body);
@@ -718,18 +722,18 @@ mod tests {
             let encrypt = sets("\"ForceEncrypt\":true");
             let encrypt = encrypt.replace("\"ReaderReadAHead\":75", "\"ReaderReadAHead\":3 ");
             assert!(server.ask(encrypt).await.0.starts_with("HTTP/1.1 200"));
-            let settings = server.app.config.settings();
-            assert!(settings.encryption == tsr_engine::Mode::Always && !settings.utp);
-            assert_eq!(settings.read_ahead, 5);
-            assert_eq!(settings.ipv6, tsr_engine::Mode::Auto);
+            let limits = server.app.config.settings().limits;
+            assert!(limits.encryption == tsr_engine::Mode::Always && !limits.utp);
+            assert_eq!(limits.ahead, 5);
+            assert_eq!(limits.ipv6, tsr_engine::Mode::Auto);
             let body = r#"{"action":"set","sets":{"EnableIPv6":false}}"#;
             command(&server, "/settings", body).await;
-            let settings = server.app.config.settings();
-            assert_eq!(settings.ipv6, tsr_engine::Mode::Never);
+            let limits = server.app.config.settings().limits;
+            assert_eq!(limits.ipv6, tsr_engine::Mode::Never);
             let body = r#"{"action":"set","sets":{"PreloadCache":100}}"#;
             command(&server, "/settings", body).await;
             let settings = server.app.config.settings();
-            assert_eq!(settings.preload, settings.cache);
+            assert_eq!(settings.preload, settings.limits.cache as u64);
             let now = torrserver::settings(&settings);
             assert_eq!(number(&now, "PreloadCache"), 100);
             // One that nobody chose goes on being half of it, whatever that is.
@@ -743,13 +747,16 @@ mod tests {
             let body = r#"{"action":"set","sets":{"CacheSize":67108864}}"#;
             command(&server, "/settings", body).await;
             let settings = server.app.config.settings();
-            assert_eq!((settings.cache, settings.preload), (64 << 20, 32 << 20));
+            assert_eq!(
+                (settings.limits.cache, settings.preload),
+                (64 << 20, 32 << 20)
+            );
             let body = r#"{"action":"set","sets":{"CacheSize":1125899906842624}}"#;
             command(&server, "/settings", body).await;
             let most = memory::most_cache() >> 20 << 20;
-            assert_eq!(server.app.config.settings().cache, most);
+            assert_eq!(server.app.config.settings().limits.cache as u64, most);
             command(&server, "/settings", r#"{"action":"def"}"#).await;
-            assert!(server.app.config.settings().utp);
+            assert!(server.app.config.settings().limits.utp);
             let kept = std::fs::read_to_string(&file).unwrap();
             assert!(kept.contains("listen") && !kept.contains("limit"), "{kept}");
         });

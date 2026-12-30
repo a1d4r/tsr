@@ -12,16 +12,18 @@ use crate::status::member;
 /// What TorrServer's settings would be. Lampa takes a server without `CacheSize` for another
 /// program; TorrServe reads them all.
 pub fn settings(settings: &Settings) -> Value {
+    let limits = &settings.limits;
+    let cache = limits.cache as u64;
     let kib = |limit: Option<u64>| limit.unwrap_or(0) >> 10;
     let mut members = vec![
-        member("CacheSize", settings.cache),
-        member("ReaderReadAHead", settings.read_ahead),
-        member("PreloadCache", settings.preload * 100 / settings.cache),
+        member("CacheSize", cache),
+        member("ReaderReadAHead", u64::from(limits.ahead)),
+        member("PreloadCache", settings.preload * 100 / cache),
         member("RetrackersMode", 0),
-        member("TorrentDisconnectTimeout", settings.disconnect_timeout),
-        member("ConnectionsLimit", settings.connections),
-        member("DownloadRateLimit", kib(settings.download_limit)),
-        member("UploadRateLimit", kib(settings.upload_limit)),
+        member("TorrentDisconnectTimeout", limits.idle.as_secs()),
+        member("ConnectionsLimit", limits.connections as u64),
+        member("DownloadRateLimit", kib(limits.download)),
+        member("UploadRateLimit", kib(limits.upload)),
         member("PeersListenPort", 0),
         member("TorrentsSavePath", ""),
         member("FriendlyName", ""),
@@ -29,20 +31,20 @@ pub fn settings(settings: &Settings) -> Value {
     for (name, value) in [
         ("ResponsiveMode", true),
         ("DisableUPNP", true),
-        ("DisableUpload", settings.upload_limit == Some(0)),
+        ("DisableUpload", limits.upload == Some(0)),
         ("UseDisk", false),
         ("RemoveCacheOnDrop", false),
-        ("ForceEncrypt", settings.encryption == Mode::Always),
+        ("ForceEncrypt", limits.encryption == Mode::Always),
         ("EnableDebug", false),
         ("EnableDLNA", false),
         ("EnableBonjour", false),
         ("EnableRutorSearch", false),
         ("EnableTorznabSearch", false),
-        ("EnableIPv6", settings.ipv6 != Mode::Never),
+        ("EnableIPv6", limits.ipv6 != Mode::Never),
         ("DisableTCP", false),
-        ("DisableUTP", !settings.utp),
-        ("DisableDHT", !settings.dht),
-        ("DisablePEX", !settings.pex),
+        ("DisableUTP", !limits.utp),
+        ("DisableDHT", !limits.dht),
+        ("DisablePEX", !limits.pex),
         ("EnableLPD", false),
         ("LPDIPv6", false),
         ("ShowFSActiveTorr", false),
