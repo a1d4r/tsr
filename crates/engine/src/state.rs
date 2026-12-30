@@ -1119,7 +1119,7 @@ impl Torrent {
         let (known, connected) = (self.addresses.len(), self.peers.len());
         let why = match trouble {
             Trouble::Trackers => "no tracker answers",
-            Trouble::Nobody => "trackers name no peers",
+            Trouble::Nobody => "no peers are found",
             Trouble::Unreachable => "no peer lets us in",
             Trouble::Stalled => "the peers send nothing",
         };
