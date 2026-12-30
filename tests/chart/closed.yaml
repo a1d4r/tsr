@@ -1,0 +1,10 @@
+image: { tag: t }
+auth: { accounts: ["user:password", "other:password"] }
+config: { cache: 128, encryption: off, ipv6: "auto" }
+env:
+  - name: TSR_S3_SECRET_KEY
+    valueFrom: { secretKeyRef: { name: s3, key: secret } }
+persistence:
+  storageClass: fast
+  downloads: { nfs: { server: 192.0.2.1, path: /video } }
+service: { type: LoadBalancer }

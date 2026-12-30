@@ -111,13 +111,52 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: helm lint --strict deploy/helm --set auth.accounts=user:password
-      - name: Without a password, with a route
+      # After a change of the chart write the output anew: the difference is then seen in the pull request.
+      - name: Gives what is expected
         run: |
-          helm lint --strict deploy/helm --set auth.enabled=false --set config=null \
-            --set httpRoute.enabled=true --set 'httpRoute.parentRefs[0].name=gateway' \
-            --set 'httpRoute.hostnames[0]=tsr.example.com'
+          for values in tests/chart/*.yaml; do
+            helm lint --strict deploy/helm --values "$values"
+            helm template tsr deploy/helm --values "$values" | diff "${values%.yaml}.out" -
+          done
+      - name: Gives memory for the cache of the server, not of the file
+        run: |
+          helm template deploy/helm --set auth.accounts=user:password --set config.cache=20 \
+            --set 'env[0].name=TSR_CACHE,env[0].value=default' | grep 'memory: 192Mi'
       - name: Refuses to install without a password
         run: "! helm template deploy/helm"
       - name: Refuses to show a key in the ConfigMap
         run: "! helm template deploy/helm --set auth.accounts=user:password --set config.s3_secret_key=key"
+      - name: Has the version of the program
+        run: |
+          ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          grep -Fx "version: $ver" deploy/helm/Chart.yaml
+          grep -Fx "appVersion: \"$ver\"" deploy/helm/Chart.yaml
+      - run: dist/synology/test_build.py
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: deploy
+    env:
+      TSR_AUTH: user:password
+      TSR_CONNECTIONS: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: PUID=$(id -u) PGID=$(id -g) docker compose up --build --detach
+      - name: Variables count and changes are kept
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --user "$TSR_AUTH" \
+            --request PUT --header 'Content-Type: application/json' --data '{"cache":128}' \
+            http://127.0.0.1:8090/api/settings | tee /dev/stderr |
+            jq --exit-status '.settings | .connections.value == 60 and .downloads.value == "/data/downloads"'
+          grep 128 data/config.json
+      - name: Stops when told to
+        run: |
+          docker compose stop
+          test "$(docker compose ps --all --format '{{.ExitCode}}')" = 0
+      - if: failure()
+        run: docker compose logs

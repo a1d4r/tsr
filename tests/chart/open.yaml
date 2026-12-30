@@ -1,0 +1,9 @@
+image: { tag: t }
+auth: { enabled: false }
+config: null
+env:
+  - { name: TSR_CACHE, value: "256" }
+httpRoute:
+  enabled: true
+  parentRefs: [{ name: gateway }]
+  hostnames: [tsr.example.com]

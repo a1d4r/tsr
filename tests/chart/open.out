@@ -1,0 +1,147 @@
+---
+# Source: tsr/templates/pvc.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tsr
+  labels:
+    app.kubernetes.io/name: tsr
+    app.kubernetes.io/instance: tsr
+    app.kubernetes.io/version: "t"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    # The torrents and what was downloaded outlive "helm uninstall".
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+# Source: tsr/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: tsr
+  labels:
+    app.kubernetes.io/name: tsr
+    app.kubernetes.io/instance: tsr
+    app.kubernetes.io/version: "t"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: tsr
+    app.kubernetes.io/instance: tsr
+  ports:
+    - name: http
+      port: 8090
+      targetPort: http
+---
+# Source: tsr/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tsr
+  labels:
+    app.kubernetes.io/name: tsr
+    app.kubernetes.io/instance: tsr
+    app.kubernetes.io/version: "t"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  # Torrents and the cache belong to one process: a second one must never share /data.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tsr
+      app.kubernetes.io/instance: tsr
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tsr
+        app.kubernetes.io/instance: tsr
+        app.kubernetes.io/version: "t"
+        app.kubernetes.io/managed-by: Helm
+      annotations:
+        # The server watches neither of them: a change needs a new pod.
+        checksum/config: 74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b
+        checksum/auth: 09ed0283614778db145b9fa00a72e6aef9432f023bad3ddaec96f3b27c808c3c
+    spec:
+      automountServiceAccountToken: false
+      # Otherwise a service named tsr adds variables TSR_*, which are settings here.
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tsr
+          image: "ghcr.io/janeblower/tsr:t"
+          env:
+            - name: TSR_NO_AUTH
+              value: "true"
+            # Without a password the server answers only to names it knows.
+            - name: TSR_HOSTS
+              value: "tsr.example.com"
+            - name: TSR_CACHE
+              value: "256"
+          ports:
+            - name: http
+              containerPort: 8090
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            # With all connections taken the server answers 503, for as long as 90 s.
+            failureThreshold: 12
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 288Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: tsr
+---
+# Source: tsr/templates/httproute.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: tsr
+  labels:
+    app.kubernetes.io/name: tsr
+    app.kubernetes.io/instance: tsr
+    app.kubernetes.io/version: "t"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  parentRefs:
+    - name: gateway
+  hostnames:
+    - tsr.example.com
+  rules:
+    - backendRefs:
+        - name: tsr
+          port: 8090
+      # One response lasts as long as the film.
+      timeouts:
+        request: 0s
