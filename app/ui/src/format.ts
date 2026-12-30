@@ -14,7 +14,7 @@ export function size(bytes: number): string {
     value /= 1024;
     unit += 1;
   }
-  return `${number(value, unit > 0 && value < 99.95 ? 1 : 0)} ${UNITS[lang()][unit]}`;
+  return `${number(value, unit > 0 && value < 99.95 ? 1 : 0)}\u00a0${UNITS[lang()][unit]}`;
 }
 
 /** Bytes per second. */

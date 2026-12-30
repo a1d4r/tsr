@@ -201,16 +201,14 @@ type ChoicesProps<T> = {
   disabled?: boolean;
   /** What says elsewhere that the choice is wrong, by its id. */
   describedby?: string;
-  /** All of them say what they are. */
-  worded?: boolean;
   onValue: (value: T) => void;
 };
 
-/** One of a few, all in sight. Otherwise only the chosen one says what it is. */
+/** One of a few, all in sight. */
 export function Choices<T extends string | boolean>(props: ChoicesProps<T>): JSX.Element {
   return (
     <div
-      class={["choices", { worded: props.worded }]}
+      class="choices"
       role="radiogroup"
       aria-label={props.label}
       aria-invalid={props.describedby ? "true" : undefined}
@@ -222,8 +220,6 @@ export function Choices<T extends string | boolean>(props: ChoicesProps<T>): JSX
             type="button"
             role="radio"
             aria-checked={option().value === props.value ? "true" : "false"}
-            aria-label={option().label}
-            title={option().label}
             disabled={props.disabled}
             onClick={() => {
               if (option().value !== props.value) {
@@ -231,7 +227,7 @@ export function Choices<T extends string | boolean>(props: ChoicesProps<T>): JSX
               }
             }}
           >
-            <Show when={props.worded || option().value === props.value}>{option().label}</Show>
+            {option().label}
           </button>
         )}
       </For>

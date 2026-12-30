@@ -130,7 +130,7 @@ export function Details(props: { hash: string }): JSX.Element {
               <Show when={torrent().poster}>{(src) => <Poster src={src()} category={torrent().category} />}</Show>
               <div class="about">
                 <h1>{nameOf(torrent())}</h1>
-                <Show when={torrent().name && torrent().name !== nameOf(torrent())}>
+                <Show when={torrent().name && torrent().name !== nameOf(torrent()) && torrent().name !== props.hash}>
                   <p class="note">{torrent().name}</p>
                 </Show>
                 <p class="muted">{stateOf(torrent())}</p>
@@ -149,7 +149,14 @@ export function Details(props: { hash: string }): JSX.Element {
                 </Show>
                 <ErrorNote text={torrent().storage_error ?? ""} />
                 <p class="muted">
-                  {t().size} {size(torrent().torrent_size ?? 0)} · {t().added} {date(torrent().timestamp)}
+                  <Show when={torrent().torrent_size}>
+                    {(bytes) => (
+                      <>
+                        {t().size} {size(bytes())} ·{" "}
+                      </>
+                    )}
+                  </Show>
+                  {t().added} {date(torrent().timestamp)}
                 </p>
               </div>
               <Facts torrent={torrent()} />

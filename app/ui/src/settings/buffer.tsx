@@ -323,7 +323,6 @@ export function Buffer(props: { form: Form }): JSX.Element {
       >
         <div class="field">
           <Choices
-            worded
             label={t().buffer}
             options={[
               { value: true, label: t().byTime },

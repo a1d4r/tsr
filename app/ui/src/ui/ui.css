@@ -219,7 +219,7 @@ textarea.input {
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--edge);
-  border-radius: 1rem;
+  border-radius: 1.4rem;
   background: var(--sunk);
 }
 .choices button {
@@ -230,41 +230,29 @@ textarea.input {
   padding: 0;
   border: 0;
   border-radius: 0.7rem;
-  color: var(--accent-ink);
+  color: var(--ink);
   background: transparent;
   font-size: 0.85rem;
   font-weight: 600;
   cursor: pointer;
 }
 .choices button[aria-checked="true"] {
+  color: var(--accent-ink);
   background: var(--accent);
 }
-.choices button[aria-checked="false"]::before {
-  content: "";
-  width: 0.4rem;
-  height: 0.4rem;
-  border-radius: 50%;
-  background: var(--edge);
-}
-.choices.worded button {
+.long .choices button {
   width: auto;
   padding: 0 0.9rem;
-}
-.choices.worded button[aria-checked="false"] {
-  color: var(--ink);
-}
-.choices.worded button[aria-checked="false"]::before {
-  content: none;
 }
 .choices button:disabled {
   opacity: 0.5;
   cursor: default;
 }
-@media (max-width: 640px) {
+@media (max-width: 640px), (pointer: coarse) {
   .choices button {
     width: 3.1rem;
-    height: 1.75rem;
-    border-radius: 0.9rem;
+    height: 2.25rem;
+    border-radius: 1.2rem;
   }
 }
 
@@ -335,6 +323,7 @@ textarea.input {
   max-width: none;
   max-height: calc(100vh - 1.5rem);
   padding: 0;
+  scroll-padding-bottom: 4rem;
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius-large);
@@ -497,7 +486,6 @@ textarea.input {
     color: HighlightText !important;
     background: Highlight !important;
   }
-  .choices button[aria-checked="false"]::before,
   .switch input::before {
     forced-color-adjust: none;
     background: ButtonText !important;

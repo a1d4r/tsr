@@ -158,7 +158,7 @@ function AddDialog(): JSX.Element {
           <Button icon="file" disabled={busy()} onClick={() => picker?.click()}>
             {t().chooseFiles}
           </Button>
-          <span class="muted">{t().orDrop}</span>
+          <span class="muted drop">{t().orDrop}</span>
           <input
             ref={picker}
             type="file"

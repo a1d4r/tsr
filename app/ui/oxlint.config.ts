@@ -14,6 +14,8 @@ export default defineConfig({
     "react/refs": "off",
     "react/purity": "off",
     "react/rules-of-hooks": "off",
+    // Each spread takes the runtime for all of them along.
+    "react/jsx-props-no-spreading": "error",
     // Browsers of TV sets are older than these.
     "unicorn/prefer-at": "off",
     "unicorn/prefer-string-replace-all": "off",

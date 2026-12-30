@@ -115,7 +115,7 @@ export const t = dictionary(
     byFlag: (name: string) => `Задано флагом ${name} при запуске, здесь не меняется.`,
     byVariable: (name: string) => `Задано переменной ${name} при запуске, здесь не меняется.`,
 
-    changed: (count: number) => `Не сохранено: ${count}`,
+    changed: (count: number) => `Изменено: ${count}`,
     save: "Сохранить",
     cancel: "Отменить",
     saved: "Настройки сохранены",

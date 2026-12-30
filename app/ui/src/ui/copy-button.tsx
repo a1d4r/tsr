@@ -10,9 +10,14 @@ const SHOWN_MS = 2500;
 export function CopyButton(props: { text: string; children: string }): JSX.Element {
   const [answer, setAnswer] = createSignal<"copied" | "notCopied" | undefined>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let shown: HTMLSpanElement | undefined;
   const copy = async (): Promise<void> => {
     const copied = await copyText(props.text);
     clearTimeout(timer);
+    // What stands next to it stays in place.
+    if (shown) {
+      shown.style.minWidth = `${shown.getBoundingClientRect().width}px`;
+    }
     setAnswer(copied ? "copied" : "notCopied");
     timer = setTimeout(() => setAnswer(undefined), SHOWN_MS);
   };
@@ -22,7 +27,9 @@ export function CopyButton(props: { text: string; children: string }): JSX.Eleme
   };
   return (
     <Button icon={answer() === "copied" ? "check" : "copy"} onClick={() => void copy()}>
-      <span aria-live="polite">{label()}</span>
+      <span ref={shown} aria-live="polite">
+        {label()}
+      </span>
     </Button>
   );
 }

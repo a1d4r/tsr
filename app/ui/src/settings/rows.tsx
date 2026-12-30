@@ -132,7 +132,6 @@ export function Line(props: LineProps): JSX.Element {
           </button>
         </Show>
       </div>
-      {props.children}
       <Show when={props.reset}>
         {(label) => (
           <div class="reset">
@@ -140,6 +139,7 @@ export function Line(props: LineProps): JSX.Element {
           </div>
         )}
       </Show>
+      {props.children}
       <p id={id} class="hint note" hidden={!hinted()}>
         {props.hint}
       </p>

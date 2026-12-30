@@ -30,7 +30,7 @@ export function Card(props: CardProps): JSX.Element {
         <Show when={props.torrent.torrent_size && isDownload(props.torrent)}>
           <Progress value={stored(props.torrent)} label={stateOf(props.torrent)} />
         </Show>
-        <Show when={props.torrent.storage_error}>{(text) => <p class="note bad">{text()}</p>}</Show>
+        <Show when={props.torrent.storage_error}>{(text) => <p class="note bad">{text().replace(/^\/.*: /, "")}</p>}</Show>
       </div>
       <div class="now">
         <span class="state">{stateOf(props.torrent)}</span>
