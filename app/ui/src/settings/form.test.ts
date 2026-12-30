@@ -111,3 +111,16 @@ void test("less memory lowers a preload that it may change", () => {
   // The memory goes back to 128 of the start, and the file is not to change for that.
   assert.deepEqual([lowered(file, undefined), lowered(passing, undefined)], [undefined, 128]);
 });
+
+void test("a password taken off until a restart can be given back", () => {
+  const document = given(true);
+  document.settings.auth = { value: null, default: null, source: "session", config: { source: "env" } };
+  const form = createForm(() => document);
+  form.change("auth", undefined);
+  flush();
+  assert.equal(form.now("auth"), "***");
+  // It is what the start says of the password that keeps this out of the file.
+  form.change("no_auth", true);
+  flush();
+  assert.ok(form.isPassing("no_auth"));
+});

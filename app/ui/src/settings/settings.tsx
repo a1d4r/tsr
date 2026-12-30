@@ -169,9 +169,11 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
       refuse(found);
       return;
     }
+    // One may have been mended in another setting.
+    setErrors({});
     const warnings = dangers(form.saved, form.now, location, props.document.memory);
     // The one of the start is hidden as well, and looks the same.
-    if ("auth" in sent && sent.auth === undefined && form.now("auth") !== null) {
+    if ("auth" in sent && sent.auth === undefined && form.now("auth") === form.saved("auth")) {
       warnings.push(t().newPassword);
     }
     if (warnings.length > 0 && !(await confirm({ title: t().risky, text: warnings.join("\n"), action: t().save, danger: true }))) {
@@ -199,8 +201,8 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
       }
       props.onSaved(now);
       const { settings } = now;
-      const lasts = keysOf(sent).every((key) => settings[key].source !== "session");
-      const told = lasts ? t().saved : t().savedForNow;
+      const passing = keysOf(sent).map((key) => settings[key].source === "session");
+      const told = passing.every(Boolean) ? t().savedForNow : passing.some(Boolean) ? t().savedInPart : t().saved;
       setDone(told);
       leave(() => settle(made));
       notify(told);
@@ -216,7 +218,7 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
       <Tabs now={tab()} edited={edited} onChoose={(name) => show(name)} />
       <div class="panel" role="tabpanel" aria-label={t()[tab()]} ref={panel}>
         <Show when={!props.document.writable && tab() !== "about"}>
-          <p class="note warn">{t().readOnly(props.document.file)}</p>
+          <p class="note warn">{(props.document.reason === "denied" ? t().denied : t().readOnly)(props.document.file)}</p>
         </Show>
         <Switch>
           <Match when={tab() === "playback"}>

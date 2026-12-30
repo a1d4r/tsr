@@ -8,7 +8,7 @@ import { cameByKeys, focusable } from "../ui/focus.ts";
 import { Icon } from "../ui/icons.tsx";
 import { Lines } from "../ui/lines.tsx";
 import type { Form } from "./form.ts";
-import { errors, isFixedBy } from "./form.ts";
+import { errors, HIDDEN, isFixed, sourceAtStart } from "./form.ts";
 import { t } from "./text.ts";
 
 type NumberKey = "cache" | "preload" | "connections" | "disconnect_timeout" | "download_limit" | "upload_limit";
@@ -66,12 +66,15 @@ const isSecret = (name: SettingKey): boolean => name === "auth" || name === "s3_
 
 /** What sets it when the server starts, by its name; empty for a default. */
 export function originOf(form: Form, name: SettingKey): string {
-  const { config, source } = form.document().settings[name];
-  switch (config?.source ?? source) {
+  const { settings } = form.document();
+  const source = sourceAtStart(settings[name]);
+  // A password from there is what turns the work without one off.
+  const setter = name === "no_auth" && sourceAtStart(settings.auth) === source ? "auth" : name;
+  switch (source) {
     case "flag":
-      return `--${name.replace(/_/g, "-")}`;
+      return `--${setter.replace(/_/g, "-")}`;
     case "env":
-      return `TSR_${name.toUpperCase()}`;
+      return `TSR_${setter.toUpperCase()}`;
     case "file":
       return baseName(form.document().file);
     default:
@@ -81,10 +84,8 @@ export function originOf(form: Form, name: SettingKey): string {
 
 /** That a flag or a variable sets some of these, if so. */
 export function fixedText(form: Form, names: ReadonlyArray<SettingKey>): Array<string> {
-  const { settings } = form.document();
-  return names.flatMap((name) =>
-    isFixedBy(settings[name].config?.source ?? settings[name].source) ? [t().fixed(originOf(form, name))] : [],
-  );
+  const fixed = names.filter((name) => isFixed(form.document().settings[name]));
+  return fixed.length > 0 ? [t().fixed(fixed.map((name) => originOf(form, name)).join(", "))] : [];
 }
 
 /** What a restart brings back, and what sets it. */
@@ -101,9 +102,12 @@ export function canReset(form: Form, name: SettingKey): boolean {
   if (form.isPassing(name)) {
     return true;
   }
-  return name in all
-    ? all[name] !== null && all[name] !== undefined
-    : form.document().writable && form.document().settings[name].source === "file";
+  if (name in all) {
+    return all[name] !== null && all[name] !== undefined;
+  }
+  const { source } = form.document().settings[name];
+  // The field of a secret looks empty as it is: nothing else takes one off.
+  return source !== "default" && (isSecret(name) || (form.document().writable && source === "file"));
 }
 
 const idOf = (name: SettingKey): string => `wrong-${name}`;
@@ -288,9 +292,6 @@ export function TextRow(props: { form: Form; name: TextKey }): JSX.Element {
     </Row>
   );
 }
-
-// What the server says instead of a password.
-const HIDDEN = "***";
 
 export function HiddenRow(props: { form: Form; name: HiddenKey }): JSX.Element {
   const isHidden = (): boolean => props.form.now(props.name) === HIDDEN;

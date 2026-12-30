@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import type { SettingKey, SettingsChange, SettingsDocument, SettingSource } from "../types.ts";
+import type { Setting, SettingKey, SettingsChange, SettingsDocument } from "../types.ts";
 import type { Mistakes, Read } from "./rules.ts";
 
 export type Form = {
@@ -45,8 +45,18 @@ export function settle(sent: SettingsChange): void {
 const isKey = (name: string, sent: SettingsChange): name is SettingKey => name in sent;
 export const keysOf = (sent: SettingsChange): Array<SettingKey> => Object.keys(sent).filter((name) => isKey(name, sent));
 
+/** What the server says instead of a password. */
+export const HIDDEN = "***";
+
+/** Where it comes from when the server starts. */
+export const sourceAtStart = ({ source, config }: Setting<unknown>) => config?.source ?? source;
+
 /** Whether it was set at the start, and no file can change that. */
-export const isFixedBy = (source: SettingSource): boolean => source === "flag" || source === "env";
+export const isFixed = (setting: Setting<unknown>): boolean => ["flag", "env"].includes(sourceAtStart(setting));
+
+/** A password in the file, a flag or a variable: there is one, whatever is in force now. */
+const withHidden = (setting: Setting<string | null>): Setting<string | null> =>
+  setting.config ? { ...setting, config: { ...setting.config, value: HIDDEN } } : setting;
 
 const same = (one: unknown, other: unknown): boolean => JSON.stringify(one) === JSON.stringify(other);
 
@@ -64,7 +74,12 @@ export function createForm(document: () => SettingsDocument): Form {
     const all = document().settings;
     const half = Math.floor(cache() / 2);
     const value = all.preload.source === "default" ? half : all.preload.value;
-    return { ...all, preload: { ...all.preload, value, default: half } };
+    return {
+      ...all,
+      auth: withHidden(all.auth),
+      s3_secret_key: withHidden(all.s3_secret_key),
+      preload: { ...all.preload, value, default: half },
+    };
   };
   /** With the preload lowered to the memory. The edit itself stays: the memory may be typed digit by digit. */
   const lowered = (): SettingsChange => {
@@ -91,12 +106,13 @@ export function createForm(document: () => SettingsDocument): Form {
     return key in all ? (all[key] === undefined ? configOf(key) : (all[key] ?? defaultOf(key))) : saved(key);
   };
   const isPassing: Form["isPassing"] = (key) => {
-    const { source, config } = of(key);
     const all = edits();
     if (key in all) {
-      return all[key] !== undefined && (!document().writable || isFixedBy(config?.source ?? source));
+      // The server never writes that no password is needed over one given at the start.
+      const fixed = isFixed(of(key)) || (key === "no_auth" && isFixed(of("auth")));
+      return all[key] !== undefined && (!document().writable || fixed);
     }
-    return source === "session";
+    return of(key).source === "session";
   };
   const change: Form["change"] = (key, value) => {
     const { source } = of(key);
