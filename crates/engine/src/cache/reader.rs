@@ -87,12 +87,19 @@ impl Reader {
         self.doubled += u32::from(stalled && !self.stalled);
         self.stalled = stalled;
         if taken == 0 {
-            *still += 1;
+            // While it waits it is the swarm that is slow.
+            *still = if self.waiting.is_some() {
+                0
+            } else {
+                *still + 1
+            };
             return;
         }
-        // Players take in bursts: the seconds before one belong to it.
-        let span = std::mem::take(still) + 1;
-        if span <= PAUSE && self.waiting.is_none() {
+        // Players take in bursts: the seconds before one belong to it, but only a few of them, as
+        // it may have been a pause.
+        let still = std::mem::take(still);
+        let span = still.min(KNOWN) + 1;
+        if still < PAUSE && self.waiting.is_none() {
             let all = (*known + span).min(TERM);
             let new = span.min(all);
             let sum = *pace * u64::from(all - new) + taken / u64::from(span) * u64::from(new);

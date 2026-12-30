@@ -1212,6 +1212,28 @@ mod tests {
     }
 
     #[test]
+    fn a_short_pause_or_a_slow_swarm_hardly_changes_the_pace() {
+        const MIB: u64 = 1 << 20;
+        for waits in [false, true] {
+            let mut cache = cache(8 << 10, 8 << 10);
+            let reader = open(&mut cache, 0);
+            for second in 0..100 {
+                match second {
+                    50..95 if waits => cache.starve(reader, Instant::now()),
+                    50..95 => {}
+                    _ => {
+                        cache.advance(reader, MIB);
+                        cache.block_reader(reader, Instant::now());
+                    }
+                }
+                cache.measure();
+            }
+            let (pace, ..) = cache.reader(reader).unwrap().pace.unwrap();
+            assert!((MIB * 3 / 4..=MIB).contains(&pace), "{waits}: {pace}");
+        }
+    }
+
+    #[test]
     fn a_torrent_nobody_reads_makes_room_for_another() {
         let mut cache = cache(8, 4);
         let reader = open(&mut cache, 0);
