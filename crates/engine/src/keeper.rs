@@ -5,7 +5,7 @@ use std::io;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 use tsr_wire::torrent::Info;
 
 use crate::InfoHash;
@@ -44,7 +44,7 @@ pub async fn run(
         if storage.stored() > before {
             pause = PAUSE.0;
         }
-        sleep(pause).await;
+        storage.wait(pause).await;
         pause = (pause * 2).min(PAUSE.1);
     }
 }

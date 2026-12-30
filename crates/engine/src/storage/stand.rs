@@ -7,16 +7,18 @@ use std::future::poll_fn;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{LocalSet, spawn_local, yield_now};
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep};
 use tsr_wire::link::decode;
 use tsr_wire::torrent::{File, Info};
 use tsr_wire::xml;
 
 use super::{Account, Bucket, Delete, Keys, Layout, Place, Record, Storage};
+use crate::{Config, Engine, Limits, Source};
 
 const MIB: u64 = 1 << 20;
 
@@ -185,7 +187,7 @@ fn keys(access: &str) -> Keys {
 
 fn open(place: &Place, notes: &Path) -> (Rc<Account>, Rc<Storage>) {
     let account = Rc::<Account>::default();
-    account.keys.replace(keys("right"));
+    account.set_keys(keys("right"));
     let storage = Storage::open(place.clone(), notes.to_path_buf(), Rc::clone(&account));
     (account, Rc::new(storage.unwrap()))
 }
@@ -246,21 +248,21 @@ async fn a_torrent_is_stored_in_s3_goes_on_after_a_crash_and_is_read() {
         let notes = notes("s3");
         {
             let (account, storage) = open(&place, &notes);
-            account.keys.replace(keys("wrong"));
+            account.set_keys(keys("wrong"));
             let refused = storage.prepare(&info, &[0; 20]).await.err().unwrap();
             assert_eq!(refused.to_string(), "S3: InvalidAccessKeyId: No.");
-            account.keys.replace(keys("right"));
+            account.set_keys(keys("right"));
             let (layout, saved, _) = storage.prepare(&info, &[0; 20]).await.unwrap();
             assert_eq!(saved, [false; 4]);
             for unit in 0..2 {
                 assert!(storage.write(&layout, unit, source).await.unwrap());
             }
-            account.keys.replace(keys("wrong"));
+            account.set_keys(keys("wrong"));
             for unit in [0, 2] {
                 let refused = storage.write(&layout, unit, source).await.unwrap_err();
                 assert_eq!(refused.to_string(), "S3: InvalidAccessKeyId: No.");
             }
-            account.keys.replace(keys("right"));
+            account.set_keys(keys("right"));
             let half = |bytes: Range<u64>| source(bytes.clone()).filter(|_| bytes.end < 8 * MIB);
             assert!(!storage.write(&layout, 2, half).await.unwrap());
         }
@@ -420,6 +422,34 @@ async fn an_s3_that_says_nothing_is_an_error_after_a_minute() {
         assert!(error.to_string().ends_with(": no answer"), "{error}");
         assert_eq!(start.elapsed().as_secs(), 60);
         fs::remove_file(notes).unwrap();
+    };
+    LocalSet::new().run_until(test).await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn new_settings_end_a_wait() {
+    let test = async {
+        let (stand, place) = Stand::listen().await;
+        let engine = Engine::new(Config {
+            limits: Limits::default(),
+            allow_loopback: true,
+            trackers: Vec::new(),
+        });
+        let file = b"d4:infod6:lengthi5e4:name1:a12:piece lengthi16384e6:pieces20:\
+                     aaaaaaaaaaaaaaaaaaaaee";
+        let hash = engine.add(Source::File(file)).unwrap();
+        let notes = notes("s3-wait");
+        let (account, storage) = open(&place, &notes);
+        account.set_keys(keys("wrong"));
+        engine.store(&hash, Rc::clone(&storage));
+        sleep(Duration::from_secs(1)).await;
+        assert!(storage.error().is_some());
+        assert_eq!(stand.asked.take().len(), 1);
+        account.set_keys(keys("right"));
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(stand.asked.borrow().len(), 1);
+        engine.remove(&hash);
+        let _ = fs::remove_file(notes);
     };
     LocalSet::new().run_until(test).await;
 }

@@ -21,9 +21,9 @@ use std::time::Duration;
 use ring::digest;
 use sha1::{Digest, Sha1};
 use tokio::io::AsyncReadExt;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::{AbortHandle, spawn_blocking, spawn_local, yield_now};
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 use tsr_wire::bencode::{self, put_bytes, put_int};
 use tsr_wire::torrent::Info;
 
@@ -65,8 +65,17 @@ pub enum Place {
 #[derive(Default)]
 pub struct Account {
     pub keys: RefCell<Keys>,
+    /// The settings were changed: what has failed may work now.
+    changed: Notify,
     /// The names given out: an object is there only when all of it has come.
     names: RefCell<BTreeSet<String>>,
+}
+
+impl Account {
+    pub fn set_keys(&self, keys: Keys) {
+        self.keys.replace(keys);
+        self.changed.notify_waiters();
+    }
 }
 
 /// A torrent that is stored, or is to be.
@@ -375,6 +384,11 @@ impl Storage {
         if self.error.take().is_some() {
             crate::info!("{name:?} is stored again");
         }
+    }
+
+    /// Waits after an error, no longer than until the settings change.
+    pub async fn wait(&self, pause: Duration) {
+        let _ = timeout(pause, self.account.changed.notified()).await;
     }
 
     /// The file or the folder of the torrent, or where it is going to be.
