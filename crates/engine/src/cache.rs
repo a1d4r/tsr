@@ -5,6 +5,10 @@
 //! reader, pieces ready ahead of one included. Anything else is let in only while it fits whole.
 
 mod goal;
+mod pick;
+mod piece;
+mod plan;
+mod reader;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +28,10 @@ use crate::pool::{Pool, SLOT};
 use crate::quota::Quota;
 
 pub use goal::{Goal, pieces_of};
+use piece::{EMPTY, Piece, Slot, State, Trial};
+#[cfg(test)]
+use reader::PAUSE;
+use reader::Reader;
 
 pub type TorrentId = u32;
 pub type PeerId = u32;
@@ -31,33 +39,10 @@ pub type ReaderId = u64;
 
 const _: () = assert!(SLOT == BLOCK as usize);
 
-/// Kept behind a reader for a player that steps back a little.
-const BEHIND: u64 = 2 << 20;
-/// This much ahead of a reader is asked for before the start of the piece it has jumped into,
-/// which only the hash needs.
-const URGENT: u64 = 4 << 20;
 /// The end of a file, once read, is kept: containers have their index there and players return.
 const INDEX: u64 = 4 << 20;
-/// How long a player takes nothing before its connection may be closed for one that waits.
-const IDLE: Duration = Duration::from_secs(1);
-/// Bytes per second a reader is taken to need at least when blocks are asked for: it is not known
-/// what one that waits would.
-const RATE: u64 = 4 << 20;
-/// What a reader comes to within this time is urgent.
-const ZONE: Duration = Duration::from_secs(3);
-/// This part of the cache may hold pieces that are fetched only to be checked.
-const CHECKED: u32 = 4;
 /// Versions of the blocks of a wrong piece that are remembered, as many times all its blocks.
 const ATTEMPTS: usize = 4;
-/// Seconds the pace of a reader is averaged over, and after how many it is known.
-const TERM: u32 = 32;
-const KNOWN: u32 = 8;
-/// A client that takes nothing for so many seconds is paused, which says nothing of its pace.
-const PAUSE: u32 = 60;
-/// A window by time is for this much until the pace is known, and never for less than that: peers
-/// need something to be asked for.
-const UNKNOWN: u64 = 64 << 20;
-const FLOOR: u64 = 8 << 20;
 /// The most blocks handed to one write.
 pub const SLICES: usize = 64;
 
@@ -65,285 +50,6 @@ pub const SLICES: usize = 64;
 struct Key {
     torrent: TorrentId,
     piece: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum State {
-    Missing,
-    /// Requested from a peer.
-    Asked,
-    /// On its way from the peer `sender`: some of it may be here.
-    Filling,
-    /// Here, its piece not checked yet.
-    Here,
-    Verified,
-}
-
-#[derive(Clone, Copy)]
-struct Slot {
-    /// In the pool, from [`State::Filling`] on.
-    place: u32,
-    sender: PeerId,
-    state: State,
-    /// How many peers it is waited for from.
-    copies: u8,
-}
-
-const EMPTY: Slot = Slot {
-    place: u32::MAX,
-    sender: 0,
-    state: State::Missing,
-    copies: 0,
-};
-
-/// What is known of a piece whose hash was wrong. Who lied shows for certain only when it comes
-/// right; until then those who seem to are not asked for it.
-struct Trial {
-    /// The key of the prints, so that nobody can make two blocks with the same one.
-    seal: RandomState,
-    /// Every version of a block that came: its number, who sent it and its print.
-    versions: Vec<(u32, PeerId, u64)>,
-    suspects: Vec<PeerId>,
-    /// The only peer asked, after comparing versions was not enough: if the piece is wrong again,
-    /// it is known who lied.
-    only: Option<PeerId>,
-}
-
-impl Trial {
-    /// Takes note of a block. Says whether what the suspects sent is to be asked of others.
-    fn hear(&mut self, block: u32, peer: PeerId, data: &[u8]) -> bool {
-        let print = self.seal.hash_one(data);
-        let differs = |&(at, _, other): &(u32, PeerId, u64)| at == block && other != print;
-        let differs = self.versions.iter().any(differs);
-        self.versions.push((block, peer, print));
-        differs && self.suspect() || self.suspects.contains(&peer)
-    }
-
-    /// Suspects the fewest peers that explain all differences: first who takes part in most.
-    fn suspect(&mut self) -> bool {
-        let mut sorted = self.versions.clone();
-        sorted.sort_unstable();
-        let mut pairs = Vec::new();
-        for same in sorted.chunk_by(|a, b| a.0 == b.0) {
-            for (at, a) in same.iter().enumerate() {
-                let others = same[at + 1..].iter().filter(|b| a.2 != b.2);
-                pairs.extend(others.map(|b| (a.1, b.1)));
-            }
-        }
-        let mut suspects = Vec::new();
-        while !pairs.is_empty() {
-            let mut counts = BTreeMap::new();
-            for peer in pairs.iter().flat_map(|&(a, b)| [a, b]) {
-                *counts.entry(peer).or_insert(0) += 1;
-            }
-            let most = counts.values().max().copied();
-            let worst = counts.iter().filter(|&(_, count)| Some(*count) == most);
-            suspects.extend(worst.map(|(&peer, _)| peer));
-            pairs.retain(|(a, b)| !suspects.contains(a) && !suspects.contains(b));
-        }
-        let changed = suspects != self.suspects;
-        self.suspects = suspects;
-        changed
-    }
-
-    /// Who sent something else than what turned out to be right, which came last.
-    fn liars(mut self) -> Vec<PeerId> {
-        // Stable, so the versions of a block stay in the order they came in.
-        self.versions.sort_by_key(|&(block, ..)| block);
-        let mut liars = Vec::new();
-        for same in self.versions.chunk_by(|a, b| a.0 == b.0) {
-            let right = same[same.len() - 1].2;
-            liars.extend(same.iter().filter(|one| one.2 != right).map(|one| one.1));
-        }
-        liars.sort_unstable();
-        liars.dedup();
-        liars
-    }
-}
-
-struct Piece {
-    /// Differs for every life of a piece: what was asked for an earlier one is told by it.
-    generation: u64,
-    blocks: Box<[Slot]>,
-    /// How many blocks are [`State::Missing`], and the first that may be.
-    missing: u32,
-    first: u32,
-    /// How many blocks have a slot.
-    held: u32,
-    hasher: Sha1,
-    hashed: u32,
-    /// Every block is here or to come. A piece is closed when its hash has matched, or when only
-    /// what was read of it is worth keeping; from then on blocks may be let go.
-    open: bool,
-    /// When some of it was first given to a reader unchecked, as a number of [`Cache::last`].
-    given: Option<u64>,
-    trial: Option<Box<Trial>>,
-}
-
-impl Piece {
-    fn new(generation: u64, blocks: u32) -> Piece {
-        Piece {
-            generation,
-            blocks: vec![EMPTY; blocks as usize].into_boxed_slice(),
-            missing: blocks,
-            first: 0,
-            held: 0,
-            hasher: Sha1::new(),
-            hashed: 0,
-            open: true,
-            given: None,
-            trial: None,
-        }
-    }
-
-    /// Whether this peer is one to ask for it.
-    fn trusts(&self, peer: PeerId) -> bool {
-        self.trial.as_ref().is_none_or(|trial| match trial.only {
-            Some(only) => only == peer,
-            None => !trial.suspects.contains(&peer),
-        })
-    }
-
-    /// Whether a block may be given to a reader. What was wrong once is given only when checked.
-    fn may_give(&self, slot: &Slot) -> bool {
-        match slot.state {
-            State::Verified => true,
-            State::Here => self.trial.is_none(),
-            _ => false,
-        }
-    }
-
-    fn len(&self) -> u32 {
-        self.blocks.len() as u32
-    }
-
-    /// The slots the piece may come to take.
-    fn reserved(&self) -> u32 {
-        match self.open {
-            true => self.len(),
-            false => self.held,
-        }
-    }
-
-    fn is_verified(&self) -> bool {
-        let left = |slot: &&Slot| slot.state != State::Missing;
-        let first = self.blocks.iter().find(left);
-        !self.open && first.is_some_and(|slot| slot.state == State::Verified)
-    }
-
-    /// Whether all of it is here and right.
-    fn is_whole(&self) -> bool {
-        self.missing == 0 && self.is_verified()
-    }
-
-    fn free(&mut self, block: usize, pool: &mut Pool) {
-        let slot = std::mem::replace(&mut self.blocks[block], EMPTY);
-        if slot.place != u32::MAX {
-            pool.give(slot.place);
-            self.held -= 1;
-        }
-        if slot.state != State::Missing {
-            self.missing += 1;
-        }
-        self.first = self.first.min(block as u32);
-    }
-
-    /// Frees the unchecked blocks that `which` peers sent, and says which blocks that were.
-    fn purge(&mut self, which: impl Fn(PeerId) -> bool, pool: &mut Pool) -> Vec<u32> {
-        let mut purged = Vec::new();
-        for block in 0..self.blocks.len() {
-            let slot = self.blocks[block];
-            if slot.state == State::Here && which(slot.sender) {
-                self.free(block, pool);
-                purged.push(block as u32);
-            }
-        }
-        if purged.first().is_some_and(|&first| first < self.hashed) {
-            self.hasher = Sha1::new();
-            self.hashed = 0;
-        }
-        purged
-    }
-}
-
-struct Reader {
-    id: ReaderId,
-    torrent: TorrentId,
-    pos: u64,
-    end: u64,
-    /// Where the file ends, whatever the reader was asked for.
-    file_end: u64,
-    /// The start and end of its window, as last computed.
-    window: Range<u64>,
-    /// Where the windows were last computed for it.
-    planned: u64,
-    /// It wants data that is not here, since then.
-    waiting: Option<Instant>,
-    /// Its client takes no data, since then.
-    blocked: Option<Instant>,
-    /// Pieces it was given parts of before they were checked, with their generations and the
-    /// first block given.
-    unchecked: Vec<(u32, u64, u32)>,
-    /// Bytes per second it takes, and where it was when that was last measured.
-    rate: u64,
-    measured: u64,
-    /// Bytes per second of the film, over how many seconds that was seen, and for how many its
-    /// client has taken nothing. `None` until the client once had enough: before that it fills
-    /// itself as fast as it can.
-    pace: Option<(u64, u32, u32)>,
-    /// It had to wait in the last second, and how often its window by time was doubled for that.
-    stalled: bool,
-    doubled: u32,
-    waker: Option<Waker>,
-    closed: bool,
-}
-
-impl Reader {
-    /// Notes how much it took in a second.
-    fn pace(&mut self, taken: u64) {
-        let Some((pace, known, still)) = &mut self.pace else {
-            self.pace = self.blocked.map(|_| (0, 0, 0));
-            return;
-        };
-        let stalled = *known >= KNOWN && self.waiting.is_some();
-        self.doubled += u32::from(stalled && !self.stalled);
-        self.stalled = stalled;
-        if taken == 0 {
-            *still += 1;
-            return;
-        }
-        // Players take in bursts: the seconds before one belong to it.
-        let span = std::mem::take(still) + 1;
-        if span <= PAUSE && self.waiting.is_none() {
-            let all = (*known + span).min(TERM);
-            let new = span.min(all);
-            let sum = *pace * u64::from(all - new) + taken / u64::from(span) * u64::from(new);
-            (*pace, *known) = (sum / u64::from(all), all);
-        }
-    }
-
-    /// Whether it still wants something.
-    fn is_open(&self) -> bool {
-        !self.closed && self.pos < self.end
-    }
-
-    /// How soon it comes to a place in the torrent.
-    fn reaches(&self, at: u64) -> Duration {
-        let rate = self.rate.max(RATE);
-        Duration::from_millis(at.saturating_sub(self.pos).saturating_mul(1000) / rate)
-    }
-
-    /// How far it comes in a time.
-    fn covers(&self, time: Duration) -> u64 {
-        let rate = self.rate.max(RATE);
-        rate.saturating_mul(time.as_millis() as u64) / 1000
-    }
-
-    fn wake(&mut self) {
-        if let Some(waker) = self.waker.take() {
-            waker.wake();
-        }
-    }
 }
 
 struct Contents {
@@ -455,6 +161,12 @@ pub struct Cache {
     pub time: Option<Time>,
 }
 
+/// The length of a block of the piece with these bytes: the last may be shorter.
+fn length_of(piece: &Range<u64>, block: u32) -> usize {
+    let start = u64::from(block) * u64::from(BLOCK);
+    (piece.end - piece.start - start).min(BLOCK.into()) as usize
+}
+
 fn slots(bytes: usize) -> u32 {
     u32::try_from(bytes / SLOT).unwrap_or(u32::MAX)
 }
@@ -528,8 +240,7 @@ impl Cache {
     pub fn remove(&mut self, torrent: TorrentId) {
         for reader in &mut self.readers {
             if reader.torrent == torrent {
-                reader.closed = true;
-                reader.wake();
+                reader.shut();
             }
         }
         for key in self.keys(torrent) {
@@ -583,25 +294,8 @@ impl Cache {
             piece: (range.start / self.piece_length(torrent)) as u32,
         };
         self.shift.jumped |= !self.reads(key);
-        self.readers.push(Reader {
-            id: self.last,
-            torrent,
-            pos: range.start,
-            end: range.end,
-            file_end,
-            window: range.start..range.start,
-            planned: range.start,
-            waiting: None,
-            blocked: None,
-            unchecked: Vec::new(),
-            rate: RATE,
-            measured: range.start,
-            pace: None,
-            stalled: false,
-            doubled: 0,
-            waker: None,
-            closed: false,
-        });
+        let reader = Reader::new(self.last, torrent, range, file_end);
+        self.readers.push(reader);
         self.last
     }
 
@@ -724,606 +418,6 @@ impl Cache {
         start..(start + u64::from(info.piece_length)).min(info.length)
     }
 
-    /// Gives every reader its share of the cache as a window and decides which pieces are in it.
-    pub fn plan(&mut self, now: Instant) -> Shift {
-        let beside = self.beside();
-        let unused = self.share(beside);
-        self.doubt();
-        self.keep((beside + unused).min(self.limit / 2).max(beside));
-        self.drop_unfinished();
-        let mut victims = None;
-        self.admit_current(&mut victims, now);
-        self.awaited = self.awaited();
-        self.admit_ahead(&mut victims);
-        self.awaited = 0;
-        self.admit_kept(&mut victims);
-        if self.time.is_some() {
-            self.leave();
-        }
-        std::mem::take(&mut self.shift)
-    }
-
-    /// How much of its share a reader needs, and how much of that is for what it has passed.
-    fn portion(&self, reader: &Reader, share: u64) -> (u64, u64) {
-        let Some(time) = self.time else {
-            return (share, share * u64::from(100 - self.ahead.min(100)) / 100);
-        };
-        let (behind, all) = (u64::from(time.behind), u64::from(time.ahead + time.behind));
-        let least = FLOOR.max(2 * self.piece_length(reader.torrent));
-        let wanted = match reader.pace {
-            Some((pace, known, _)) if known >= KNOWN => pace
-                .saturating_mul(all)
-                .saturating_mul(1 << reader.doubled.min(16)),
-            _ => UNKNOWN,
-        };
-        let wanted = wanted.max(least).min(share);
-        (wanted, wanted / all.max(1) * behind)
-    }
-
-    /// Lets go of what lies outside the windows: behind them, and ahead where nothing leads to it.
-    /// What was fetched ahead of a reader stays when its window shrinks.
-    fn leave(&mut self) {
-        let mut near: Vec<Range<Key>> = Vec::new();
-        for reader in self.readers.iter().filter(|reader| reader.is_open()) {
-            let torrent = reader.torrent;
-            let key = |piece| Key { torrent, piece };
-            // One without a pace may fetch for those to come.
-            let mut pieces = 0..u32::MAX;
-            if reader.pace.is_some() {
-                let window = reader.pos..reader.window.end.max(reader.pos + 1);
-                pieces = pieces_of(&window, self.piece_length(torrent));
-                while self.pieces.contains_key(&key(pieces.end)) {
-                    pieces.end += 1;
-                }
-            }
-            near.push(key(pieces.start)..key(pieces.end));
-        }
-        let read = |key: &Key| self.of(key.torrent).next().is_some();
-        let closed = self.pieces.iter().filter(|(_, piece)| !piece.open);
-        let left: Vec<Key> = closed
-            .map(|(&key, _)| key)
-            .filter(|key| read(key) && !near.iter().any(|near| near.contains(key)))
-            .collect();
-        for key in left {
-            self.trim_piece(key);
-        }
-    }
-
-    /// How much of what a reader has passed is kept, out of its share: no more than there is, so
-    /// that the start of a film and a jump ahead leave all of it for what comes. The piece being
-    /// read and the next one always have their place. What is stored needs none.
-    fn passed(&self, reader: &Reader, share: u64) -> u64 {
-        let length = self.piece_length(reader.torrent);
-        let (share, most) = self.portion(reader, share);
-        let most = most.min(share.saturating_sub(2 * length));
-        if self.reads(self.current(reader)) {
-            return 0;
-        }
-        let mut start = reader.pos / length * length;
-        while reader.pos - start < most && start > 0 {
-            let torrent = reader.torrent;
-            let key = Key {
-                torrent,
-                piece: (start / length) as u32 - 1,
-            };
-            let piece = self.pieces.get(&key).filter(|_| !self.reads(key));
-            let Some(piece) = piece.filter(|piece| piece.is_verified()) else {
-                break;
-            };
-            // Of the oldest only the end may be left.
-            let blocks = piece.blocks.iter().rev();
-            let here = blocks.take_while(|slot| slot.state == State::Verified);
-            let here = here.count() as u64 * u64::from(BLOCK);
-            start -= here.min(length);
-            if here < length {
-                break;
-            }
-        }
-        most.min(reader.pos - start)
-    }
-
-    /// Splits the cache evenly, but for the slots `beside`; what a reader near its end does not need
-    /// goes to the others. Says how many slots are left then.
-    fn share(&mut self, beside: u32) -> u32 {
-        let all = u64::from(self.limit - beside) * SLOT as u64;
-        let mut left = all;
-        let open = self.readers.iter().enumerate();
-        let open = open.filter(|(_, reader)| reader.is_open());
-        let share = all / (open.clone().count() as u64).max(1);
-        let mut open: Vec<(u64, usize, u64)> = open
-            .map(|(index, reader)| {
-                let passed = self.passed(reader, share);
-                let wanted = self.portion(reader, all).0 - passed;
-                (self.lacking(reader, all).min(wanted), index, passed)
-            })
-            .collect();
-        open.sort_unstable();
-        let count = open.len() as u64;
-        for (at, (lacking, index, passed)) in (0..).zip(open) {
-            let share = left / (count - at);
-            let ahead = (share - passed).min(lacking);
-            left -= ahead + passed;
-            let end = self.reach(&self.readers[index], ahead, all);
-            let behind = passed.max(BEHIND.min(share / 8));
-            let reader = &mut self.readers[index];
-            reader.window = reader.pos.saturating_sub(behind)..end;
-            reader.planned = reader.pos;
-        }
-        (left / SLOT as u64) as u32
-    }
-
-    /// Whether a reader comes to a piece.
-    fn is_ahead(&self, key: Key) -> bool {
-        let span = self.span(key);
-        self.of(key.torrent)
-            .any(|reader| reader.pos < span.end && span.start < reader.window.end)
-    }
-
-    /// Chooses the doubtful pieces worth finishing, the oldest first: one that comes to its end
-    /// tells more than several that do not.
-    fn doubt(&mut self) {
-        let mut doubtful: Vec<(u64, Key, u32)> = self
-            .pieces
-            .iter()
-            .filter(|(_, piece)| piece.open)
-            .filter_map(|(&key, piece)| Some((piece.given?, key, piece.reserved())))
-            .filter(|&(_, key, _)| !self.is_ahead(key))
-            .collect();
-        doubtful.sort_unstable();
-        let mut left = self.limit / CHECKED;
-        doubtful.retain(|&(.., slots)| {
-            let fits = slots <= left;
-            left -= if fits { slots } else { 0 };
-            fits
-        });
-        self.doubtful = doubtful.into_iter().map(|(_, key, _)| key).collect();
-    }
-
-    /// Lets go of unfinished pieces no reader will come to, unless they are to be checked or all
-    /// of them is on its way: then what a reader was given of it can still be checked.
-    fn drop_unfinished(&mut self) {
-        let useless: Vec<Key> = self
-            .pieces
-            .iter()
-            .filter(|&(&key, piece)| {
-                let span = self.span(key);
-                let mut readers = self.of(key.torrent).peekable();
-                piece.open
-                    && !self.doubtful.contains(&key)
-                    && !self.kept.contains(&key)
-                    && readers.peek().is_some()
-                    && !readers.any(|reader| {
-                        let ahead = reader.pos < span.end;
-                        let near = span.start < reader.window.end && reader.window.start < span.end;
-                        near && (ahead || piece.missing == 0)
-                    })
-            })
-            .map(|(&key, _)| key)
-            .collect();
-        for key in useless {
-            match self.has_index(key) {
-                true => self.shut(key),
-                false => self.evict(key),
-            }
-        }
-    }
-
-    /// Keeps of an unfinished piece what is here of the index. Requests for the rest are void.
-    fn shut(&mut self, key: Key) {
-        self.last += 1;
-        if let Some(piece) = self.pieces.get_mut(&key) {
-            self.shift.dropped = true;
-            self.reserved -= piece.reserved();
-            piece.open = false;
-            piece.given = None;
-            piece.generation = self.last;
-            for block in 0..piece.blocks.len() {
-                if matches!(piece.blocks[block].state, State::Asked | State::Filling) {
-                    piece.free(block, &mut self.pool);
-                }
-            }
-            self.reserved += piece.reserved();
-        }
-        self.trim_piece(key);
-    }
-
-    fn of(&self, torrent: TorrentId) -> impl Iterator<Item = &Reader> {
-        self.readers
-            .iter()
-            .filter(move |reader| reader.torrent == torrent && reader.is_open())
-    }
-
-    /// Finds a place for the pieces under the readers, the one waiting longest first.
-    fn admit_current(&mut self, victims: &mut Option<Vec<Key>>, now: Instant) {
-        let mut order: Vec<(bool, Option<Instant>, ReaderId)> = self
-            .readers
-            .iter()
-            .filter(|reader| reader.is_open())
-            .map(|reader| (reader.waiting.is_none(), reader.waiting, reader.id))
-            .collect();
-        order.sort_unstable();
-        for (_, waiting, id) in order {
-            let Some(reader) = self.reader(id).filter(|reader| reader.is_open()) else {
-                continue;
-            };
-            let key = self.current(reader);
-            let ahead = reader.pos..reader.window.end;
-            if self.need(key, &ahead) == 0 {
-                continue;
-            }
-            self.make_room(key, &ahead, victims);
-            let long = waiting.is_some_and(|since| now.saturating_duration_since(since) >= IDLE);
-            while !self.room(key, &ahead) {
-                // Nothing is given up for a piece that would not fit even so.
-                if self.under_readers() + self.need(key, &ahead) > self.limit {
-                    if waiting.is_none() || !self.close_idle(key, now) {
-                        break;
-                    }
-                } else if let Some(victim) = self.farthest(key, long) {
-                    self.evict(victim);
-                } else {
-                    break;
-                }
-            }
-            if self.room(key, &ahead) {
-                self.admit(key);
-                if let Some(reader) = self.reader_mut(id) {
-                    reader.wake();
-                }
-            }
-        }
-    }
-
-    /// Fills the windows, the readers taking turns.
-    fn admit_ahead(&mut self, victims: &mut Option<Vec<Key>>) {
-        let mut open: Vec<(TorrentId, u64, Range<u64>)> = self
-            .readers
-            .iter()
-            .filter(|reader| reader.is_open())
-            .map(|reader| {
-                let length = self.piece_length(reader.torrent);
-                let ahead = reader.pos..reader.window.end;
-                (reader.torrent, reader.pos / length, ahead)
-            })
-            .collect();
-        while !open.is_empty() {
-            open.retain_mut(|(torrent, at, ahead)| {
-                *at += 1;
-                if *at * self.piece_length(*torrent) >= ahead.end {
-                    return false;
-                }
-                let key = Key {
-                    torrent: *torrent,
-                    piece: *at as u32,
-                };
-                if self.need(key, ahead) > 0 {
-                    if self.kept.contains(&key) && !self.pieces.contains_key(&key) {
-                        self.awaited -= self.slots_of(key);
-                    }
-                    self.make_room(key, ahead, victims);
-                    if !self.room(key, ahead) {
-                        return false;
-                    }
-                    self.admit(key);
-                }
-                true
-            });
-        }
-    }
-
-    /// How many more slots it takes to have what a reader wants of a piece.
-    fn need(&self, key: Key, wanted: &Range<u64>) -> u32 {
-        if self.reads(key) {
-            return 0;
-        }
-        let Some(piece) = self.pieces.get(&key) else {
-            return (self.span(key).end - self.span(key).start).div_ceil(BLOCK.into()) as u32;
-        };
-        if piece.open {
-            return 0;
-        }
-        if !piece.is_verified() {
-            return piece.len() - piece.held;
-        }
-        if piece.missing == 0 {
-            return 0;
-        }
-        let start = self.span(key).start;
-        let gone = piece.blocks.iter().zip(0u64..).any(|(slot, at)| {
-            let at = start + at * u64::from(BLOCK);
-            slot.state == State::Missing && at < wanted.end && wanted.start < at + u64::from(BLOCK)
-        });
-        match gone {
-            true => piece.len() - piece.held,
-            false => 0,
-        }
-    }
-
-    /// Whether there is room for what a reader wants of a piece.
-    fn room(&self, key: Key, wanted: &Range<u64>) -> bool {
-        self.limit - self.reserved >= self.need(key, wanted) + self.awaited
-    }
-
-    /// Starts a piece, or starts it over around the blocks that are left of it.
-    fn admit(&mut self, key: Key) {
-        self.last += 1;
-        let generation = self.last;
-        let blocks = self.need(key, &(0..0));
-        let piece = self
-            .pieces
-            .entry(key)
-            .or_insert_with(|| Piece::new(generation, blocks));
-        if !piece.open {
-            self.reserved -= piece.held;
-            piece.open = true;
-            piece.generation = generation;
-            piece.hasher = Sha1::new();
-            piece.hashed = 0;
-        }
-        self.reserved += piece.reserved();
-        self.shift.added = true;
-        debug_assert!(self.reserved <= self.limit);
-    }
-
-    /// Frees what lies outside every window, the farthest first, until there is room for a piece
-    /// or nothing is left out there. Some of the piece itself may go.
-    fn make_room(&mut self, key: Key, wanted: &Range<u64>, victims: &mut Option<Vec<Key>>) {
-        while !self.room(key, wanted) {
-            let victims = victims.get_or_insert_with(|| {
-                let mut outside: Vec<(Reverse<bool>, bool, u64, Key)> = self
-                    .pieces
-                    .iter()
-                    .filter(|(key, _)| !self.doubtful.contains(key) && !self.kept.contains(key))
-                    .filter(|&(&key, _)| self.distance(key, true) > 0)
-                    .map(|(&key, _)| {
-                        let far = self.distance(key, true);
-                        let saved = !self.is_unsaved(key);
-                        (Reverse(self.has_index(key)), saved, far, key)
-                    })
-                    .collect();
-                outside.sort_unstable();
-                outside.into_iter().map(|(.., key)| key).collect()
-            });
-            let Some(key) = victims.pop() else {
-                self.trim();
-                return;
-            };
-            // Windows only shrink from here on, by readers closed; the list stays right.
-            match self.has_index(key) {
-                true => self.trim_piece(key),
-                false => self.evict(key),
-            }
-        }
-    }
-
-    fn has_index(&self, key: Key) -> bool {
-        let (span, index) = (self.span(key), &self.torrents[&key.torrent].index);
-        span.start < index.end && index.start < span.end && !self.reads(key)
-    }
-
-    /// How many bytes lie between a piece and the nearest window, or the nearest reader.
-    fn distance(&self, key: Key, window: bool) -> u64 {
-        // Readers take it from where it is stored.
-        if self.reads(key) {
-            return u64::MAX;
-        }
-        let span = self.span(key);
-        self.of(key.torrent)
-            .map(|reader| {
-                let near = match window {
-                    true => reader.window.clone(),
-                    false => reader.pos..reader.pos + 1,
-                };
-                // One more than the gap, so that touching is not the same as overlapping.
-                match (span.end <= near.start, near.end <= span.start) {
-                    (true, _) => near.start - span.end + 1,
-                    (_, true) => span.start - near.end + 1,
-                    _ => 0,
-                }
-            })
-            .min()
-            .unwrap_or(u64::MAX)
-    }
-
-    /// The slots of the pieces readers stand on.
-    fn under_readers(&self) -> u32 {
-        let open = self.readers.iter().filter(|reader| reader.is_open());
-        let mut keys: Vec<Key> = open.map(|reader| self.current(reader)).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let pieces = keys.iter().filter_map(|key| self.pieces.get(key));
-        pieces.map(Piece::reserved).sum()
-    }
-
-    /// The piece to give up for `wanted`: the farthest no reader stands on, an index last. What is
-    /// held to be stored only after a `long` wait.
-    fn farthest(&self, wanted: Key, long: bool) -> Option<Key> {
-        self.pieces
-            .keys()
-            .copied()
-            .filter(|&key| key != wanted && (long || !self.kept.contains(&key)))
-            .map(|key| self.far(key))
-            .filter(|&(.., distance, _)| distance > 0)
-            .max()
-            .map(|(.., key)| key)
-    }
-
-    /// The greatest is the first to be given up.
-    fn far(&self, key: Key) -> (bool, bool, u64, Key) {
-        let (index, saved) = (self.has_index(key), !self.is_unsaved(key));
-        (!index, saved, self.distance(key, false), key)
-    }
-
-    /// Closes the reader whose client has taken nothing for the longest.
-    fn close_idle(&mut self, wanted: Key, now: Instant) -> bool {
-        let idle = self
-            .readers
-            .iter()
-            .filter(|reader| reader.is_open() && self.current(reader) != wanted)
-            .filter(|reader| self.pieces.contains_key(&self.current(reader)))
-            .filter_map(|reader| Some((reader.blocked?, reader.id)))
-            .filter(|&(since, _)| now.saturating_duration_since(since) >= IDLE)
-            .min();
-        let Some(reader) = idle.and_then(|(_, id)| self.reader_mut(id)) else {
-            return false;
-        };
-        reader.closed = true;
-        reader.wake();
-        true
-    }
-
-    /// Frees the blocks of closed pieces that no window or index covers.
-    fn trim(&mut self) {
-        let closed = self.pieces.iter().filter(|(_, piece)| !piece.open);
-        let keys: Vec<Key> = closed.map(|(&key, _)| key).collect();
-        for key in keys {
-            self.trim_piece(key);
-        }
-    }
-
-    fn trim_piece(&mut self, key: Key) {
-        if self.kept.contains(&key) {
-            return;
-        }
-        let span = self.span(key);
-        let mut kept = vec![self.torrents[&key.torrent].index.clone()];
-        kept.extend(self.of(key.torrent).map(|reader| reader.window.clone()));
-        if kept
-            .iter()
-            .any(|kept| kept.start <= span.start && span.end <= kept.end)
-        {
-            return;
-        }
-        let Some(piece) = self.pieces.get_mut(&key).filter(|piece| !piece.open) else {
-            return;
-        };
-        let (held, whole) = (piece.held, piece.is_whole());
-        for block in 0..piece.blocks.len() {
-            let start = span.start + block as u64 * u64::from(BLOCK);
-            let covered =
-                |kept: &Range<u64>| start < kept.end && kept.start < start + u64::from(BLOCK);
-            if piece.blocks[block].state != State::Missing && !kept.iter().any(covered) {
-                piece.free(block, &mut self.pool);
-            }
-        }
-        if whole && piece.held < held {
-            self.lost.push((key.torrent, key.piece));
-        }
-        self.reserved -= held - piece.held;
-        if piece.held == 0 {
-            self.pieces.remove(&key);
-        }
-    }
-
-    /// The next block to request from `peer`, if it `may` be asked for that piece; that is told
-    /// whether the peer is trusted with it. Readers take turns by `turn`; each wants what is nearest
-    /// ahead of it, but for what it comes to sooner than `after`.
-    pub fn find(
-        &self,
-        torrent: TorrentId,
-        turn: usize,
-        peer: PeerId,
-        after: Duration,
-        may: impl Fn(u32, bool) -> bool,
-    ) -> Option<Found> {
-        let may = |key: Key, piece: &Piece| {
-            piece.open && piece.missing > 0 && may(key.piece, piece.trusts(peer))
-        };
-        let count = self.of(torrent).count();
-        let found = (0..count).find_map(|at| {
-            let reader = self.of(torrent).nth(turn.wrapping_add(at) % count)?;
-            self.next(reader, after, may)
-        });
-        found
-            .or_else(|| self.next_doubtful(torrent, may))
-            .or_else(|| self.next_kept(torrent, may))
-    }
-
-    /// The block needed last, for a peer nothing nearer can be trusted to.
-    pub fn find_last(
-        &self,
-        torrent: TorrentId,
-        peer: PeerId,
-        may: impl Fn(u32, bool) -> bool,
-    ) -> Option<Found> {
-        self.range(torrent, 0..u32::MAX)
-            .rev()
-            .filter(|&(&key, _)| !self.is_near(torrent, self.span(key)))
-            .filter(|(key, piece)| {
-                piece.open && piece.missing > 0 && may(key.piece, piece.trusts(peer))
-            })
-            .find_map(|(&key, piece)| {
-                let missing = |slot: &Slot| slot.state == State::Missing;
-                Some(Found {
-                    key,
-                    block: piece.blocks.iter().rposition(missing)? as u32,
-                    needed_in: Duration::MAX,
-                })
-            })
-    }
-
-    /// Whether `peer` is one to ask for this piece.
-    pub fn trusts(&self, torrent: TorrentId, piece: u32, peer: PeerId) -> bool {
-        self.pieces
-            .get(&Key { torrent, piece })
-            .is_none_or(|piece| piece.trusts(peer))
-    }
-
-    /// Whether there are blocks nobody was asked for though a reader comes to them.
-    pub fn lacks(&self, torrent: TorrentId) -> bool {
-        self.of(torrent).next().is_some()
-            && self
-                .range(torrent, 0..u32::MAX)
-                .any(|(_, piece)| piece.open && piece.missing > 0)
-    }
-
-    /// Whether a reader waits or soon may: something it comes to is still on its way.
-    pub fn hungry(&self, torrent: TorrentId) -> bool {
-        self.of(torrent).any(|reader| {
-            let length = self.piece_length(torrent);
-            let end = reader.pos + reader.rate.saturating_mul(ZONE.as_secs());
-            let end = end.min(reader.window.end).max(reader.pos + 1);
-            let pieces = (reader.pos / length) as u32..end.div_ceil(length) as u32;
-            let mut open = self.range(torrent, pieces);
-            open.any(|(&key, piece)| {
-                let blocks = (0..).zip(&piece.blocks);
-                piece.open
-                    && blocks
-                        .filter(|(_, slot)| !matches!(slot.state, State::Here | State::Verified))
-                        .map(|(block, _)| self.span(key).start + block * u64::from(BLOCK))
-                        .any(|at| at < end && reader.pos < at + u64::from(BLOCK))
-            })
-        })
-    }
-
-    /// The blocks waited for that readers come to within a time, if that is soon, the nearest
-    /// first.
-    pub fn urgent(&self, torrent: TorrentId, within: Duration) -> Vec<(Duration, Want)> {
-        let mut urgent = Vec::new();
-        for reader in self.of(torrent) {
-            let length = self.piece_length(torrent);
-            let end = reader.pos + reader.covers(within.min(ZONE));
-            let end = end.min(reader.window.end).max(reader.pos + 1);
-            let pieces = (reader.pos / length) as u32..end.div_ceil(length) as u32;
-            for (&key, piece) in self.range(torrent, pieces).filter(|(_, piece)| piece.open) {
-                let start = self.span(key).start;
-                for (block, slot) in (0..).zip(&piece.blocks) {
-                    let at = start + u64::from(block * BLOCK);
-                    let near = at < end && reader.pos < at + u64::from(BLOCK);
-                    if near && matches!(slot.state, State::Asked | State::Filling) {
-                        let want = Want {
-                            block: self.block(key, block),
-                            generation: piece.generation,
-                        };
-                        urgent.push((reader.reaches(at), want));
-                    }
-                }
-            }
-        }
-        urgent.sort_by_key(|&(needed_in, _)| needed_in);
-        urgent
-    }
-
     /// Another peer is asked for a block as well, unless two were already.
     pub fn repeat(&mut self, torrent: TorrentId, want: &Want) -> bool {
         let key = Key {
@@ -1362,109 +456,11 @@ impl Cache {
     }
 
     fn block(&self, key: Key, block: u32) -> Block {
-        let span = self.span(key);
-        let begin = block * BLOCK;
-        let length = (span.end - span.start - u64::from(begin)).min(BLOCK.into()) as u32;
         Block {
             index: key.piece,
-            begin,
-            length,
+            begin: block * BLOCK,
+            length: length_of(&self.span(key), block) as u32,
         }
-    }
-
-    fn next(
-        &self,
-        reader: &Reader,
-        after: Duration,
-        may: impl Fn(Key, &Piece) -> bool,
-    ) -> Option<Found> {
-        let length = self.piece_length(reader.torrent);
-        let block_at = |pos: u64| (pos % length / u64::from(BLOCK)) as u32;
-        let missing = |key: Key, blocks: Range<u32>| {
-            let piece = self.pieces.get(&key).filter(|piece| may(key, piece))?;
-            let start = blocks.start.max(piece.first).min(blocks.end);
-            let block = piece.blocks[start as usize..blocks.end.min(piece.len()) as usize]
-                .iter()
-                .position(|slot| slot.state == State::Missing)?;
-            Some((key, start + block as u32))
-        };
-        let ahead = |from: u64, to: u64| {
-            let pieces = from as u32..(to.div_ceil(length) as u32).max(from as u32);
-            self.range(reader.torrent, pieces)
-                .find_map(|(&key, piece)| missing(key, 0..piece.len()))
-        };
-        let from = reader.pos + reader.covers(after);
-        let near = Key {
-            torrent: reader.torrent,
-            piece: (from / length) as u32,
-        };
-        let found = |(key, block): (Key, u32)| Found {
-            key,
-            block,
-            needed_in: reader.reaches(self.span(key).start + u64::from(block * BLOCK)),
-        };
-        let here = (after.is_zero() || from < reader.window.end)
-            .then(|| missing(near, block_at(from)..u32::MAX))
-            .flatten();
-        let next = from / length + 1;
-        let urgent = (reader.pos + URGENT).min(reader.window.end);
-        let first = here.or_else(|| ahead(next, urgent)).map(found);
-        if first
-            .as_ref()
-            .is_some_and(|first| first.needed_in <= reader.reaches(urgent))
-        {
-            return first;
-        }
-        let doubtful = self.next_doubtful(reader.torrent, &may).or(first);
-        doubtful
-            .or_else(|| {
-                let start = missing(self.current(reader), 0..block_at(reader.pos))?;
-                Some(Found {
-                    needed_in: Duration::MAX,
-                    ..found(start)
-                })
-            })
-            .or_else(|| ahead(next, reader.window.end).map(found))
-    }
-
-    fn next_doubtful(
-        &self,
-        torrent: TorrentId,
-        may: impl Fn(Key, &Piece) -> bool,
-    ) -> Option<Found> {
-        let doubtful = self.doubtful.iter().filter(|key| key.torrent == torrent);
-        doubtful.copied().find_map(|key| {
-            let piece = self.pieces.get(&key).filter(|piece| may(key, piece))?;
-            let missing = |slot: &Slot| slot.state == State::Missing;
-            Some(Found {
-                key,
-                block: piece.blocks.iter().position(missing)? as u32,
-                needed_in: Duration::MAX,
-            })
-        })
-    }
-
-    /// Whether a requested block is still wanted.
-    pub fn wants(&self, torrent: TorrentId, want: &Want) -> bool {
-        let key = Key {
-            torrent,
-            piece: want.block.index,
-        };
-        self.pieces
-            .get(&key)
-            .is_some_and(|piece| piece.generation == want.generation)
-    }
-
-    /// Whether a reader comes to some of these bytes soon.
-    fn is_near(&self, torrent: TorrentId, bytes: Range<u64>) -> bool {
-        self.of(torrent)
-            .any(|reader| reader.pos < bytes.end && bytes.start < reader.pos.saturating_add(URGENT))
-    }
-
-    /// Whether a block can wait for what readers come to soon.
-    pub fn can_wait(&self, torrent: TorrentId, block: &Block) -> bool {
-        let start = u64::from(block.index) * self.piece_length(torrent) + u64::from(block.begin);
-        !self.is_near(torrent, start..start + u64::from(block.length))
     }
 
     /// `peer` will not send a block it was asked for: another may be.
@@ -1568,9 +564,7 @@ impl Cache {
         let slot = &mut entry.blocks[ticket.block as usize];
         (slot.state, slot.copies) = (State::Here, 0);
         if let Some(trial) = &mut entry.trial {
-            let start = u64::from(ticket.block) * u64::from(BLOCK);
-            let length = (span.end - span.start - start).min(BLOCK.into()) as usize;
-            let data = &self.pool.get(slot.place)[..length];
+            let data = &self.pool.get(slot.place)[..length_of(&span, ticket.block)];
             // With nobody else to ask the suspects are asked again, but not forever.
             let few = trial.versions.len() < ATTEMPTS / 2 * entry.blocks.len();
             if trial.hear(ticket.block, ticket.peer, data) && few {
@@ -1583,8 +577,7 @@ impl Cache {
             if !matches!(slot.state, State::Here | State::Verified) {
                 break;
             }
-            let start = u64::from(entry.hashed) * u64::from(BLOCK);
-            let length = (span.end - span.start - start).min(BLOCK.into()) as usize;
+            let length = length_of(&span, entry.hashed);
             entry.hasher.update(&self.pool.get(slot.place)[..length]);
             entry.hashed += 1;
         }
@@ -1653,8 +646,7 @@ impl Cache {
                 });
                 let unchecked = |(slot, _): &(&Slot, u32)| slot.state == State::Here;
                 for (slot, block) in piece.blocks.iter().zip(0..).filter(unchecked) {
-                    let start = u64::from(block) * u64::from(BLOCK);
-                    let length = (span.end - span.start - start).min(BLOCK.into()) as usize;
+                    let length = length_of(&span, block);
                     trial.hear(block, slot.sender, &self.pool.get(slot.place)[..length]);
                 }
                 trial
@@ -1671,8 +663,7 @@ impl Cache {
                 (index, generation) == (key.piece, piece.generation)
             };
             if reader.torrent == key.torrent && reader.unchecked.iter().any(given) {
-                reader.closed = true;
-                reader.wake();
+                reader.shut();
             }
         }
         *piece = Piece {
@@ -1729,8 +720,7 @@ impl Cache {
                         && purged.iter().any(|block| given.contains(block))
                 };
                 if reader.torrent == torrent && reader.unchecked.iter().any(wrong) {
-                    reader.closed = true;
-                    reader.wake();
+                    reader.shut();
                 }
             }
         }

@@ -9,7 +9,7 @@ mod cache;
 mod connect;
 mod dht;
 pub mod fetch;
-pub mod http1;
+mod http1;
 mod incoming;
 mod keeper;
 mod metadata;

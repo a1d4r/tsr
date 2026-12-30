@@ -23,7 +23,7 @@ use crate::dht::{Dht, Udp};
 use crate::metadata::Metadata;
 use crate::queue::{Ports, Source};
 use crate::quota::Quota;
-use crate::schedule::{MAX_SPARE, Order, Peer, Peers, Swarm};
+use crate::schedule::{Order, Peer, Peers, Schedule, Swarm};
 use crate::storage::Storage;
 use crate::transport::Transport;
 use crate::upload::{TERM, Upload};
@@ -138,9 +138,7 @@ pub struct Torrent {
     pub storage: Option<Rc<Storage>>,
     keeper: Option<AbortHandle>,
     used: Instant,
-    turn: usize,
-    orders: Vec<Order>,
-    spare: u32,
+    schedule: Schedule,
 }
 
 pub struct Tracker {
@@ -900,9 +898,7 @@ impl State {
             storage: None,
             keeper: None,
             used: Instant::now(),
-            turn: 0,
-            orders: Vec::new(),
-            spare: MAX_SPARE,
+            schedule: Schedule::default(),
         };
         self.torrents.insert(self.last_torrent, torrent);
         self.last_torrent
@@ -935,11 +931,7 @@ impl State {
             let Some(torrent) = self.torrents.get_mut(&id) else {
                 continue;
             };
-            let mut swarm = torrent.swarm(id, &mut self.cache, now);
-            if shift.dropped || shift.jumped {
-                swarm.cancel(shift.jumped);
-            }
-            swarm.fill_all();
+            torrent.swarm(id, &mut self.cache, now).shift(shift);
             torrent.send();
         }
     }
@@ -1071,9 +1063,7 @@ impl Torrent {
             torrent: id,
             peers: &mut self.peers,
             cache,
-            turn: &mut self.turn,
-            orders: &mut self.orders,
-            spare: &mut self.spare,
+            schedule: &mut self.schedule,
             now,
         }
     }
@@ -1246,7 +1236,7 @@ impl Torrent {
     /// Sends what the scheduler ordered. Without waiting: what does not fit is left to the task
     /// of the peer.
     pub fn send(&mut self) {
-        for order in self.orders.drain(..) {
+        for order in self.schedule.orders.drain(..) {
             let (peer, message) = match order {
                 Order::Request(peer, block) => (peer, Message::Request(block)),
                 Order::Cancel(peer, block) => (peer, Message::Cancel(block)),

@@ -11,8 +11,8 @@ use sha1::{Digest, Sha1};
 use tsr_wire::peer::Block;
 use tsr_wire::torrent::{BLOCK, File, Info};
 
-use crate::cache::{Cache, Filled, PeerId, ReaderId, SLICES, Shift, Ticket, TorrentId};
-use crate::schedule::{MAX_SPARE, Order, Peer, Peers, Pieces, Swarm};
+use crate::cache::{Cache, Filled, PeerId, ReaderId, SLICES, Ticket, TorrentId};
+use crate::schedule::{Order, Peer, Peers, Pieces, Schedule, Swarm};
 
 const B: u64 = BLOCK as u64;
 const MS: Duration = Duration::from_millis(1);
@@ -121,9 +121,7 @@ struct World {
     peers: Peers,
     remotes: Vec<Remote>,
     players: Vec<Player>,
-    turn: usize,
-    orders: Vec<Order>,
-    spare: u32,
+    schedule: Schedule,
     ticks: u32,
     /// Bytes that peers sent.
     sent: u64,
@@ -146,9 +144,7 @@ impl World {
             peers,
             remotes: Vec::new(),
             players: Vec::new(),
-            turn: 0,
-            orders: Vec::new(),
-            spare: MAX_SPARE,
+            schedule: Schedule::default(),
             ticks: 0,
             sent: 0,
         };
@@ -168,26 +164,19 @@ impl World {
             torrent: TORRENT,
             peers: &mut self.peers,
             cache: &mut self.cache,
-            turn: &mut self.turn,
-            orders: &mut self.orders,
-            spare: &mut self.spare,
+            schedule: &mut self.schedule,
             now: self.now,
         }
     }
 
     fn plan(&mut self) {
         let shift = self.cache.plan(self.now);
-        if shift.dropped || shift.jumped {
-            self.swarm().cancel(shift.jumped);
-        }
-        if shift != Shift::default() {
-            self.swarm().fill_all();
-        }
+        self.swarm().shift(shift);
     }
 
     /// Hands the orders to the peers.
     fn post(&mut self) {
-        for order in std::mem::take(&mut self.orders) {
+        for order in std::mem::take(&mut self.schedule.orders) {
             match order {
                 Order::Request(peer, block) => {
                     let remote = &mut self.remotes[peer as usize];

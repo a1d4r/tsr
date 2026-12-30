@@ -330,15 +330,8 @@ impl Cache {
             return None;
         }
         let key = |piece| Key { torrent, piece };
-        self.kept.range(key(0)..=key(u32::MAX)).find_map(|&key| {
-            let piece = self.pieces.get(&key).filter(|piece| may(key, piece))?;
-            let missing = |slot: &Slot| slot.state == State::Missing;
-            Some(Found {
-                key,
-                block: piece.blocks.iter().position(missing)? as u32,
-                needed_in: Duration::MAX,
-            })
-        })
+        let mut kept = self.kept.range(key(0)..=key(u32::MAX));
+        kept.find_map(|&key| self.first_missing(key, &may))
     }
 
     /// A block has come from a peer, the last of its piece if that is `whole` now.

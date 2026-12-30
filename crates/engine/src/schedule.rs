@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use tsr_wire::peer::Block;
 
-use crate::cache::{Cache, Filled, PeerId, Ticket, TorrentId, Want};
+use crate::cache::{Cache, Filled, PeerId, Shift, Ticket, TorrentId, Want};
 
 /// The fewest and the most blocks asked of a peer at a time.
 const DEPTH: (u32, u32) = (2, 128);
@@ -30,7 +30,7 @@ const SOON: Duration = Duration::from_millis(100);
 /// One block may be repeated for so many received.
 const REPEAT: u32 = 20;
 /// The repeats put by at most: enough for the queues of a few peers that hang at once.
-pub const MAX_SPARE: u32 = 64 * REPEAT;
+const MAX_SPARE: u32 = 64 * REPEAT;
 /// How many cancelled requests are remembered, as their blocks may still come.
 const REMEMBERED: usize = 256;
 
@@ -157,16 +157,32 @@ pub enum Order {
     Cancel(PeerId, Block),
 }
 
-/// A torrent as the scheduler sees it. `turn` only grows: readers take turns by it.
+/// What the scheduler keeps of a torrent, besides its peers.
+pub struct Schedule {
+    pub orders: Vec<Order>,
+    /// Only grows: readers take turns by it.
+    turn: usize,
+    /// What may still be spent on repeats: a block received adds 1 to it, a repeat takes
+    /// [`REPEAT`].
+    spare: u32,
+}
+
+impl Default for Schedule {
+    fn default() -> Schedule {
+        Schedule {
+            orders: Vec::new(),
+            turn: 0,
+            spare: MAX_SPARE,
+        }
+    }
+}
+
+/// A torrent as the scheduler sees it.
 pub struct Swarm<'a> {
     pub torrent: TorrentId,
     pub peers: &'a mut Peers,
+    pub schedule: &'a mut Schedule,
     pub cache: &'a mut Cache,
-    pub turn: &'a mut usize,
-    pub orders: &'a mut Vec<Order>,
-    /// What may still be spent on repeats: a block received adds 1 to it, a repeat takes
-    /// [`REPEAT`].
-    pub spare: &'a mut u32,
     pub now: Instant,
 }
 
@@ -336,6 +352,16 @@ impl Peer {
 }
 
 impl Swarm<'_> {
+    /// Brings the requests in line with the windows after they were looked at again.
+    pub fn shift(&mut self, shift: Shift) {
+        if shift.dropped || shift.jumped {
+            self.cancel(shift.jumped);
+        }
+        if shift != Shift::default() {
+            self.fill_all();
+        }
+    }
+
     /// Asks a peer that has sent something for more, once half of what it should have is done.
     pub fn fill(&mut self, id: PeerId) {
         if let Some(depth) = self.peers.get(&id).and_then(Peer::lacks) {
@@ -386,13 +412,13 @@ impl Swarm<'_> {
             let welcome = trusted && !peer.refused.contains(&piece);
             peer.pieces.has(piece) && (welcome || !elsewhere(piece, false))
         };
-        let mut found = cache.find(torrent, *self.turn, id, Duration::ZERO, may);
+        let mut found = cache.find(torrent, self.schedule.turn, id, Duration::ZERO, may);
         if let Some(near) = &found {
             let piece = near.piece();
             if peer.snubbed && elsewhere(piece, false) {
                 found = cache.find_last(torrent, id, may);
             } else if near.needed_in < due && elsewhere(piece, true) {
-                found = cache.find(torrent, *self.turn, id, due, may);
+                found = cache.find(torrent, self.schedule.turn, id, due, may);
             }
         }
         let want = found.and_then(|found| self.cache.ask(&found));
@@ -402,7 +428,7 @@ impl Swarm<'_> {
         let Some(want) = want else {
             return false;
         };
-        *self.turn = self.turn.wrapping_add(1);
+        self.schedule.turn = self.schedule.turn.wrapping_add(1);
         self.request(id, want, false);
         true
     }
@@ -418,7 +444,7 @@ impl Swarm<'_> {
             });
             peer.waiting += 1;
             peer.silent.get_or_insert(self.now);
-            self.orders.push(Order::Request(id, want.block));
+            self.schedule.orders.push(Order::Request(id, want.block));
         }
     }
 
@@ -463,17 +489,17 @@ impl Swarm<'_> {
             else {
                 continue;
             };
-            if *self.spare < REPEAT {
+            if self.schedule.spare < REPEAT {
                 return;
             }
-            *self.spare -= REPEAT;
+            self.schedule.spare -= REPEAT;
             if owners.len() > 1
                 && let Some(peer) = self.peers.get_mut(&owner)
             {
                 peer.release(owner, self.torrent, self.cache, |request| {
                     request.want == want
                 });
-                self.orders.push(Order::Cancel(owner, want.block));
+                self.schedule.orders.push(Order::Cancel(owner, want.block));
             }
             if self.cache.repeat(self.torrent, &want) {
                 self.request(id, want, true);
@@ -513,7 +539,7 @@ impl Swarm<'_> {
         } else if repeated {
             self.cancel_copies(block, generation);
         }
-        *self.spare = (*self.spare + 1).min(MAX_SPARE);
+        self.schedule.spare = (self.schedule.spare + 1).min(MAX_SPARE);
         filled
     }
 
@@ -526,7 +552,7 @@ impl Swarm<'_> {
                 if same && !request.cancelled {
                     request.cancelled = true;
                     peer.waiting -= 1;
-                    self.orders.push(Order::Cancel(id, *block));
+                    self.schedule.orders.push(Order::Cancel(id, *block));
                 }
             }
             peer.settle();
@@ -548,7 +574,9 @@ impl Swarm<'_> {
                     self.cache.release(self.torrent, &request.want, id);
                     request.cancelled = true;
                     peer.waiting -= 1;
-                    self.orders.push(Order::Cancel(id, request.want.block));
+                    self.schedule
+                        .orders
+                        .push(Order::Cancel(id, request.want.block));
                 }
             }
             while peer.requests.len() - peer.waiting as usize > REMEMBERED {
@@ -662,7 +690,7 @@ impl Swarm<'_> {
                 peer.depth = DEPTH.0;
             }
             let cancels = released.into_iter().map(|block| Order::Cancel(id, block));
-            self.orders.extend(cancels);
+            self.schedule.orders.extend(cancels);
         }
         self.fill_all();
         self.repeat();
