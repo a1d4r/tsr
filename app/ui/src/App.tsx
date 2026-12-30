@@ -13,7 +13,7 @@ import { AddHost } from "./torrents/add.tsx";
 import { Torrents } from "./torrents/torrents.tsx";
 import { IconButton } from "./ui/button.tsx";
 import { ConfirmHost, Dialog } from "./ui/dialog.tsx";
-import { walkWithArrows } from "./ui/focus.ts";
+import { notePress, walkWithArrows } from "./ui/focus.ts";
 import { Icon } from "./ui/icons.tsx";
 import { NoticeHost } from "./ui/notice.tsx";
 
@@ -41,10 +41,14 @@ export function App(): JSX.Element {
   onSettled(() => {
     window.addEventListener("hashchange", moved);
     window.addEventListener("beforeunload", leaving);
+    window.addEventListener("keydown", notePress, true);
+    window.addEventListener("pointerdown", notePress, true);
     window.addEventListener("keydown", walkWithArrows);
     return () => {
       window.removeEventListener("hashchange", moved);
       window.removeEventListener("beforeunload", leaving);
+      window.removeEventListener("keydown", notePress, true);
+      window.removeEventListener("pointerdown", notePress, true);
       window.removeEventListener("keydown", walkWithArrows);
     };
   });

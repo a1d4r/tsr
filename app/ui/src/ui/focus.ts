@@ -12,14 +12,14 @@ export function focusable(root: ParentNode): Array<HTMLElement> {
 
 const canFocus = (element: Element): element is Element & HTMLOrSVGElement => "focus" in element;
 
-/** Whether the focus came by a key and not by a pointer. */
-export function cameByKeys(): boolean {
-  try {
-    return document.activeElement?.matches(":focus-visible") ?? false;
-  } catch {
-    // Chrome before 86 does not know the selector.
-    return true;
-  }
+let byKeys = true;
+
+/** Whether the last thing pressed was a key. `:focus-visible` cannot tell: in Safari a button takes no focus from a pointer. */
+export const cameByKeys = (): boolean => byKeys;
+
+/** Notes what was pressed; for `keydown` and `pointerdown` of the whole page. */
+export function notePress(event: Event): void {
+  byKeys = event.type === "keydown";
 }
 
 /** Gives the focus back to what had it, if that is still there. */
