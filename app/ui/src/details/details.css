@@ -75,16 +75,7 @@
   margin-left: auto;
 }
 
-.details .files {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.6rem;
-}
-.details .files ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
+.details .files,
 .details .files > ul {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -188,18 +179,6 @@
   margin-right: 0.4rem;
   vertical-align: -0.05rem;
   background: var(--swatch);
-}
-.details .legend .whole {
-  --swatch: var(--whole);
-}
-.details .legend .part {
-  --swatch: var(--part);
-}
-.details .legend .window {
-  --swatch: var(--window);
-}
-.details .legend .reader {
-  --swatch: var(--reader);
 }
 
 .details .dialog:has(.player) {

@@ -24,9 +24,6 @@
 
 .cards {
   display: grid;
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
 .card {
   position: relative;
@@ -46,10 +43,10 @@
   font-size: 1rem;
   text-wrap: wrap;
 }
-.card .note.bad {
+.card .note.bad,
+.grid h2 {
   display: -webkit-box;
   overflow: hidden;
-  overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
 }
@@ -117,13 +114,6 @@
 }
 .grid .state {
   flex-basis: 100%;
-}
-.grid h2 {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
 }
 .grid .menu {
   position: absolute;
@@ -197,11 +187,6 @@
   .torrent-form .drop {
     display: none;
   }
-}
-.torrent-form ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
 .torrent-form .files li {
   display: flex;

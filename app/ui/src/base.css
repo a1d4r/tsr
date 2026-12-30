@@ -99,6 +99,11 @@ h3 {
 a {
   color: var(--accent);
 }
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 code {
   font-family: var(--mono);
   font-size: 0.9em;

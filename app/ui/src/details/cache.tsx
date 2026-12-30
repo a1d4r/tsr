@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, onSettled, Show } from "solid-js";
+import { createEffect, For, onSettled, Show } from "solid-js";
 import { getCache } from "../api.ts";
 import { size } from "../format.ts";
 import { createPoll } from "../state.ts";
@@ -84,10 +84,9 @@ export function CacheMap(props: { hash: string }): JSX.Element {
       <canvas ref={canvas} role="img" aria-label={spoken()} />
       <Show when={summary()}>
         <p class="legend note">
-          <span class="whole">{t().whole}</span>
-          <span class="part">{t().part}</span>
-          <span class="window">{t().window}</span>
-          <span class="reader">{t().reader}</span>
+          <For each={["whole", "part", "window", "reader"] as const}>
+            {(name) => <span style={{ "--swatch": `var(--${name})` }}>{t()[name]}</span>}
+          </For>
         </p>
       </Show>
     </section>
