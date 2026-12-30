@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use tsr_wire::link::hex;
 use tsr_wire::torrent::Info;
 
 /// The most bytes of a name most file systems have, less what is added to one that is taken.
@@ -52,7 +53,7 @@ fn last(path: &str) -> &str {
 /// The name for the only file of a torrent, or for the folder of its files: the first that is
 /// free. The second is nobody else's.
 pub fn tops(info: &Info, hash: &[u8; 20]) -> [String; 2] {
-    let short: String = hash[..4].iter().map(|byte| format!("{byte:02x}")).collect();
+    let short = hex(&hash[..4]);
     let (name, second) = match info.files.as_slice() {
         [file] => {
             let name = safe(last(&file.path));

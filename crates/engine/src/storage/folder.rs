@@ -6,6 +6,8 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use super::named;
+
 /// The length of a file and when it was last changed: other than they were after our last write,
 /// somebody else has changed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,10 +26,6 @@ impl Stamp {
             changed: since.map_or(0, |since| since.as_nanos() as u64),
         }
     }
-}
-
-fn named(path: &Path, error: &io::Error) -> io::Error {
-    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
 /// Where a file is, if only folders lead to it. `make` those that are missing.

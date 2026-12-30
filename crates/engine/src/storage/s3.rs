@@ -10,6 +10,7 @@ use rustls::CertificateError;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::timeout;
 use tsr_wire::head::Response;
+use tsr_wire::link::hex;
 use tsr_wire::url::Url;
 use tsr_wire::xml;
 
@@ -59,14 +60,6 @@ pub struct Part {
     pub number: u32,
     pub size: u64,
     tag: String,
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
 }
 
 /// A text as a part of a path or a query, with `slash` as it is or not.
