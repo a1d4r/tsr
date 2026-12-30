@@ -625,7 +625,7 @@ fn what_cannot_be_read_is_refused() {
         let film = film();
         let small = engine(PIECE - 1);
         let error = small.add(Source::File(&torrent(&film, ""))).unwrap_err();
-        assert!(error.contains("--cache"), "{error}");
+        assert!(error.contains("the limit for video"), "{error}");
         let engine = engine(PIECE);
         assert!(engine.add(Source::File(b"d4:infodee")).is_err());
         let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();

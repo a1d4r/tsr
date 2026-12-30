@@ -88,8 +88,7 @@ impl Cache {
         }
         let mib = |slots: u32| (u64::from(slots) * SLOT as u64).div_ceil(1 << 20);
         Err(format!(
-            "a part of a file takes {} MiB of memory and the cache has {} MiB: \
-             it needs a larger --cache",
+            "a part of a file takes {} MiB of memory, and the limit for video is {} MiB",
             mib(goal.largest),
             mib(self.limit),
         ))

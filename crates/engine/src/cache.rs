@@ -222,8 +222,7 @@ impl Cache {
         }
         let mib = |bytes: u64| bytes.div_ceil(1 << 20);
         Err(format!(
-            "a piece of this torrent takes {} MiB and the cache has {} MiB: \
-             it needs a larger --cache",
+            "a piece of this torrent takes {} MiB of memory, and the limit for video is {} MiB",
             mib(info.piece_length.into()),
             mib(self.limit()),
         ))
