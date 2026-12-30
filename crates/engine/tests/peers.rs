@@ -970,13 +970,15 @@ fn a_wait_for_files_ends_with_the_torrent() {
             assert!(engine.remove(&hash));
         });
         assert_eq!(info, None);
-        // A torrent whose pieces do not fit is of no use once that is known.
+        // The files of a torrent whose pieces do not fit are known, but it is not open.
         let film = film();
         let small = self::engine(PIECE - 1);
         let hash = small.add(Source::Magnet(&magnet(&film, false))).unwrap();
         small.add_peers(&hash, [seed(&film, Manner::default()).await.0]);
-        assert_eq!(small.metadata(&hash).await, None);
-        assert!(small.list().is_empty());
+        assert!(small.metadata(&hash).await.is_some());
+        assert!(!small.status(&hash).unwrap().open);
+        let refused = small.open(&hash, 0, 0..1).await.err();
+        assert_eq!(refused, Some(OpenError::TooLarge));
     });
 }
 

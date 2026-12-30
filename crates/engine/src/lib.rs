@@ -315,8 +315,8 @@ impl Engine {
     }
 
     /// Waits until the files of a torrent are known, and keeps it open for that. `None` if there
-    /// is no such torrent, or it was removed: also by the engine, when it has no use for what the
-    /// peers gave.
+    /// is no such torrent, or it was removed: also by the engine, when what the peers gave is not a
+    /// list of files.
     pub async fn metadata(&self, hash: &InfoHash) -> Option<Rc<Info>> {
         loop {
             let settled = {

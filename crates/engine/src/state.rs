@@ -635,25 +635,31 @@ impl Shared {
     /// Peers have given the info dictionary of a magnet link, checked against its hash. The
     /// connections stay as they are and go on to the blocks.
     pub fn learn(self: &Rc<Shared>, state: &mut State, id: TorrentId, bytes: Vec<u8>) {
-        let info = Info::parse(&bytes).map_err(str::to_string);
-        let info = info.and_then(|info| state.cache.fits(&info).map(|()| Rc::new(info)));
+        let info = Info::parse(&bytes);
         let Some(torrent) = state.torrents.get_mut(&id) else {
             return;
         };
         let info = match info {
-            Ok(info) => info,
+            Ok(info) => Rc::new(info),
             Err(error) => {
                 crate::warning!("{:?} cannot be used: {error}", torrent.name);
                 self.remove(state, id);
                 return;
             }
         };
+        let fits = state.cache.fits(&info);
         state.cache.insert(id, Rc::clone(&info));
         torrent.name.clone_from(&info.name);
         torrent.info = Some(info);
         torrent.info_bytes = bytes.into();
         torrent.metadata = Metadata::new(torrent.hash);
         torrent.settled.notify_waiters();
+        // Its files are known all the same, and with a larger cache it can be opened.
+        if let Err(error) = fits {
+            crate::warning!("{:?} is closed: {error}", torrent.name);
+            self.close(state, id);
+            return;
+        }
         self.keep(torrent, id);
         if torrent.is_private() {
             if let Some(search) = torrent.search.take() {

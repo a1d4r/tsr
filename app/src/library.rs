@@ -572,6 +572,7 @@ impl Library {
             if let Some(info) = self.engine.metadata(hash).await {
                 return self.files(hash, &info).is_some();
             }
+            sleep(LOOK).await;
         }
         false
     }
