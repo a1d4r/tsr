@@ -13,61 +13,61 @@ Streams video from torrents over HTTP.
 
 Usage: tsr [OPTIONS]
 
-  --listen ADDRESS:PORT      where to serve, 127.0.0.1:8090 by default
-  --listen-tls ADDRESS:PORT  where to serve HTTPS; needs --cert and --key
-  --cert FILE                the certificate and those that vouch for it, in PEM
-  --key FILE                 its key, in PEM
-  --auth USER:PASSWORD       ask for a password; @FILE has one or more of these, a
-                             line each, and keeps them out of the list of processes
-  --no-auth                  serve other machines without a password: whoever reaches the
-                             server may change its settings, too
-  --hosts NAME,NAME          without a password, answer to these names too
-  --cache MIB                memory for pieces, 64 by default
-  --read-ahead PERCENT       how much of it is for what comes next, from 5 to 100; the rest keeps
-                             what was watched, for a step back; 75 by default
-  --by-time true|false       keep the seconds of a film the next two say, and no more memory than
-                             that takes, up to --cache; by default no
-  --seconds-ahead SECONDS    for how long it is to go on without peers, 1 to 3600, 45 by default
-  --seconds-behind SECONDS   how much of what was watched is kept, up to 3600, 15 by default
-  --preload MIB              how much to fetch before a player asks; half of the memory
-                             for pieces by default, all of it at most
-  --connections NUMBER       peers of one torrent, 5 to 200, 50 by default
+  --listen ADDRESS:PORT      serve HTTP here; 127.0.0.1:8090 by default
+  --listen-tls ADDRESS:PORT  serve HTTPS here; needs --cert and --key
+  --cert FILE                the certificate and the intermediate ones, in PEM
+  --key FILE                 the key of the certificate, in PEM
+  --auth USER:PASSWORD       ask for a password; @FILE reads accounts from a file, one per line,
+                             and keeps them out of the list of processes
+  --no-auth                  serve other machines without a password: anyone who can reach the
+                             server may change torrents and settings
+  --hosts NAME,NAME          names to answer to without a password, besides local ones
+  --cache MIB                memory for video, for all torrents together; from 16, 64 by default
+  --read-ahead PERCENT       the share of --cache for what comes next, from 5 to 100; the rest
+                             keeps what was watched; 75 by default
+  --by-time true|false       instead of filling --cache, keep the seconds of a film set by
+                             --seconds-ahead and --seconds-behind; false by default
+  --seconds-ahead SECONDS    seconds to keep ahead of the player, from 1 to 3600; 45 by default
+  --seconds-behind SECONDS   seconds to keep behind it, up to 3600; 15 by default
+  --preload MIB              how much to load before the start when a client asks to preload;
+                             half of --cache by default, all of it at most
+  --connections NUMBER       peers per torrent, from 5 to 200; 50 by default
   --disconnect-timeout SECONDS
-                             how long a torrent nobody uses keeps its peers, 5 to 3600,
+                             close a torrent after so long without viewers, from 5 to 3600;
                              30 by default
-  --download-limit KIB       take no more from peers per second
-  --upload-limit KIB         give peers no more per second; 0 is nothing, and without this
-                             there is no limit
-  --dht true|false           look for peers in the DHT, by default yes
-  --pex true|false           ask peers for others, by default yes
-  --utp true|false           reach peers over uTP too, by default yes
-  --encryption off|auto|on   auto, the default, encrypts with every peer that can; on talks to
-                             no others
-  --ipv6 off|auto|on         for peers, the DHT and trackers; auto, the default, uses it if
-                             there is a way to the Internet over it
-  --trackers URL,URL         ask these trackers about every torrent that is not private, instead
-                             of the few built in; also the name of a file with a URL on a line
-  --downloads PATH           where to store the torrents that are to be downloaded,
-                             downloads next to this program by default
-  --s3-endpoint URL          the server of an S3 bucket to store torrents in
-  --s3-bucket NAME           the bucket; without these two nothing is stored in S3
+  --download-limit KIB       KiB per second to download, for all torrents together; no limit by
+                             default
+  --upload-limit KIB         the same for upload; 0 uploads nothing
+  --dht true|false           look for peers in the DHT; true by default
+  --pex true|false           ask peers for other peers; true by default
+  --utp true|false           connect to peers over uTP too; true by default
+  --encryption off|auto|on   auto encrypts if the peer can, on refuses peers that cannot; auto by
+                             default
+  --ipv6 off|auto|on         IPv6 for peers, the DHT and trackers; auto uses it if this machine
+                             has it; auto by default
+  --trackers URL,URL         ask these trackers instead of the built-in ones about every torrent
+                             that is not private; or a file with one URL per line
+  --downloads PATH           folder for downloaded torrents; downloads next to this program by
+                             default
+  --s3-endpoint URL          S3 server to download torrents to
+  --s3-bucket NAME           bucket in it; S3 is off without both
   --s3-region NAME           us-east-1 by default
-  --s3-prefix TEXT           what the names of all objects begin with
-  --s3-access-key TEXT       the key for it
-  --s3-secret-key TEXT       its secret; @FILE has it in it, and keeps it out of the list of
+  --s3-prefix TEXT           start of the names of all objects
+  --s3-access-key TEXT       access key
+  --s3-secret-key TEXT       secret key; @FILE reads it from a file and keeps it out of the list of
                              processes
-  --dir PATH                 where to keep the torrents saved, ./torrents by default
-  --config FILE              the settings, config.json in that directory by default
-  --log warn|info|debug      what the log tells: warn is what is amiss; info, the default, also
-                             what the server does; debug also why trackers cannot be asked
-  --allow-loopback           peers and trackers may be on this machine, for tests
+  --dir PATH                 folder for the list of torrents; ./torrents by default
+  --config FILE              file with settings; config.json in --dir by default
+  --log warn|info|debug      warn logs only problems, info also what the server does, debug also
+                             failures of trackers and corrupt pieces; info by default
+  --allow-loopback           let peers and trackers be on this machine, for tests
   --version                  print the version
   --help                     print this help
 
-A variable stands for each flag: TSR_UPLOAD_LIMIT for --upload-limit, TSR_NO_AUTH=true for
---no-auth. Flags go before variables, and variables before the file. \"default\"
-undoes what the file says: TSR_UPLOAD_LIMIT=default is no limit. To --downloads and the texts for
-S3 it is a name like any other.
+Every setting has a variable too: TSR_UPLOAD_LIMIT for --upload-limit, TSR_NO_AUTH=true for
+--no-auth. A flag overrides the variable, the variable overrides the file. The value \"default\"
+ignores the file: TSR_UPLOAD_LIMIT=default is no limit. For --downloads and the S3 texts it is an
+ordinary name.
 ";
 
 #[derive(Debug, PartialEq)]
