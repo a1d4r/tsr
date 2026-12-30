@@ -336,11 +336,11 @@ impl Peer {
         id: PeerId,
         torrent: TorrentId,
         cache: &mut Cache,
-        which: impl Fn(&Request) -> bool,
+        which: impl Fn(&Cache, &Request) -> bool,
     ) -> Vec<Block> {
         let mut released = Vec::new();
         for request in &mut self.requests {
-            if !request.cancelled && which(request) {
+            if !request.cancelled && which(cache, request) {
                 cache.release(torrent, &request.want, id);
                 request.cancelled = true;
                 self.waiting -= 1;
@@ -496,7 +496,7 @@ impl Swarm<'_> {
             if owners.len() > 1
                 && let Some(peer) = self.peers.get_mut(&owner)
             {
-                peer.release(owner, self.torrent, self.cache, |request| {
+                peer.release(owner, self.torrent, self.cache, |_, request| {
                     request.want == want
                 });
                 self.schedule.orders.push(Order::Cancel(owner, want.block));
@@ -563,22 +563,13 @@ impl Swarm<'_> {
     /// wait: that is asked for anew after what the reader needs.
     pub fn cancel(&mut self, jumped: bool) {
         for (&id, peer) in self.peers.iter_mut() {
-            for request in &mut peer.requests {
-                if request.cancelled {
-                    continue;
-                }
-                let wanted = self.cache.wants(self.torrent, &request.want);
-                let block = &request.want.block;
+            let released = peer.release(id, self.torrent, self.cache, |cache, request| {
                 let later = jumped && request.begun.is_none();
-                if !wanted || later && self.cache.can_wait(self.torrent, block) {
-                    self.cache.release(self.torrent, &request.want, id);
-                    request.cancelled = true;
-                    peer.waiting -= 1;
-                    self.schedule
-                        .orders
-                        .push(Order::Cancel(id, request.want.block));
-                }
-            }
+                !cache.wants(self.torrent, &request.want)
+                    || later && cache.can_wait(self.torrent, &request.want.block)
+            });
+            let cancels = released.into_iter().map(|block| Order::Cancel(id, block));
+            self.schedule.orders.extend(cancels);
             while peer.requests.len() - peer.waiting as usize > REMEMBERED {
                 let Some(at) = peer.requests.iter().position(|r| r.cancelled) else {
                     break;
@@ -594,7 +585,7 @@ impl Swarm<'_> {
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.choked = true;
             if !fast {
-                let released = peer.release(id, self.torrent, self.cache, |_| true);
+                let released = peer.release(id, self.torrent, self.cache, |_, _| true);
                 // Or one that chokes again and again would get the nearest blocks every time.
                 peer.snubbed |= !released.is_empty();
                 peer.requests.clear();
@@ -651,7 +642,7 @@ impl Swarm<'_> {
     /// The connection to a peer is over.
     pub fn leave(&mut self, id: PeerId) {
         if let Some(mut peer) = self.peers.remove(&id) {
-            peer.release(id, self.torrent, self.cache, |_| true);
+            peer.release(id, self.torrent, self.cache, |_, _| true);
         }
     }
 
@@ -683,7 +674,7 @@ impl Swarm<'_> {
                 begun = old;
                 peer.snubbed = true;
             }
-            let released = peer.release(id, self.torrent, self.cache, |request| {
+            let released = peer.release(id, self.torrent, self.cache, |_, request| {
                 age(request.at) >= if request.begun.is_some() { begun } else { old }
             });
             if !released.is_empty() {
