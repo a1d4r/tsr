@@ -1,4 +1,11 @@
 {{- if .Values.config }}
+{{- $config := deepCopy .Values.config }}
+{{- range list "encryption" "ipv6" }}
+{{- /* What YAML makes of off and on without quotes. */}}
+{{- if kindIs "bool" (get $config .) }}
+{{- $_ := set $config . (get $config . | ternary "on" "off") }}
+{{- end }}
+{{- end }}
 {{- range $name, $where := dict "auth" "auth.accounts" "s3_secret_key" "TSR_S3_SECRET_KEY in env, from a Secret" }}
 {{- $value := get $.Values.config $name }}
 {{- if and $value (not (hasPrefix "@" $value)) }}
@@ -12,5 +19,5 @@ metadata:
   labels:
     {{- include "tsr.labels" . | nindent 4 }}
 data:
-  tsr.json: {{ toJson .Values.config | quote }}
+  tsr.json: {{ toJson $config | quote }}
 {{- end }}

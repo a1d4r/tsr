@@ -6,7 +6,7 @@ image:
 # network you trust.
 auth:
   enabled: true
-  # USER:PASSWORD, one on a line.
+  # USER:PASSWORD, or a list of them.
   accounts: ""
   # Or a Secret of your own with the key "accounts".
   existingSecret: ""
