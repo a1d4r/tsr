@@ -354,3 +354,22 @@ pub fn number(value: &Value, name: &str) -> u64 {
         other => panic!("{name}: {other:?}"),
     }
 }
+
+/// A site with one torrent file. Gives its address.
+pub async fn site(file: Vec<u8>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    spawn_local(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                stream.read_buf(&mut head).await.unwrap();
+            }
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", file.len());
+            stream.write_all(head.as_bytes()).await.unwrap();
+            stream.write_all(&file).await.unwrap();
+        }
+    });
+    format!("http://{address}")
+}
