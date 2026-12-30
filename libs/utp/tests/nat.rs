@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
-use tokio::task::{LocalSet, spawn_local};
+use tokio::task::spawn_local;
 use tokio::time::timeout;
 use tsr_utp::{Endpoint, Stream};
 
@@ -57,40 +57,31 @@ async fn carries(from: &Stream, to: &Stream) {
 const SOON: Duration = Duration::from_millis(200);
 const LATE: Duration = Duration::from_secs(5);
 
-#[tokio::test]
+#[tokio::test(flavor = "local")]
 async fn a_call_that_failed_lets_the_other_side_in() {
-    let test = async {
-        let [(we, them_at), (they, we_at)] = routers().await;
-        let mut incoming = we.listen();
-        assert!(timeout(SOON, we.connect(them_at)).await.is_err());
-        let theirs = timeout(LATE, they.connect(we_at)).await.unwrap().unwrap();
-        let ours = incoming.recv().await.unwrap();
-        carries(&theirs, &ours).await;
-        carries(&ours, &theirs).await;
-    };
-    LocalSet::new().run_until(test).await;
+    let [(we, them_at), (they, we_at)] = routers().await;
+    let mut incoming = we.listen();
+    assert!(timeout(SOON, we.connect(them_at)).await.is_err());
+    let theirs = timeout(LATE, they.connect(we_at)).await.unwrap().unwrap();
+    let ours = incoming.recv().await.unwrap();
+    carries(&theirs, &ours).await;
+    carries(&ours, &theirs).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "local")]
 async fn nobody_gets_in_uncalled() {
-    let test = async {
-        let [(we, _), (they, we_at)] = routers().await;
-        let mut incoming = we.listen();
-        assert!(timeout(SOON, they.connect(we_at)).await.is_err());
-        assert!(incoming.try_recv().is_err());
-    };
-    LocalSet::new().run_until(test).await;
+    let [(we, _), (they, we_at)] = routers().await;
+    let mut incoming = we.listen();
+    assert!(timeout(SOON, they.connect(we_at)).await.is_err());
+    assert!(incoming.try_recv().is_err());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "local")]
 async fn two_that_call_at_once_meet() {
-    let test = async {
-        let [(we, them_at), (they, we_at)] = routers().await;
-        let (mut to_us, mut to_them) = (we.listen(), they.listen());
-        let both = async { tokio::join!(we.connect(them_at), they.connect(we_at)) };
-        let (ours, theirs) = timeout(LATE, both).await.unwrap();
-        carries(&ours.unwrap(), &to_them.recv().await.unwrap()).await;
-        carries(&theirs.unwrap(), &to_us.recv().await.unwrap()).await;
-    };
-    LocalSet::new().run_until(test).await;
+    let [(we, them_at), (they, we_at)] = routers().await;
+    let (mut to_us, mut to_them) = (we.listen(), they.listen());
+    let both = async { tokio::join!(we.connect(them_at), they.connect(we_at)) };
+    let (ours, theirs) = timeout(LATE, both).await.unwrap();
+    carries(&ours.unwrap(), &to_them.recv().await.unwrap()).await;
+    carries(&theirs.unwrap(), &to_us.recv().await.unwrap()).await;
 }

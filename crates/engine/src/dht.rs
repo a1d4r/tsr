@@ -232,7 +232,6 @@ mod tests {
     use std::time::Duration;
 
     use tokio::net::UdpSocket;
-    use tokio::task::LocalSet;
     use tokio::time::timeout;
 
     use super::model::{Net, SEEN};
@@ -296,74 +295,62 @@ mod tests {
         .unwrap();
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "local")]
     async fn searches_share_a_socket_and_close_it() {
-        LocalSet::new()
-            .run_until(async {
-                let (dht, net) = network(81).await;
-                let hash = net.borrow().target;
-                let mut searches = [dht.search(hash).unwrap(), dht.search(hash).unwrap()];
-                let dropped = dht.search(hash).unwrap();
-                drop(dropped);
-                for search in &mut searches {
-                    let found = all(search).await;
-                    let expected: HashSet<_> = net.borrow().peers.iter().copied().collect();
-                    assert_eq!(found, expected);
-                }
-                stopped(&dht).await;
-                assert_eq!(Rc::strong_count(&dht.0), 3, "a task is left");
-            })
-            .await;
+        let (dht, net) = network(81).await;
+        let hash = net.borrow().target;
+        let mut searches = [dht.search(hash).unwrap(), dht.search(hash).unwrap()];
+        let dropped = dht.search(hash).unwrap();
+        drop(dropped);
+        for search in &mut searches {
+            let found = all(search).await;
+            let expected: HashSet<_> = net.borrow().peers.iter().copied().collect();
+            assert_eq!(found, expected);
+        }
+        stopped(&dht).await;
+        assert_eq!(Rc::strong_count(&dht.0), 3, "a task is left");
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "local")]
     async fn a_dropped_search_stops_the_client_and_a_new_one_starts_it() {
-        LocalSet::new()
-            .run_until(async {
-                let (dht, net) = network(82).await;
-                let hash = net.borrow().target;
-                let mut search = dht.search(hash).unwrap();
-                assert!(timeout(SOON, search.next()).await.unwrap().is_some());
-                assert!(dht.0.running.get());
-                drop(search);
-                stopped(&dht).await;
-                // Nobody waits for this one: there is no task to wake.
-                dht.add_node(net.borrow().nodes[0].address);
-                let mut search = dht.search(hash).unwrap();
-                assert!(!all(&mut search).await.is_empty());
-            })
-            .await;
+        let (dht, net) = network(82).await;
+        let hash = net.borrow().target;
+        let mut search = dht.search(hash).unwrap();
+        assert!(timeout(SOON, search.next()).await.unwrap().is_some());
+        assert!(dht.0.running.get());
+        drop(search);
+        stopped(&dht).await;
+        // Nobody waits for this one: there is no task to wake.
+        dht.add_node(net.borrow().nodes[0].address);
+        let mut search = dht.search(hash).unwrap();
+        assert!(!all(&mut search).await.is_empty());
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "local")]
     async fn who_takes_connections_is_announced_at_the_port_others_see() {
-        LocalSet::new()
-            .run_until(async {
-                let (dht, net) = network(83).await;
-                let hash = net.borrow().target;
-                all(&mut dht.search(hash).unwrap()).await;
-                stopped(&dht).await;
-                let told = || net.borrow().told.clone();
-                assert_eq!(told(), []);
+        let (dht, net) = network(83).await;
+        let hash = net.borrow().target;
+        all(&mut dht.search(hash).unwrap()).await;
+        stopped(&dht).await;
+        let told = || net.borrow().told.clone();
+        assert_eq!(told(), []);
 
-                let socket = dht.0.udp.open(false).unwrap();
-                let own = socket.socket().local_addr().unwrap().port();
-                let _incoming = socket.listen();
-                let mut search = dht.search(hash).unwrap();
-                let moved = dht.0.udp.moved(own, || dht.0.udp.port(false));
-                tokio::join!(all(&mut search), moved);
-                stopped(&dht).await;
-                assert_eq!(dht.0.udp.port(false), Some(SEEN.port()));
-                timeout(SOON, async {
-                    while told().len() < 8 {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .unwrap();
-                assert!(told().iter().all(|(_, port)| *port == SEEN.port()));
-            })
-            .await;
+        let socket = dht.0.udp.open(false).unwrap();
+        let own = socket.socket().local_addr().unwrap().port();
+        let _incoming = socket.listen();
+        let mut search = dht.search(hash).unwrap();
+        let moved = dht.0.udp.moved(own, || dht.0.udp.port(false));
+        tokio::join!(all(&mut search), moved);
+        stopped(&dht).await;
+        assert_eq!(dht.0.udp.port(false), Some(SEEN.port()));
+        timeout(SOON, async {
+            while told().len() < 8 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(told().iter().all(|(_, port)| *port == SEEN.port()));
     }
 
     #[test]

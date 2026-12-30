@@ -123,41 +123,37 @@ impl Udp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::task::LocalSet;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn the_port_most_nodes_name_is_told() {
-        let test = async {
-            let udp = Udp::default();
-            assert_eq!(udp.port(false), None);
-            let socket = udp.open(false).unwrap();
-            assert!(Rc::ptr_eq(&socket, &udp.open(false).unwrap()));
-            let own = socket.socket().local_addr().unwrap().port();
-            // A router that gives every address another port.
-            (1..100).for_each(|port| udp.seen(false, port));
-            assert_eq!(udp.port(false), Some(own));
-            let votes = async {
-                for port in [7, 7, 9, 7, 7, 7] {
-                    udp.seen(false, port);
-                    tokio::task::yield_now().await;
-                }
-            };
-            tokio::join!(udp.moved(own, || udp.port(false)), votes);
-            for _ in 0..100 {
-                udp.seen(false, 7);
+        let udp = Udp::default();
+        assert_eq!(udp.port(false), None);
+        let socket = udp.open(false).unwrap();
+        assert!(Rc::ptr_eq(&socket, &udp.open(false).unwrap()));
+        let own = socket.socket().local_addr().unwrap().port();
+        // A router that gives every address another port.
+        (1..100).for_each(|port| udp.seen(false, port));
+        assert_eq!(udp.port(false), Some(own));
+        let votes = async {
+            for port in [7, 7, 9, 7, 7, 7] {
+                udp.seen(false, port);
+                tokio::task::yield_now().await;
             }
-            udp.seen(false, 9);
-            assert_eq!(udp.port(false), Some(7));
-            (0..20).for_each(|_| udp.seen(false, 9));
-            assert_eq!(udp.port(false), Some(9));
-            assert_eq!(udp.port(true), None);
-
-            drop(socket);
-            assert_eq!(udp.port(false), None);
-            let socket = udp.open(false).unwrap();
-            let own = socket.socket().local_addr().unwrap().port();
-            assert_eq!(udp.port(false), Some(own), "the old votes count no more");
         };
-        LocalSet::new().run_until(test).await;
+        tokio::join!(udp.moved(own, || udp.port(false)), votes);
+        for _ in 0..100 {
+            udp.seen(false, 7);
+        }
+        udp.seen(false, 9);
+        assert_eq!(udp.port(false), Some(7));
+        (0..20).for_each(|_| udp.seen(false, 9));
+        assert_eq!(udp.port(false), Some(9));
+        assert_eq!(udp.port(true), None);
+
+        drop(socket);
+        assert_eq!(udp.port(false), None);
+        let socket = udp.open(false).unwrap();
+        let own = socket.socket().local_addr().unwrap().port();
+        assert_eq!(udp.port(false), Some(own), "the old votes count no more");
     }
 }

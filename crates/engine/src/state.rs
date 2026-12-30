@@ -1386,7 +1386,6 @@ pub fn random() -> u64 {
 
 #[cfg(test)]
 pub mod tests {
-    use tokio::task::LocalSet;
     use tsr_wire::peer::Handshake;
     use tsr_wire::torrent::BLOCK;
 
@@ -1504,210 +1503,189 @@ pub mod tests {
         assert_eq!(state.torrents[&id].addresses.len(), MAX_ADDRESSES);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn a_host_has_few_places_and_none_once_it_lied() {
-        let test = async {
-            let (shared, id) = torrent();
-            let port = |port| SocketAddr::from(([8, 8, 9, 9], port));
-            let ports: Vec<_> = (1000..1600).map(port).collect();
-            let honest: Vec<_> = (0..MAX_ADDRESSES).map(address).collect();
-            shared.found(id, &ports, Source::Pex, false);
-            shared.found(id, &honest, Source::Retracker, false);
-            let mut state = shared.state.borrow_mut();
-            let State {
-                torrents, cache, ..
-            } = &mut *state;
-            let torrent = torrents.get_mut(&id).unwrap();
-            let at_host = |torrent: &Torrent| {
-                let known = torrent.addresses.iter();
-                let same = known.filter(|(peer, _)| peer.ip() == port(1).ip());
-                same.map(|(_, address)| address.id).collect::<Vec<_>>()
-            };
-            let liars = at_host(torrent);
-            assert_eq!(liars.len(), MAX_PORTS);
-            (torrent.open, torrent.joined) = (true, true);
-            shared.connect(torrent, PEERS, false, Instant::now());
-            let busy = torrent.busy();
-            torrent.ban(liars[0], cache, Instant::now());
-            assert_eq!(at_host(torrent), []);
-            assert_eq!(torrent.busy(), busy - MAX_PORTS);
-            torrent.open = false;
-            drop(state);
-            shared.found(id, &ports, Source::Pex, false);
-            let state = shared.state.borrow();
-            let torrent = &state.torrents[&id];
-            assert_eq!(at_host(torrent), []);
-            assert_eq!(torrent.addresses.len(), MAX_ADDRESSES - MAX_PORTS);
+        let (shared, id) = torrent();
+        let port = |port| SocketAddr::from(([8, 8, 9, 9], port));
+        let ports: Vec<_> = (1000..1600).map(port).collect();
+        let honest: Vec<_> = (0..MAX_ADDRESSES).map(address).collect();
+        shared.found(id, &ports, Source::Pex, false);
+        shared.found(id, &honest, Source::Retracker, false);
+        let mut state = shared.state.borrow_mut();
+        let State {
+            torrents, cache, ..
+        } = &mut *state;
+        let torrent = torrents.get_mut(&id).unwrap();
+        let at_host = |torrent: &Torrent| {
+            let known = torrent.addresses.iter();
+            let same = known.filter(|(peer, _)| peer.ip() == port(1).ip());
+            same.map(|(_, address)| address.id).collect::<Vec<_>>()
         };
-        LocalSet::new().run_until(test).await;
+        let liars = at_host(torrent);
+        assert_eq!(liars.len(), MAX_PORTS);
+        (torrent.open, torrent.joined) = (true, true);
+        shared.connect(torrent, PEERS, false, Instant::now());
+        let busy = torrent.busy();
+        torrent.ban(liars[0], cache, Instant::now());
+        assert_eq!(at_host(torrent), []);
+        assert_eq!(torrent.busy(), busy - MAX_PORTS);
+        torrent.open = false;
+        drop(state);
+        shared.found(id, &ports, Source::Pex, false);
+        let state = shared.state.borrow();
+        let torrent = &state.torrents[&id];
+        assert_eq!(at_host(torrent), []);
+        assert_eq!(torrent.addresses.len(), MAX_ADDRESSES - MAX_PORTS);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn torrents_nobody_reads_make_room() {
-        let test = async {
-            let (shared, first) = torrent();
-            let mut state = shared.state.borrow_mut();
-            let mut ids = vec![first];
-            for at in 1..MAX_OPEN as u8 + 3 {
-                ids.push(state.add(&shared, [at; 20], String::new(), None, vec![]));
-            }
-            let mut now = Instant::now();
-            for (at, &id) in ids.iter().enumerate() {
-                now += Duration::from_secs(1);
-                shared.open(&mut state, id, now);
-                match at {
-                    0 => _ = state.cache.open(id, 0..1, 1),
-                    // Somebody asks about the second again and again.
-                    _ => shared.open(&mut state, ids[1], now),
-                }
-            }
-            let open = |id: &&TorrentId| state.torrents[id].open;
-            let left: Vec<_> = ids.iter().filter(open).copied().collect();
-            assert_eq!(left, [&ids[..2], &ids[5..]].concat());
-        };
-        LocalSet::new().run_until(test).await;
-    }
-
-    #[tokio::test]
-    async fn a_torrent_nobody_wants_is_closed() {
-        let test = async {
-            let (shared, id) = torrent();
-            let now = Instant::now();
-            let mut state = shared.state.borrow_mut();
+        let (shared, first) = torrent();
+        let mut state = shared.state.borrow_mut();
+        let mut ids = vec![first];
+        for at in 1..MAX_OPEN as u8 + 3 {
+            ids.push(state.add(&shared, [at; 20], String::new(), None, vec![]));
+        }
+        let mut now = Instant::now();
+        for (at, &id) in ids.iter().enumerate() {
+            now += Duration::from_secs(1);
             shared.open(&mut state, id, now);
-            let reader = state.cache.open(id, 0..1, 1);
-            drop(state);
-            let is_open = || shared.state.borrow().torrents[&id].open;
-            shared.tick(now + IDLE * 2);
-            assert!(is_open(), "somebody reads it");
-            shared.state.borrow_mut().cache.close(reader);
-            shared.tick(now + IDLE * 3);
-            assert!(is_open());
-            shared.tick(now + IDLE * 3 + TICK);
-            assert!(!is_open());
-        };
-        LocalSet::new().run_until(test).await;
-    }
-
-    #[tokio::test]
-    async fn a_torrent_opened_again_calls_its_peers_at_once() {
-        let test = async {
-            let (shared, id) = torrent();
-            shared.found(id, &[address(1)], Source::Dht, false);
-            let mut state = shared.state.borrow_mut();
-            shared.open(&mut state, id, Instant::now());
-            let attempt = state.torrents[&id].addresses[&address(1)].attempt;
-            shared.close(&mut state, id);
-            state.leave(id, address(1), attempt, None, Instant::now());
-            let address = &state.torrents[&id].addresses[&address(1)];
-            assert!(address.is_due(false, Instant::now()));
-        };
-        LocalSet::new().run_until(test).await;
-    }
-
-    #[tokio::test]
-    async fn a_call_stands_against_another_once_it_got_through() {
-        let test = async {
-            let (shared, id) = torrent();
-            shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
-            let ours = shared.udp.port(false).unwrap();
-            let [low, high] = [ours - 1, ours + 1].map(|port| ([8, 8, 8, 8], port).into());
-            shared.found(id, &[low, high], Source::Dht, false);
-            let keeps = |peer: SocketAddr, begin: &[u8], rest: u8| {
-                let mut theirs = [rest; 20];
-                theirs[..begin.len()].copy_from_slice(begin);
-                shared.keeps_own(id, peer, &theirs)
-            };
-            assert!(!keeps(high, b"-qB", 0) && !keeps(high, b"-TS0", 0));
-            shared.reached(&[0; 20], low);
-            shared.reached(&[0; 20], high);
-            // Of two like this one the greater id counts, with others the lower port.
-            for peer in [low, high] {
-                assert!(keeps(peer, b"-TS0", 0) && !keeps(peer, b"-TS0", u8::MAX));
+            match at {
+                0 => _ = state.cache.open(id, 0..1, 1),
+                // Somebody asks about the second again and again.
+                _ => shared.open(&mut state, ids[1], now),
             }
-            assert!(keeps(high, b"-qB", 0) && !keeps(low, b"-qB", 0));
-        };
-        LocalSet::new().run_until(test).await;
+        }
+        let open = |id: &&TorrentId| state.torrents[id].open;
+        let left: Vec<_> = ids.iter().filter(open).copied().collect();
+        assert_eq!(left, [&ids[..2], &ids[5..]].concat());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
+    async fn a_torrent_nobody_wants_is_closed() {
+        let (shared, id) = torrent();
+        let now = Instant::now();
+        let mut state = shared.state.borrow_mut();
+        shared.open(&mut state, id, now);
+        let reader = state.cache.open(id, 0..1, 1);
+        drop(state);
+        let is_open = || shared.state.borrow().torrents[&id].open;
+        shared.tick(now + IDLE * 2);
+        assert!(is_open(), "somebody reads it");
+        shared.state.borrow_mut().cache.close(reader);
+        shared.tick(now + IDLE * 3);
+        assert!(is_open());
+        shared.tick(now + IDLE * 3 + TICK);
+        assert!(!is_open());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn a_torrent_opened_again_calls_its_peers_at_once() {
+        let (shared, id) = torrent();
+        shared.found(id, &[address(1)], Source::Dht, false);
+        let mut state = shared.state.borrow_mut();
+        shared.open(&mut state, id, Instant::now());
+        let attempt = state.torrents[&id].addresses[&address(1)].attempt;
+        shared.close(&mut state, id);
+        state.leave(id, address(1), attempt, None, Instant::now());
+        let address = &state.torrents[&id].addresses[&address(1)];
+        assert!(address.is_due(false, Instant::now()));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn a_call_stands_against_another_once_it_got_through() {
+        let (shared, id) = torrent();
+        shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+        let ours = shared.udp.port(false).unwrap();
+        let [low, high] = [ours - 1, ours + 1].map(|port| ([8, 8, 8, 8], port).into());
+        shared.found(id, &[low, high], Source::Dht, false);
+        let keeps = |peer: SocketAddr, begin: &[u8], rest: u8| {
+            let mut theirs = [rest; 20];
+            theirs[..begin.len()].copy_from_slice(begin);
+            shared.keeps_own(id, peer, &theirs)
+        };
+        assert!(!keeps(high, b"-qB", 0) && !keeps(high, b"-TS0", 0));
+        shared.reached(&[0; 20], low);
+        shared.reached(&[0; 20], high);
+        // Of two like this one the greater id counts, with others the lower port.
+        for peer in [low, high] {
+            assert!(keeps(peer, b"-TS0", 0) && !keeps(peer, b"-TS0", u8::MAX));
+        }
+        assert!(keeps(high, b"-qB", 0) && !keeps(low, b"-qB", 0));
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn without_utp_and_the_dht_there_is_no_socket() {
-        let test = async {
-            let (shared, id) = torrent();
-            let on = Limits::default();
-            let off = Limits {
-                utp: false,
-                dht: false,
-                ..on
-            };
-            let searches = || shared.state.borrow().torrents[&id].search.is_some();
-            shared.configure(off);
-            shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
-            assert_eq!((shared.udp.port(false), searches()), (None, false));
-            shared.configure(on);
-            assert!(shared.port().is_some());
-            let incoming = shared.udp.open(false).unwrap();
-            assert!(incoming.is_listening());
-            shared.configure(off);
-            assert_eq!(shared.port(), None);
-            // As the DHT would hold it.
-            assert!(!incoming.is_listening());
-            drop(incoming);
-            assert_eq!(shared.udp.port(false), None);
+        let (shared, id) = torrent();
+        let on = Limits::default();
+        let off = Limits {
+            utp: false,
+            dht: false,
+            ..on
         };
-        LocalSet::new().run_until(test).await;
+        let searches = || shared.state.borrow().torrents[&id].search.is_some();
+        shared.configure(off);
+        shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+        assert_eq!((shared.udp.port(false), searches()), (None, false));
+        shared.configure(on);
+        assert!(shared.port().is_some());
+        let incoming = shared.udp.open(false).unwrap();
+        assert!(incoming.is_listening());
+        shared.configure(off);
+        assert_eq!(shared.port(), None);
+        // As the DHT would hold it.
+        assert!(!incoming.is_listening());
+        drop(incoming);
+        assert_eq!(shared.udp.port(false), None);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn trackers_are_told_the_port_and_not_all_the_time() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let test = async {
-            let (shared, id) = torrent();
-            let on = Limits::default();
-            let off = Limits { utp: false, ..on };
-            let site = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}/a", site.local_addr().unwrap());
-            let ports = Rc::new(RefCell::new(Vec::<u16>::new()));
-            let told = Rc::clone(&ports);
-            spawn_local(async move {
-                loop {
-                    let (mut stream, _) = site.accept().await.unwrap();
-                    let mut request = Vec::new();
-                    while !request.ends_with(b"\r\n\r\n") {
-                        stream.read_buf(&mut request).await.unwrap();
-                    }
-                    let request = String::from_utf8(request).unwrap();
-                    let port = request.split("&port=").nth(1).unwrap();
-                    told.borrow_mut()
-                        .push(port.split('&').next().unwrap().parse().unwrap());
-                    let answer =
-                        "HTTP/1.1 200 OK\r\nContent-Length: 27\r\n\r\nd8:intervali1800e5:peers0:e";
-                    stream.write_all(answer.as_bytes()).await.unwrap();
+        let (shared, id) = torrent();
+        let on = Limits::default();
+        let off = Limits { utp: false, ..on };
+        let site = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/a", site.local_addr().unwrap());
+        let ports = Rc::new(RefCell::new(Vec::<u16>::new()));
+        let told = Rc::clone(&ports);
+        spawn_local(async move {
+            loop {
+                let (mut stream, _) = site.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    stream.read_buf(&mut request).await.unwrap();
                 }
-            });
-            // As the DHT would hold it.
-            let dht = shared.udp.open(false).unwrap();
-            let own = shared.udp.port(false).unwrap();
-            shared.configure(off);
-            shared.set_trackers(vec![url]);
-            shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-            let without = ports.take();
-            // As if the DHT was searched, so nobody there was told of us.
-            let task = Task::spawn(std::future::pending());
-            let search = task.0.clone();
-            {
-                let mut state = shared.state.borrow_mut();
-                state.torrents.get_mut(&id).unwrap().search = Some(task);
+                let request = String::from_utf8(request).unwrap();
+                let port = request.split("&port=").nth(1).unwrap();
+                told.borrow_mut()
+                    .push(port.split('&').next().unwrap().parse().unwrap());
+                let answer =
+                    "HTTP/1.1 200 OK\r\nContent-Length: 27\r\n\r\nd8:intervali1800e5:peers0:e";
+                stream.write_all(answer.as_bytes()).await.unwrap();
             }
-            shared.configure(on);
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let with = ports.take();
-            assert_eq!((without, with), (vec![1], vec![own]));
-            assert!(search.is_finished());
-            drop(dht);
-        };
-        LocalSet::new().run_until(test).await;
+        });
+        // As the DHT would hold it.
+        let dht = shared.udp.open(false).unwrap();
+        let own = shared.udp.port(false).unwrap();
+        shared.configure(off);
+        shared.set_trackers(vec![url]);
+        shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let without = ports.take();
+        // As if the DHT was searched, so nobody there was told of us.
+        let task = Task::spawn(std::future::pending());
+        let search = task.0.clone();
+        {
+            let mut state = shared.state.borrow_mut();
+            state.torrents.get_mut(&id).unwrap().search = Some(task);
+        }
+        shared.configure(on);
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let with = ports.take();
+        assert_eq!((without, with), (vec![1], vec![own]));
+        assert!(search.is_finished());
+        drop(dht);
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
@@ -1744,122 +1722,110 @@ pub mod tests {
         assert_eq!(pauses(3).await, [20, 40, 80]);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn without_ipv6_its_peers_are_forgotten() {
-        let test = async {
-            let (shared, id) = torrent();
-            let peers = ["8.8.8.8:1", "[2001:4860:4860::8888]:1"].map(|peer| peer.parse().unwrap());
-            let known = || shared.state.borrow().torrents[&id].addresses.len();
-            for (ipv6, left, found) in [(Mode::Always, 0, 2), (Mode::Never, 1, 1)] {
-                shared.configure(Limits {
-                    ipv6,
-                    ..Limits::default()
-                });
-                assert_eq!(known(), left);
-                shared.found(id, &peers, Source::Tracker, false);
-                assert_eq!(known(), found);
-            }
-            assert!(shared.utp(true).is_err() && shared.utp(false).is_ok());
-
-            // One that was about to be let in when it was turned off.
-            shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let stream = tokio::net::TcpStream::connect(listener.local_addr().unwrap());
-            let met = Met {
-                transport: Transport::new(Stream::Tcp(stream.await.unwrap())),
-                theirs: Handshake::new([0; 20], [7; 20]),
-                rest: Vec::new(),
-                way: Way {
-                    utp: true,
-                    encrypted: false,
-                },
-            };
-            shared.admit(id, peers[1], met, Instant::now());
-            assert_eq!(known(), 1);
-        };
-        LocalSet::new().run_until(test).await;
-    }
-
-    #[tokio::test]
-    async fn the_dht_and_trackers_come_and_go() {
-        let test = async {
-            let (shared, id) = torrent();
-            let mut shared = Rc::into_inner(shared).unwrap();
-            shared.loopback = false;
-            let shared = Rc::new(shared);
-            let limits = |dht| Limits {
-                dht,
+        let (shared, id) = torrent();
+        let peers = ["8.8.8.8:1", "[2001:4860:4860::8888]:1"].map(|peer| peer.parse().unwrap());
+        let known = || shared.state.borrow().torrents[&id].addresses.len();
+        for (ipv6, left, found) in [(Mode::Always, 0, 2), (Mode::Never, 1, 1)] {
+            shared.configure(Limits {
+                ipv6,
                 ..Limits::default()
-            };
-            shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
-            // No task gets to run here, so nobody is really asked.
-            for dht in [false, true, false] {
-                shared.configure(limits(dht));
-                assert_eq!(shared.state.borrow().torrents[&id].search.is_some(), dht);
-            }
-            for urls in [&["udp://a:1", "udp://b:1"][..], &["udp://b:1"], &[]] {
-                shared.set_trackers(urls.iter().map(ToString::to_string).collect());
-                let state = shared.state.borrow();
-                let trackers = state.torrents[&id].trackers.iter();
-                assert!(trackers.clone().all(|tracker| tracker.task.is_some()));
-                assert!(
-                    trackers
-                        .map(|tracker| &tracker.url[..])
-                        .eq(urls.iter().copied())
-                );
-            }
-            shared.close(&mut shared.state.borrow_mut(), id);
+            });
+            assert_eq!(known(), left);
+            shared.found(id, &peers, Source::Tracker, false);
+            assert_eq!(known(), found);
+        }
+        assert!(shared.utp(true).is_err() && shared.utp(false).is_ok());
+
+        // One that was about to be let in when it was turned off.
+        shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = tokio::net::TcpStream::connect(listener.local_addr().unwrap());
+        let met = Met {
+            transport: Transport::new(Stream::Tcp(stream.await.unwrap())),
+            theirs: Handshake::new([0; 20], [7; 20]),
+            rest: Vec::new(),
+            way: Way {
+                utp: true,
+                encrypted: false,
+            },
         };
-        LocalSet::new().run_until(test).await;
+        shared.admit(id, peers[1], met, Instant::now());
+        assert_eq!(known(), 1);
     }
 
-    #[tokio::test]
-    async fn we_call_ourselves_only_once() {
-        let test = async {
-            let (shared, id) = torrent();
-            shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
-            let us = ([127, 0, 0, 1], shared.udp.port(false).unwrap()).into();
-            shared.found(id, &[us], Source::Tracker, false);
-            let left = async {
-                while shared.state.borrow().torrents[&id].busy() > 0 {
-                    tokio::time::sleep(TICK).await;
-                }
-            };
-            tokio::time::timeout(REST, left).await.unwrap();
+    #[tokio::test(flavor = "local")]
+    async fn the_dht_and_trackers_come_and_go() {
+        let (shared, id) = torrent();
+        let mut shared = Rc::into_inner(shared).unwrap();
+        shared.loopback = false;
+        let shared = Rc::new(shared);
+        let limits = |dht| Limits {
+            dht,
+            ..Limits::default()
+        };
+        shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+        // No task gets to run here, so nobody is really asked.
+        for dht in [false, true, false] {
+            shared.configure(limits(dht));
+            assert_eq!(shared.state.borrow().torrents[&id].search.is_some(), dht);
+        }
+        for urls in [&["udp://a:1", "udp://b:1"][..], &["udp://b:1"], &[]] {
+            shared.set_trackers(urls.iter().map(ToString::to_string).collect());
             let state = shared.state.borrow();
-            let later = Instant::now() + IDLE * 100;
-            assert!(!state.torrents[&id].addresses[&us].is_due(true, later));
-            assert!(state.torrents[&id].links.is_empty());
-        };
-        LocalSet::new().run_until(test).await;
+            let trackers = state.torrents[&id].trackers.iter();
+            assert!(trackers.clone().all(|tracker| tracker.task.is_some()));
+            assert!(
+                trackers
+                    .map(|tracker| &tracker.url[..])
+                    .eq(urls.iter().copied())
+            );
+        }
+        shared.close(&mut shared.state.borrow_mut(), id);
     }
 
-    #[tokio::test]
-    async fn nobody_is_called_while_enough_peers_serve_all_readers() {
-        let test = async {
-            let (shared, id) = torrent();
-            shared.found(id, &[address(1), address(2)], Source::Dht, false);
-            let mut state = shared.state.borrow_mut();
-            let torrent = state.torrents.get_mut(&id).unwrap();
-            for peer in 0..ENOUGH as PeerId {
-                torrent.peers.insert(100 + peer, Peer::default());
+    #[tokio::test(flavor = "local")]
+    async fn we_call_ourselves_only_once() {
+        let (shared, id) = torrent();
+        shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+        let us = ([127, 0, 0, 1], shared.udp.port(false).unwrap()).into();
+        shared.found(id, &[us], Source::Tracker, false);
+        let left = async {
+            while shared.state.borrow().torrents[&id].busy() > 0 {
+                tokio::time::sleep(TICK).await;
             }
-            // No task gets to run here, so nobody is really called.
-            let mut called = |sending, paused| {
-                for peer in torrent.peers.values_mut().take(sending) {
-                    peer.choked = false;
-                }
-                torrent.paused = paused;
-                shared.connect(torrent, PEERS, false, Instant::now());
-                let called = torrent.busy();
-                torrent.addresses.values_mut().for_each(|a| a.task = None);
-                called
-            };
-            assert_eq!(called(ENOUGH - 1, false), 2);
-            assert_eq!(called(ENOUGH, false), 0);
-            assert_eq!(called(ENOUGH, true), 2);
         };
-        LocalSet::new().run_until(test).await;
+        tokio::time::timeout(REST, left).await.unwrap();
+        let state = shared.state.borrow();
+        let later = Instant::now() + IDLE * 100;
+        assert!(!state.torrents[&id].addresses[&us].is_due(true, later));
+        assert!(state.torrents[&id].links.is_empty());
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn nobody_is_called_while_enough_peers_serve_all_readers() {
+        let (shared, id) = torrent();
+        shared.found(id, &[address(1), address(2)], Source::Dht, false);
+        let mut state = shared.state.borrow_mut();
+        let torrent = state.torrents.get_mut(&id).unwrap();
+        for peer in 0..ENOUGH as PeerId {
+            torrent.peers.insert(100 + peer, Peer::default());
+        }
+        // No task gets to run here, so nobody is really called.
+        let mut called = |sending, paused| {
+            for peer in torrent.peers.values_mut().take(sending) {
+                peer.choked = false;
+            }
+            torrent.paused = paused;
+            shared.connect(torrent, PEERS, false, Instant::now());
+            let called = torrent.busy();
+            torrent.addresses.values_mut().for_each(|a| a.task = None);
+            called
+        };
+        assert_eq!(called(ENOUGH - 1, false), 2);
+        assert_eq!(called(ENOUGH, false), 0);
+        assert_eq!(called(ENOUGH, true), 2);
     }
 
     #[test]
@@ -1893,94 +1859,79 @@ pub mod tests {
         assert_eq!(torrent.useless(PEERS, now + CHOKED * 2), []);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn a_reader_that_comes_has_peers_asked_at_once() {
-        let test = async {
-            let (shared, id) = torrent();
-            let now = Instant::now();
-            let mut state = shared.state.borrow_mut();
-            shared.open(&mut state, id, now);
-            seed(&mut state, id, 7);
-            state.plan(now);
-            assert_eq!(asked(&state, id, 7), 0);
-            state.cache.open(id, 0..1, 1);
-            state.plan(now);
-            assert_eq!(asked(&state, id, 7), 2);
-        };
-        LocalSet::new().run_until(test).await;
+        let (shared, id) = torrent();
+        let now = Instant::now();
+        let mut state = shared.state.borrow_mut();
+        shared.open(&mut state, id, now);
+        seed(&mut state, id, 7);
+        state.plan(now);
+        assert_eq!(asked(&state, id, 7), 0);
+        state.cache.open(id, 0..1, 1);
+        state.plan(now);
+        assert_eq!(asked(&state, id, 7), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn a_reader_gets_the_place_that_has_become_free() {
-        let test = async {
-            let (shared, id) = torrent();
-            let now = Instant::now();
-            let mut state = shared.state.borrow_mut();
-            shared.open(&mut state, id, now);
-            state.cache.resize(PIECE as usize);
-            let first = state.cache.open(id, 0..PIECE, PIECE);
-            state.plan(now);
-            let second = state.cache.open(id, PIECE..2 * PIECE, 2 * PIECE);
-            state.cache.starve(second, now);
-            state.plan(now);
-            assert!(!state.cache.admitted(second));
-            state.cache.close(first);
-            drop(state);
-            shared.tick(now);
-            assert!(shared.state.borrow().cache.admitted(second));
-        };
-        LocalSet::new().run_until(test).await;
+        let (shared, id) = torrent();
+        let now = Instant::now();
+        let mut state = shared.state.borrow_mut();
+        shared.open(&mut state, id, now);
+        state.cache.resize(PIECE as usize);
+        let first = state.cache.open(id, 0..PIECE, PIECE);
+        state.plan(now);
+        let second = state.cache.open(id, PIECE..2 * PIECE, 2 * PIECE);
+        state.cache.starve(second, now);
+        state.plan(now);
+        assert!(!state.cache.admitted(second));
+        state.cache.close(first);
+        drop(state);
+        shared.tick(now);
+        assert!(shared.state.borrow().cache.admitted(second));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn what_is_read_is_asked_for_before_what_is_stored() {
-        let test = async {
+        let (shared, [stored, read]) = rivals();
+        // A block in every tick.
+        let limit = u64::from(SECOND * BLOCK);
+        shared.state.borrow_mut().cache.allowance = Quota::new(Some(limit));
+        shared.tick(Instant::now());
+        let state = shared.state.borrow();
+        let asked = [stored, read].map(|id| asked(&state, id, id));
+        assert_eq!(asked, [0, 1]);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn nothing_is_asked_for_to_be_stored_while_a_reader_is_served() {
+        for (rate, all) in [(0, 6), (1, 0)] {
             let (shared, [stored, read]) = rivals();
-            // A block in every tick.
-            let limit = u64::from(SECOND * BLOCK);
-            shared.state.borrow_mut().cache.allowance = Quota::new(Some(limit));
+            let mut state = shared.state.borrow_mut();
+            state.torrents.get_mut(&read).unwrap().rate = rate;
+            drop(state);
             shared.tick(Instant::now());
             let state = shared.state.borrow();
-            let asked = [stored, read].map(|id| asked(&state, id, id));
-            assert_eq!(asked, [0, 1]);
-        };
-        LocalSet::new().run_until(test).await;
+            assert_eq!(asked(&state, stored, stored), all);
+        }
     }
 
-    #[tokio::test]
-    async fn nothing_is_asked_for_to_be_stored_while_a_reader_is_served() {
-        let test = async {
-            for (rate, all) in [(0, 6), (1, 0)] {
-                let (shared, [stored, read]) = rivals();
-                let mut state = shared.state.borrow_mut();
-                state.torrents.get_mut(&read).unwrap().rate = rate;
-                drop(state);
-                shared.tick(Instant::now());
-                let state = shared.state.borrow();
-                assert_eq!(asked(&state, stored, stored), all);
-            }
-        };
-        LocalSet::new().run_until(test).await;
-    }
-
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn a_reader_that_takes_nothing_does_not_go_first_for_long() {
-        let test = async {
-            let (shared, id) = torrent();
-            let now = Instant::now();
-            let mut state = shared.state.borrow_mut();
-            shared.open(&mut state, id, now);
-            store(&mut state, id, [true, false, false]);
-            state.cache.open(id, 0..3 * PIECE, 3 * PIECE);
-            state.plan(now);
-            assert!(state.cache.hungry(id));
-            drop(state);
-            for _ in 0..30 * SECOND {
-                shared.tick(now);
-            }
-            assert!(!shared.state.borrow().cache.hungry(id));
-        };
-        LocalSet::new().run_until(test).await;
+        let (shared, id) = torrent();
+        let now = Instant::now();
+        let mut state = shared.state.borrow_mut();
+        shared.open(&mut state, id, now);
+        store(&mut state, id, [true, false, false]);
+        state.cache.open(id, 0..3 * PIECE, 3 * PIECE);
+        state.plan(now);
+        assert!(state.cache.hungry(id));
+        drop(state);
+        for _ in 0..30 * SECOND {
+            shared.tick(now);
+        }
+        assert!(!shared.state.borrow().cache.hungry(id));
     }
 
     #[test]

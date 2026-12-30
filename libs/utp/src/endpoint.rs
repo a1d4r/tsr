@@ -613,20 +613,17 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn a_connect_given_up_leaves_nothing() {
-        let test = async {
-            let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            let (client, _) = Endpoint::bind("127.0.0.1:0").await;
-            let connect = client.connect(silent.local_addr().unwrap());
-            let waited = tokio::time::timeout(Duration::from_millis(50), connect).await;
-            assert!(waited.is_err());
-            assert_eq!(client.connections(), 0);
-            // Port 0 takes no datagrams, and the kernel says so.
-            let refused = client.connect("127.0.0.1:0".parse().unwrap()).await;
-            assert!(refused.is_err());
-        };
-        LocalSet::new().run_until(test).await;
+        let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let (client, _) = Endpoint::bind("127.0.0.1:0").await;
+        let connect = client.connect(silent.local_addr().unwrap());
+        let waited = tokio::time::timeout(Duration::from_millis(50), connect).await;
+        assert!(waited.is_err());
+        assert_eq!(client.connections(), 0);
+        // Port 0 takes no datagrams, and the kernel says so.
+        let refused = client.connect("127.0.0.1:0".parse().unwrap()).await;
+        assert!(refused.is_err());
     }
 
     /// An idle connection must not wake the process.
@@ -641,134 +638,119 @@ mod tests {
     }
 
     /// Peers that send without being read hold no more than the memory given.
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn unread_data_stays_within_the_memory() {
-        let test = async {
-            let (server, at) = Endpoint::bind("127.0.0.1:0").await;
-            let (client, _) = Endpoint::bind("127.0.0.1:0").await;
-            let data = vec![1; 2 * MIB];
-            let mut incoming = server.listen();
-            let mut streams = Vec::new();
-            for _ in 0..12 {
-                let near = client.connect(at).await.unwrap();
-                streams.push((near, incoming.recv().await.unwrap()));
-            }
-            let writes = streams.iter().map(|(near, _)| near);
-            for near in writes {
-                let write = write_all(near, &data);
-                let stuck = tokio::time::timeout(Duration::from_millis(100), write).await;
-                assert!(stuck.is_err(), "the peer took more than its window");
-            }
-            let held = server.0.held.get();
-            assert!((3 * MIB..=5 * MIB).contains(&held), "{held} bytes held");
-        };
-        LocalSet::new().run_until(test).await;
+        let (server, at) = Endpoint::bind("127.0.0.1:0").await;
+        let (client, _) = Endpoint::bind("127.0.0.1:0").await;
+        let data = vec![1; 2 * MIB];
+        let mut incoming = server.listen();
+        let mut streams = Vec::new();
+        for _ in 0..12 {
+            let near = client.connect(at).await.unwrap();
+            streams.push((near, incoming.recv().await.unwrap()));
+        }
+        let writes = streams.iter().map(|(near, _)| near);
+        for near in writes {
+            let write = write_all(near, &data);
+            let stuck = tokio::time::timeout(Duration::from_millis(100), write).await;
+            assert!(stuck.is_err(), "the peer took more than its window");
+        }
+        let held = server.0.held.get();
+        assert!((3 * MIB..=5 * MIB).contains(&held), "{held} bytes held");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn connections_are_taken_only_while_someone_waits_for_them() {
-        let test = async {
-            let (server, at) = Endpoint::bind("127.0.0.1:0").await;
-            let (client, _) = Endpoint::bind("127.0.0.1:0").await;
-            // Long enough for a slow server to have turned away the first.
-            let soon = Duration::from_millis(500);
-            let connect = async || tokio::time::timeout(soon, client.connect(at)).await;
-            assert!(!server.is_listening());
-            assert!(connect().await.is_err());
-            let incoming = server.listen();
-            assert!(server.is_listening());
-            let mut streams = Vec::new();
-            for _ in 0..WAITING {
-                streams.push(client.connect(at).await.unwrap());
-            }
-            assert!(connect().await.is_err());
-            assert_eq!(server.connections(), WAITING);
-            drop(incoming);
-            assert!(!server.is_listening());
-            assert_eq!(server.connections(), 0, "those nobody took are reset");
-            assert!(connect().await.is_err());
+        let (server, at) = Endpoint::bind("127.0.0.1:0").await;
+        let (client, _) = Endpoint::bind("127.0.0.1:0").await;
+        // Long enough for a slow server to have turned away the first.
+        let soon = Duration::from_millis(500);
+        let connect = async || tokio::time::timeout(soon, client.connect(at)).await;
+        assert!(!server.is_listening());
+        assert!(connect().await.is_err());
+        let incoming = server.listen();
+        assert!(server.is_listening());
+        let mut streams = Vec::new();
+        for _ in 0..WAITING {
+            streams.push(client.connect(at).await.unwrap());
+        }
+        assert!(connect().await.is_err());
+        assert_eq!(server.connections(), WAITING);
+        drop(incoming);
+        assert!(!server.is_listening());
+        assert_eq!(server.connections(), 0, "those nobody took are reset");
+        assert!(connect().await.is_err());
 
-            let mut incoming = server.listen();
-            drop(server);
-            assert!(incoming.recv().await.is_none());
-        };
-        LocalSet::new().run_until(test).await;
+        let mut incoming = server.listen();
+        drop(server);
+        assert!(incoming.recv().await.is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn a_syn_sent_again_is_answered_again() {
-        let test = async {
-            let (server, at) = Endpoint::bind("127.0.0.1:0").await;
-            let mut incoming = server.listen();
+        let (server, at) = Endpoint::bind("127.0.0.1:0").await;
+        let mut incoming = server.listen();
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut connection = Connection::connect(u16::MAX, 5, 0);
+        let mut syn = Vec::new();
+        connection.flush(0, &mut |datagram| {
+            syn = datagram.to_vec();
+            true
+        });
+        for _ in 0..2 {
+            client.send_to(&syn, at).await.unwrap();
+            let mut answer = [0; 100];
+            let length = client.recv(&mut answer).await.unwrap();
+            let header = packet::parse(&answer[..length]).unwrap().header;
+            assert_eq!((header.kind, header.id), (Kind::State, u16::MAX));
+            assert_eq!((header.ack, server.connections()), (5, 1));
+        }
+        let peer = incoming.try_recv().unwrap().peer_addr();
+        assert_eq!(peer, client.local_addr().unwrap());
+        assert!(incoming.try_recv().is_err());
+    }
+
+    /// Two peers may choose the same number: neither knows of the other.
+    #[tokio::test(flavor = "local")]
+    async fn peers_with_the_same_id_are_told_apart() {
+        let (server, at) = Endpoint::bind("127.0.0.1:0").await;
+        let mut incoming = server.listen();
+        for count in 1..=2 {
             let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            let mut connection = Connection::connect(u16::MAX, 5, 0);
+            let mut connection = Connection::connect(7, 5, 0);
             let mut syn = Vec::new();
             connection.flush(0, &mut |datagram| {
                 syn = datagram.to_vec();
                 true
             });
-            for _ in 0..2 {
-                client.send_to(&syn, at).await.unwrap();
-                let mut answer = [0; 100];
-                let length = client.recv(&mut answer).await.unwrap();
-                let header = packet::parse(&answer[..length]).unwrap().header;
-                assert_eq!((header.kind, header.id), (Kind::State, u16::MAX));
-                assert_eq!((header.ack, server.connections()), (5, 1));
-            }
-            let peer = incoming.try_recv().unwrap().peer_addr();
-            assert_eq!(peer, client.local_addr().unwrap());
-            assert!(incoming.try_recv().is_err());
-        };
-        LocalSet::new().run_until(test).await;
+            client.send_to(&syn, at).await.unwrap();
+            let mut buffer = [0; 100];
+            let answer = client.recv(&mut buffer);
+            let answer = tokio::time::timeout(Duration::from_secs(1), answer).await;
+            assert!(answer.is_ok(), "peer {count} is not answered");
+            assert_eq!(server.connections(), count);
+        }
+        let (one, two) = (incoming.try_recv().unwrap(), incoming.try_recv().unwrap());
+        drop(one);
+        eventually("the first stays", || server.connections() == 1).await;
+        drop(two);
+        eventually("the second stays", || server.connections() == 0).await;
     }
 
-    /// Two peers may choose the same number: neither knows of the other.
-    #[tokio::test]
-    async fn peers_with_the_same_id_are_told_apart() {
-        let test = async {
-            let (server, at) = Endpoint::bind("127.0.0.1:0").await;
-            let mut incoming = server.listen();
-            for count in 1..=2 {
-                let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-                let mut connection = Connection::connect(7, 5, 0);
-                let mut syn = Vec::new();
-                connection.flush(0, &mut |datagram| {
-                    syn = datagram.to_vec();
-                    true
-                });
-                client.send_to(&syn, at).await.unwrap();
-                let mut buffer = [0; 100];
-                let answer = client.recv(&mut buffer);
-                let answer = tokio::time::timeout(Duration::from_secs(1), answer).await;
-                assert!(answer.is_ok(), "peer {count} is not answered");
-                assert_eq!(server.connections(), count);
-            }
-            let (one, two) = (incoming.try_recv().unwrap(), incoming.try_recv().unwrap());
-            drop(one);
-            eventually("the first stays", || server.connections() == 1).await;
-            drop(two);
-            eventually("the second stays", || server.connections() == 0).await;
-        };
-        LocalSet::new().run_until(test).await;
-    }
-
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn other_datagrams_pass_through() {
-        let test = async {
-            let (server, at) = Endpoint::bind("127.0.0.1:0").await;
-            let (client, from) = Endpoint::bind("127.0.0.1:0").await;
-            let (sender, mut others) = mpsc::channel(8);
-            server.pass_others(sender);
-            client.socket().writable().await.unwrap();
-            for _ in 0..20 {
-                client.socket().try_send_to(b"d1:y1:qe", at).unwrap();
-            }
-            let datagram = others.recv().await.unwrap();
-            assert_eq!(datagram, (b"d1:y1:qe".to_vec(), from));
-            let _incoming = server.listen();
-            client.connect(at).await.unwrap();
-            assert_eq!(others.len(), 7);
-        };
-        LocalSet::new().run_until(test).await;
+        let (server, at) = Endpoint::bind("127.0.0.1:0").await;
+        let (client, from) = Endpoint::bind("127.0.0.1:0").await;
+        let (sender, mut others) = mpsc::channel(8);
+        server.pass_others(sender);
+        client.socket().writable().await.unwrap();
+        for _ in 0..20 {
+            client.socket().try_send_to(b"d1:y1:qe", at).unwrap();
+        }
+        let datagram = others.recv().await.unwrap();
+        assert_eq!(datagram, (b"d1:y1:qe".to_vec(), from));
+        let _incoming = server.listen();
+        client.connect(at).await.unwrap();
+        assert_eq!(others.len(), 7);
     }
 }
