@@ -17,7 +17,7 @@ import { Card } from "./card.tsx";
 import { EditDialog } from "./edit.tsx";
 import type { Sort } from "./list.ts";
 import { pick, SORTS } from "./list.ts";
-import { additions, dismiss, lastList, loadList } from "./listed.ts";
+import { changes, dismiss, isDeleting, lastList, loadList, whileDeleting } from "./listed.ts";
 import { RemoveFiles } from "./remove-files.tsx";
 import { categoryName, t } from "./text.ts";
 import "./torrents.css";
@@ -53,7 +53,7 @@ export function Torrents(): JSX.Element {
   const chosen = (): string | undefined => categories().find((known) => known === category());
   const found = createMemo(() => pick(all(), { search: search(), category: chosen(), sort: sort() }));
 
-  createEffect(additions, () => void refresh(), { defer: true });
+  createEffect(changes, () => void refresh(), { defer: true });
 
   let page: HTMLDivElement | undefined;
 
@@ -98,20 +98,22 @@ export function Torrents(): JSX.Element {
     if (!(await confirm(question))) {
       return;
     }
-    try {
-      for (const [at, hash] of hashes.entries()) {
-        setRemoved(at / hashes.length);
-        dismiss(hash);
-        await removeTorrent(hash, files() && halves.has(hash));
+    await whileDeleting(hashes, async () => {
+      try {
+        for (const [at, hash] of hashes.entries()) {
+          setRemoved(at / hashes.length);
+          dismiss(hash);
+          await removeTorrent(hash, files() && halves.has(hash));
+        }
+        notify(t().removedAll);
+      } catch (error) {
+        notifyError(errorMessage(error));
       }
-      notify(t().removedAll);
-    } catch (error) {
-      notifyError(errorMessage(error));
-    }
-    setRemoved(undefined);
-    await refresh();
-    flush();
-    focusIfLost(page);
+      setRemoved(undefined);
+      await refresh();
+      flush();
+      focusIfLost(page);
+    });
   };
 
   return (
@@ -129,7 +131,7 @@ export function Torrents(): JSX.Element {
           </Button>
           <Menu
             label={t().listActions}
-            disabled={removed() !== undefined}
+            disabled={all().some((torrent) => isDeleting(torrent.hash))}
             items={[{ label: t().removeAll, icon: "trash", danger: true, onSelect: () => void removeAll() }]}
           />
         </Show>
@@ -185,7 +187,7 @@ export function Torrents(): JSX.Element {
             >
               <ul class={rows() ? "cards rows" : "cards grid"}>
                 <For each={found()} keyed={(torrent) => torrent.hash}>
-                  {(torrent) => <Card torrent={torrent()} onEdit={() => setEditing(torrent())} onGone={() => void gone(torrent().hash)} />}
+                  {(torrent) => <Card torrent={torrent()} onEdit={() => setEditing(torrent())} onGone={() => gone(torrent().hash)} />}
                 </For>
               </ul>
             </Show>

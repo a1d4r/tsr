@@ -3,15 +3,16 @@ import { Show } from "solid-js";
 import { size, speed } from "../format.ts";
 import { torrentHref } from "../nav.ts";
 import { t as common } from "../text.ts";
-import { isDownload, nameOf, stateOf, stored } from "../torrent.ts";
+import { isDownload, nameOf, stored } from "../torrent.ts";
 import type { Torrent } from "../types.ts";
 import { Icon } from "../ui/icons.tsx";
 import { Poster } from "../ui/poster.tsx";
 import { Progress } from "../ui/status.tsx";
+import { doing } from "./listed.ts";
 import { TorrentMenu } from "./menu.tsx";
 import { categoryName, t } from "./text.ts";
 
-type CardProps = { torrent: Torrent; onEdit: () => void; onGone: () => void };
+type CardProps = { torrent: Torrent; onEdit: () => void; onGone: () => void | Promise<void> };
 
 export function Card(props: CardProps): JSX.Element {
   const name = (): string => nameOf(props.torrent);
@@ -28,12 +29,12 @@ export function Card(props: CardProps): JSX.Element {
           <Show when={props.torrent.category}>{(category) => <span>{categoryName(category())}</span>}</Show>
         </p>
         <Show when={props.torrent.torrent_size && isDownload(props.torrent)}>
-          <Progress value={stored(props.torrent)} label={stateOf(props.torrent)} />
+          <Progress value={stored(props.torrent)} label={doing(props.torrent)} />
         </Show>
         <Show when={props.torrent.storage_error}>{(text) => <p class="note bad">{text().replace(/^\/.*: /, "")}</p>}</Show>
       </div>
       <div class="now">
-        <span class="state">{stateOf(props.torrent)}</span>
+        <span class="state">{doing(props.torrent)}</span>
         <Show when={open()}>
           <span class="count" title={t().peers}>
             <Icon name="peers" />

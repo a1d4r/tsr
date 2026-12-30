@@ -3,12 +3,13 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, flush, Show } from "solid-js";
 import { baseName, errorMessage, getTorrent, isApiError, listViewed, magnetUrl, playlistUrl, setTime, setViewed } from "../api.ts";
 import { date, size, speed } from "../format.ts";
-import { go, TORRENTS } from "../nav.ts";
+import { go, route, TORRENTS } from "../nav.ts";
 import type { Poll } from "../state.ts";
 import { createPoll } from "../state.ts";
 import { t as common } from "../text.ts";
-import { isDownload, nameOf, preloaded, stateOf, stored, troubleOf } from "../torrent.ts";
+import { isDownload, nameOf, preloaded, stored, troubleOf } from "../torrent.ts";
 import { EditDialog } from "../torrents/edit.tsx";
+import { doing, setChanges } from "../torrents/listed.ts";
 import { TorrentMenu } from "../torrents/menu.tsx";
 import type { Torrent, TorrentFile } from "../types.ts";
 import { Button, IconButton, LinkButton } from "../ui/button.tsx";
@@ -118,6 +119,17 @@ export function Details(props: { hash: string }): JSX.Element {
     }
   };
 
+  /** Asked about again, a closed torrent would open, so the page is left with it. */
+  const gone = (): void => {
+    const now = route();
+    // It took a while, and another page may be open by now.
+    if (now.page === "torrent" && now.hash === props.hash) {
+      go(TORRENTS);
+    } else {
+      setChanges((times) => times + 1);
+    }
+  };
+
   return (
     <div class="page details">
       <LinkButton href={TORRENTS} kind="quiet" icon="back">
@@ -134,12 +146,12 @@ export function Details(props: { hash: string }): JSX.Element {
                 <Show when={torrent().name && torrent().name !== nameOf(torrent()) && torrent().name !== props.hash}>
                   <p class="note">{torrent().name}</p>
                 </Show>
-                <p class="muted">{stateOf(torrent())}</p>
+                <p class="muted">{doing(torrent())}</p>
                 <Show when={torrent().stat === 2}>
-                  <Progress value={preloaded(torrent())} label={stateOf(torrent())} />
+                  <Progress value={preloaded(torrent())} label={doing(torrent())} />
                 </Show>
                 <Show when={torrent().torrent_size && isDownload(torrent())}>
-                  <Progress value={stored(torrent())} label={stateOf(torrent())} />
+                  <Progress value={stored(torrent())} label={doing(torrent())} />
                 </Show>
                 <Show when={torrent().torrent_size && torrent().storage_path}>
                   {(path) => (
@@ -184,8 +196,7 @@ export function Details(props: { hash: string }): JSX.Element {
                   </LinkButton>
                 </Show>
                 <CopyButton text={magnetUrl(props.hash, nameOf(torrent()))}>{common().copyMagnet}</CopyButton>
-                {/* Asked about again, a closed torrent would open, so the page is left with it. */}
-                <TorrentMenu torrent={torrent()} onEdit={() => setEditing(torrent())} onGone={() => go(TORRENTS)} />
+                <TorrentMenu torrent={torrent()} onEdit={() => setEditing(torrent())} onGone={gone} />
               </div>
               <p class="hash">
                 <span class="muted">{t().hash}</span>

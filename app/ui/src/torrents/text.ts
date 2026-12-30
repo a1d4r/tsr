@@ -80,6 +80,7 @@ export const t = dictionary(
     removeAllTitle: (count: number) => `Удалить все раздачи: ${count}?`,
     removeAllText: (half: boolean) =>
       `Удалятся и раздачи, скрытые поиском или категорией. Отменить нельзя.\n${half ? "Остальные скачанные" : "Скачанные"} файлы останутся.`,
+    deleting: "Удаляется",
     removing: "Удаляем раздачи",
     removedAll: "Все раздачи удалены",
   },
@@ -161,6 +162,7 @@ export const t = dictionary(
     removeAllTitle: (count: number) => `Delete all torrents: ${count}?`,
     removeAllText: (half: boolean) =>
       `Torrents hidden by the search or category go too. This cannot be undone.\n${half ? "Other downloaded" : "Downloaded"} files stay.`,
+    deleting: "Deleting",
     removing: "Deleting torrents",
     removedAll: "All torrents deleted",
   },

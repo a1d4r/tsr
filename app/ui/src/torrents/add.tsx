@@ -11,7 +11,7 @@ import { notify, notifyError } from "../ui/notice.tsx";
 import { Progress } from "../ui/status.tsx";
 import { DescriptionFields, trimmed } from "./fields.tsx";
 import { isLink, readLinks } from "./list.ts";
-import { expect, isListed, setAdditions } from "./listed.ts";
+import { expect, isListed, setChanges } from "./listed.ts";
 import { t } from "./text.ts";
 import "./torrents.css";
 
@@ -107,7 +107,7 @@ async function add(): Promise<void> {
   const added = all.length - failed.size;
   if (added > 0) {
     notify(all.length === 1 && old === 1 ? t().already : t().addedCount(added));
-    setAdditions((times) => times + 1);
+    setChanges((times) => times + 1);
   }
   const left = all.filter((source) => failed.has(source));
   const reasons = left.map((source) => ({ label: typeof source === "string" ? source : source.name, text: failed.get(source) ?? "" }));

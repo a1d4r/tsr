@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import { listTorrents } from "../api.ts";
-import { nameOf } from "../torrent.ts";
+import { nameOf, stateOf } from "../torrent.ts";
 import type { Torrent } from "../types.ts";
 import { notifyError } from "../ui/notice.tsx";
 import { lost } from "./list.ts";
@@ -10,15 +10,34 @@ import { t } from "./text.ts";
 let last: Array<Torrent> | undefined;
 // Those taken away here: nobody has to be told that they are gone.
 const dismissed = new Set<string>();
+const [deleting, setDeleting] = createSignal<ReadonlyArray<string>>([]);
 
-/** Counts the times torrents were added, for the list to ask at once. */
-export const [additions, setAdditions] = createSignal(0);
+export const isDeleting = (hash: string): boolean => deleting().includes(hash);
+
+/** Marks torrents while they are being deleted, for nobody to delete them twice. `work` lasts until they are out of sight. */
+export async function whileDeleting(hashes: ReadonlyArray<string>, work: () => Promise<void>): Promise<void> {
+  setDeleting((before) => [...before, ...hashes]);
+  try {
+    await work();
+  } finally {
+    setDeleting((before) => before.filter((hash) => !hashes.includes(hash)));
+  }
+}
+
+/** What a torrent does now, on its card and its page. */
+export const doing = (torrent: Torrent): string => (isDeleting(torrent.hash) ? t().deleting : stateOf(torrent));
+
+/** Counts the times torrents were added or taken away past the list, for it to ask at once. */
+export const [changes, setChanges] = createSignal(0);
 
 export const lastList = (): Array<Torrent> | undefined => last;
 
 export const isListed = (hash: string): boolean => last?.some((torrent) => torrent.hash === hash) ?? false;
 
 export const dismiss = (hash: string): void => void dismissed.add(hash);
+
+/** The list opens with what it had, and that is not there any more. */
+export const forget = (hash: string): void => void (last = last?.filter((torrent) => torrent.hash !== hash));
 
 /** It may be the one that was dismissed before. */
 export const expect = (hash: string): void => void dismissed.delete(hash);

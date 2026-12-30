@@ -8,7 +8,7 @@ import { copyAndTell } from "../ui/copy.ts";
 import { confirm } from "../ui/dialog.tsx";
 import { Menu } from "../ui/menu.tsx";
 import { notifyError } from "../ui/notice.tsx";
-import { dismiss } from "./listed.ts";
+import { dismiss, forget, isDeleting, whileDeleting } from "./listed.ts";
 import { RemoveFiles } from "./remove-files.tsx";
 import { t } from "./text.ts";
 
@@ -16,11 +16,12 @@ type TorrentMenuProps = {
   torrent: Torrent;
   onEdit: () => void;
   /** It is closed now, or not there any more. */
-  onGone: () => void;
+  onGone: () => void | Promise<void>;
 };
 
 export function TorrentMenu(props: TorrentMenuProps): JSX.Element {
   const name = (): string => nameOf(props.torrent);
+  const deleting = (): boolean => isDeleting(props.torrent.hash);
   const act = async (work: (hash: string) => Promise<void>): Promise<void> => {
     const { hash } = props.torrent;
     try {
@@ -30,7 +31,7 @@ export function TorrentMenu(props: TorrentMenuProps): JSX.Element {
       notifyError(errorMessage(error));
       return;
     }
-    props.onGone();
+    await props.onGone();
   };
   const drop = async (): Promise<void> => {
     if (await confirm({ title: t().dropTitle, text: t().dropText(name()), action: t().drop })) {
@@ -54,17 +55,27 @@ export function TorrentMenu(props: TorrentMenuProps): JSX.Element {
         )
       : undefined;
     if (await confirm({ title: t().removeTitle, text: name(), action: t().remove, danger: true, more })) {
-      await act((hash) => removeTorrent(hash, files()));
+      const work = async (hash: string): Promise<void> => {
+        await removeTorrent(hash, files());
+        forget(hash);
+      };
+      await whileDeleting([props.torrent.hash], () => act(work));
     }
   };
   return (
     <Menu
-      label={t().actions(name())}
+      // Not disabled itself: it has the focus.
+      label={deleting() ? `${t().deleting}: ${name()}` : t().actions(name())}
       items={[
-        { label: t().edit, icon: "edit", onSelect: () => props.onEdit() },
+        { label: t().edit, icon: "edit", disabled: deleting(), onSelect: () => props.onEdit() },
         { label: common().copyMagnet, icon: "link", onSelect: () => void copyAndTell(magnetUrl(props.torrent.hash, name())) },
-        { label: t().drop, icon: "stop", disabled: props.torrent.stat === 5 || isDownload(props.torrent), onSelect: () => void drop() },
-        { label: t().remove, icon: "trash", danger: true, onSelect: () => void remove() },
+        {
+          label: t().drop,
+          icon: "stop",
+          disabled: deleting() || props.torrent.stat === 5 || isDownload(props.torrent),
+          onSelect: () => void drop(),
+        },
+        { label: t().remove, icon: "trash", danger: true, disabled: deleting(), onSelect: () => void remove() },
       ]}
     />
   );
