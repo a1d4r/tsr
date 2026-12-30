@@ -391,14 +391,22 @@ impl Rc4 {
     pub fn apply(&mut self, data: &mut [u8]) {
         let state = &mut self.state;
         let (mut i, mut j) = (self.i, self.j);
+        // The next element is read before this one is written: the processor need not wait for that.
+        let mut a = state[usize::from(i.wrapping_add(1))];
         for byte in data {
             i = i.wrapping_add(1);
-            let a = state[usize::from(i)];
             j = j.wrapping_add(a as u8);
             let b = state[usize::from(j)];
+            let next = i.wrapping_add(1);
+            let after = if j == next {
+                a
+            } else {
+                state[usize::from(next)]
+            };
             state[usize::from(i)] = b;
             state[usize::from(j)] = a;
             *byte ^= state[usize::from(a.wrapping_add(b) as u8)] as u8;
+            a = after;
         }
         (self.i, self.j) = (i, j);
     }
@@ -470,6 +478,17 @@ mod tests {
             choice,
             stream: b"what the peer says first".to_vec(),
         }
+    }
+
+    /// Against another RC4: the other tests encrypt and decrypt with the same one.
+    #[test]
+    fn the_keystream_is_that_of_rc4() {
+        let mut stream = [0; 16];
+        Rc4::new(&std::array::from_fn(|at| at as u8 + 1)).apply(&mut stream);
+        assert_eq!(
+            stream.map(|byte| format!("{byte:02x}")).concat(),
+            "d0ef0c6b23f128219c352c15881d52c1"
+        );
     }
 
     /// Against Python's `pow`, with a base above the prime.
