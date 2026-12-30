@@ -68,6 +68,8 @@ const TRACKERS: [&str; 10] = [
 const FAREWELL: Duration = Duration::from_secs(2);
 /// After so many bytes without a pause others get their turn.
 const TURN: usize = 4 << 20;
+/// How much of a response is written at a time.
+const PART: usize = 64 << 10;
 
 /// Serves until the system or a user asks it to stop.
 pub async fn serve(
@@ -595,11 +597,12 @@ impl Connection {
     pub async fn respond(&mut self, mut head: Head, body: &[u8]) -> io::Result<()> {
         head.length = body.len() as u64;
         self.keep &= self.body == Unread::Length(0);
+        let body = if self.bodiless { &[] } else { body };
+        let (first, rest) = body.split_at(body.len().min(PART));
         let mut wire = self.encode(&head).into_bytes();
-        if !self.bodiless {
-            wire.extend_from_slice(body);
-        }
-        self.write(&wire).await
+        wire.extend_from_slice(first);
+        self.write(&wire).await?;
+        self.write(rest).await
     }
 
     /// A response with only a head: to `HEAD`, or one that has no body.
@@ -670,7 +673,10 @@ impl Connection {
     }
 
     async fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        timeout(STEP, self.socket.write(bytes)).await?
+        for part in bytes.chunks(PART) {
+            timeout(STEP, self.socket.write(part)).await??;
+        }
+        Ok(())
     }
 }
 

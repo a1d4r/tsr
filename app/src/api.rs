@@ -184,6 +184,9 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
         // Lampa sends JSON without saying so: the type is not looked at.
         let outcome = match json::parse(&body) {
             Ok(body) => match path {
+                "/torrents" if text(&body, "action") == "list" => {
+                    return raw(to, 200, &list_torrents(&app.library)).await;
+                }
                 "/torrents" => torrents(app, request, &body).await,
                 "/settings" => settings(app, request, &body).await,
                 "/cache" => cache(app, &body),
@@ -232,6 +235,10 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
 async fn json(to: &mut Connection, status: u16, value: &Value) -> io::Result<()> {
     let mut body = String::new();
     value.write(&mut body);
+    raw(to, status, &body).await
+}
+
+async fn raw(to: &mut Connection, status: u16, body: &str) -> io::Result<()> {
     let head = Head::new(status).header("Content-Type", "application/json; charset=utf-8");
     to.respond(head, body.as_bytes()).await
 }
@@ -286,6 +293,21 @@ fn named(body: &Value) -> Outcome<Option<InfoHash>> {
     }
 }
 
+/// All torrents as JSON. Together they may be large, so each is written before the next is made.
+fn list_torrents(library: &Library) -> String {
+    let mut out = "[".to_string();
+    for (hash, open) in library.list() {
+        if let Some(torrent) = status::torrent(library, &hash, open.as_ref()) {
+            if out.len() > 1 {
+                out.push(',');
+            }
+            torrent.write(&mut out);
+        }
+    }
+    out.push(']');
+    out
+}
+
 async fn torrents(app: &App, request: &Request, body: &Value) -> Outcome<Option<Value>> {
     let library = &app.library;
     let files = body.get("delete_files") == Some(&Value::Bool(true));
@@ -325,12 +347,6 @@ async fn torrents(app: &App, request: &Request, body: &Value) -> Outcome<Option<
                 true => Ok(status::full(library, &hash)),
                 false => refuse(404, ""),
             }
-        }
-        "list" => {
-            let shown = library.list().into_iter();
-            let shown =
-                shown.filter_map(|(hash, open)| status::torrent(library, &hash, open.as_ref()));
-            Ok(Some(Value::Array(shown.collect())))
         }
         "set" => {
             if let Some(hash) = named(body)? {
