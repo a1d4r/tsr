@@ -389,6 +389,14 @@
   .settings .rail .icon {
     display: none;
   }
+  .settings .rail button {
+    position: relative;
+  }
+  .settings .rail .dot {
+    position: absolute;
+    top: 0.3rem;
+    right: 0.2rem;
+  }
   .settings .tabs > button {
     position: absolute;
     top: 0;
