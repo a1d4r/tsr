@@ -57,7 +57,6 @@ fn refuse<T>(status: u16, text: impl Into<String>) -> Outcome<T> {
 }
 
 impl App {
-    /// Starts all there is and takes the addresses.
     pub fn open(directory: &Path, config: Config) -> Result<Rc<App>, String> {
         let settings = config.settings();
         let ready = apply::prepare(&settings, |_| true, &Doors::default());
@@ -113,7 +112,7 @@ impl App {
         changes: &[(String, Value)],
         reset: &[String],
     ) -> Result<(), Failure> {
-        // Until all is done: another change is to come upon all of this one or nothing.
+        // Held to the end, so that changes do not mix.
         let _turn = self.config.settle().await;
         if !self.still_admits(to, request) {
             return Err(Failure(401, Invalid::new("", "")));
@@ -142,7 +141,7 @@ impl App {
         Ok(())
     }
 
-    /// What a start puts up with, for the sake of servers that run, but no change is to bring about.
+    /// What a change may not do, though the server would start with it.
     fn check(&self, changes: &[(String, Value)], new: &Settings) -> Result<(), Invalid> {
         let set = changes.iter().filter(|(_, value)| *value != Value::Null);
         let is_changed = |name| set.clone().any(|(changed, _)| changed == name);

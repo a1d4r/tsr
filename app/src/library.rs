@@ -60,7 +60,6 @@ pub struct Details {
 }
 
 impl Details {
-    /// Takes each from where it is found by its name.
     pub fn read(text: impl Fn(&str) -> String) -> Details {
         Details {
             title: text("title"),

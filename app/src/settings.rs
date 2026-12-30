@@ -178,7 +178,7 @@ impl Key {
 
     /// Reads what a flag or a variable says.
     pub fn read(&self, text: &str) -> Result<Value, String> {
-        // These may be called so.
+        // `default` may be their real name.
         let is_name = matches!(
             self.kind,
             Kind::Folder | Kind::Text | Kind::Bucket | Kind::Secret

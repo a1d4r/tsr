@@ -18,7 +18,7 @@ use crate::settings::Settings;
 /// The cache keeps no more of the end of a file than this, nor than a sixteenth of itself.
 /// The start of a file comes first: the end has at most half of what is fetched.
 const INDEX: u64 = 4 << 20;
-/// Without anything new for so long a preload is over: its readers take room that others need.
+/// A preload that gets nothing for so long ends: its readers take room that others need.
 const PATIENCE: Duration = Duration::from_secs(90);
 
 pub struct Preload {

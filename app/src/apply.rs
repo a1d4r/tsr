@@ -33,12 +33,12 @@ impl Drop for Door {
 pub struct Doors {
     plain: Option<Door>,
     secret: Option<Door>,
-    /// What each new connection to the second one gets.
+    /// For new connections to `secret`.
     pub acceptor: Option<TlsAcceptor>,
 }
 
 impl Doors {
-    /// Whether connections to `local`, one end of a connection there is, are still taken.
+    /// Whether the address that a connection came to, `local`, is still open.
     pub fn is_open(&self, local: SocketAddr, secret: bool) -> bool {
         let door = if secret { &self.secret } else { &self.plain };
         let Some(Ok(open)) = door.as_ref().map(|door| door.listener.local_addr()) else {
@@ -70,7 +70,7 @@ impl Doors {
             })
             .collect::<Vec<_>>();
         match listen(address, &[]) {
-            // `0.0.0.0` has no room next to our own `127.0.0.1`.
+            // `0.0.0.0` cannot be taken next to our own `127.0.0.1` unless they share the port.
             Err(error) if error.kind() == ErrorKind::AddrInUse && !ours.is_empty() => {
                 listen(address, &ours).map(Some)
             }
@@ -79,7 +79,7 @@ impl Doors {
     }
 }
 
-/// What the settings need from outside. None: it stays as it is.
+/// What was read and opened for new settings. None: it stays as it is.
 pub struct Ready {
     accounts: Option<Accounts>,
     keys: Option<Keys>,
@@ -131,7 +131,7 @@ fn unless_kept<T>(read: Result<T, Invalid>, asked: bool) -> Result<Option<T>, In
     }
 }
 
-/// Without a pause in it, so that no request sees some settings changed and others not.
+/// Not async, so that no request sees only some of the settings changed.
 pub fn apply(app: &Rc<App>, settings: &Settings, ready: Ready) {
     log::set_level(settings.log);
     if let Some(accounts) = ready.accounts {

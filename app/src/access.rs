@@ -81,9 +81,8 @@ pub fn is_ours(request: &Request, hosts: &[String]) -> bool {
             .any(|host| host.trim_end_matches('.').eq_ignore_ascii_case(&name))
 }
 
-/// Whether a page of another site asks. Our own says `X-TSR`, as behind a proxy its name may be
-/// another. A stranger's cannot: the browser would ask for leave first, and `X-TSR` is not among
-/// the headers allowed.
+/// Whether a page of another site asks. Ours sends `X-TSR`, as behind a proxy the host may differ
+/// from the origin. Other sites cannot send it: CORS does not allow this header.
 pub fn is_foreign(request: &Request) -> bool {
     if request.header("x-tsr").is_some() {
         return false;

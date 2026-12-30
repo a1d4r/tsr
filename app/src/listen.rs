@@ -35,8 +35,8 @@ const PROBE: (Duration, Duration) = (Duration::from_secs(60), Duration::from_sec
 #[cfg(target_os = "linux")]
 const UNSENT: u32 = 128 << 10;
 
-/// Takes an address. `ours` are those of our listeners that have the same port: the system lets it
-/// be shared with them if they agree to, and they do for just as long as this takes.
+/// Takes an address. `ours` are our own listeners on the same port: they share it only while this
+/// runs.
 pub fn listen(address: SocketAddr, ours: &[&TcpListener]) -> io::Result<TcpListener> {
     let listen = || {
         let socket = match address {
@@ -105,7 +105,6 @@ pub fn acceptor(certificate: &Path, key: &Path) -> Result<TlsAcceptor, String> {
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
-/// Takes connections forever.
 pub async fn accept(listener: Rc<TcpListener>, secret: bool, app: Rc<App>) {
     let mut told = None::<Instant>;
     // It goes on for as long as somebody asks.

@@ -216,11 +216,11 @@ impl Config {
                     value => new.insert(name, value.clone()),
                 };
             }
-            // Each change where it belongs is to make sense. Else a password next to a `no_auth`
-            // of the file would pass, but only until the next start opens the server again.
+            // Checked as if every change were kept where it belongs. Otherwise a password would pass
+            // next to `no_auth` in the file, and the next start would open the server again.
             let state = with(new, true)?;
-            // What is changed here for now may be all that lets the rest pass. A file with which
-            // the next start fails is not written: then all of it is for now.
+            // The changes may be good only together with temporary ones. A file the server would not
+            // start with is not written, and all of them become temporary.
             let next = Sources::saved(&self.fixed, &state.file).merge();
             if Settings::new(&next).is_ok() {
                 let write = Some((old, encode(&state.file)));
@@ -258,7 +258,7 @@ impl Config {
     }
 }
 
-/// Where settings come from, what goes before comes first.
+/// Where settings come from, the most important first.
 struct Sources<'a> {
     session: Option<&'a Values>,
     fixed: &'a Fixed,
@@ -276,7 +276,7 @@ impl<'a> Sources<'a> {
         }
     }
 
-    /// How early a source comes, its name, and what it says, if anything.
+    /// The rank of the source that sets this, its name and the value.
     fn find(&self, name: &str) -> (u8, &'static str, Option<&Value>) {
         if let Some(value) = self.session.and_then(|session| session.get(name)) {
             return (0, "session", Some(value));
@@ -290,8 +290,8 @@ impl<'a> Sources<'a> {
         }
     }
 
-    /// Whether a password takes the place of what a later source says of having none. The other way
-    /// round the server refuses: it is not to open up unnoticed.
+    /// Whether a password overrides `no_auth` of a less important source. The other way round is an
+    /// error, so that the server does not open up unnoticed.
     fn has_password(&self) -> bool {
         let (rank, _, account) = self.find("auth");
         rank < self.find("no_auth").0 && account.is_some_and(|account| *account != Value::Null)
