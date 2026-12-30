@@ -19,6 +19,7 @@ mod stand;
 mod status;
 mod viewed;
 
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -32,7 +33,7 @@ fn main() -> ExitCode {
     let started = match command {
         Ok(Command::Run(options)) => {
             for name in options::unknown(std::env::vars_os().map(|(name, _)| name)) {
-                eprintln!("{name} is not a setting");
+                tsr_engine::warning!("{name} is not a setting");
             }
             let directory = options.directory.clone();
             Config::open(options).map(|config| (directory, config))
@@ -50,17 +51,22 @@ fn main() -> ExitCode {
     let (directory, config) = match started {
         Ok(started) => started,
         Err(error) => {
-            eprintln!("tsr: {error}\nTry 'tsr --help'.");
+            say(&format!("{error}\nTry 'tsr --help'."));
             return ExitCode::from(2);
         }
     };
     match run(&directory, config) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("tsr: {error}");
+            say(&error);
             ExitCode::FAILURE
         }
     }
+}
+
+/// Unlike `eprintln!` it does not panic when nobody can be told.
+fn say(error: &str) {
+    let _ = writeln!(io::stderr(), "tsr: {error}");
 }
 
 fn run(directory: &Path, config: Config) -> Result<(), String> {

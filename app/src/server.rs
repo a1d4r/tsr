@@ -103,13 +103,13 @@ pub async fn serve(
     library.account.keys.replace(keys);
     let app = Rc::new(App::new(library, accounts, config));
     app.library.resume();
-    eprintln!(
+    tsr_engine::info!(
         "tsr {} serves http://{}",
         env!("CARGO_PKG_VERSION"),
         settings.listen
     );
     if let Some(tls) = &settings.tls {
-        eprintln!("and https://{}", tls.listen);
+        tsr_engine::info!("and https://{}", tls.listen);
     }
     let secret = secret.map(|(listener, acceptor)| {
         let app = Rc::clone(&app);
@@ -122,7 +122,7 @@ pub async fn serve(
     if let Some(secret) = secret {
         secret.abort();
     }
-    eprintln!("stopping");
+    tsr_engine::info!("stopping");
     tokio::select! {
         () = finish(&app) => {}
         // Whoever asks twice does not want to wait.
@@ -238,7 +238,7 @@ pub async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, app: Rc<App
             Ok((stream, _)) => stream,
             Err(error) => {
                 // Mostly there are no descriptors left: some may be by then.
-                eprintln!("cannot take a connection: {error}");
+                tsr_engine::warning!("cannot take a connection: {error}");
                 sleep(Duration::from_millis(100)).await;
                 continue;
             }

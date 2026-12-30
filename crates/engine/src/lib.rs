@@ -6,12 +6,14 @@
 mod address;
 mod announce;
 mod cache;
+mod clock;
 mod connect;
 mod dht;
 pub mod fetch;
 mod http1;
 mod incoming;
 mod keeper;
+pub mod log;
 mod metadata;
 mod peer;
 mod pool;

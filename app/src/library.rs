@@ -144,7 +144,7 @@ impl Library {
                 Ok((hash, entry)) => {
                     entries.insert(hash, entry);
                 }
-                Err(error) => eprintln!("{} is left out: {error}", path.display()),
+                Err(error) => tsr_engine::warning!("{} is left out: {error}", path.display()),
             }
         }
         Ok(Library {
@@ -215,7 +215,7 @@ impl Library {
                     && let Some(storage) = storage.upgrade()
                     && storage.error().as_ref() != Some(&error)
                 {
-                    eprintln!("{}: {error}", hex(&hash));
+                    tsr_engine::warning!("{}: {error}", hex(&hash));
                     storage.set_error(Some(error));
                 }
                 library.attend(&hash).await;
@@ -557,7 +557,7 @@ impl Library {
             let wanted = library.with(&hash, |entry| std::mem::take(&mut entry.searching));
             if found == Ok(true) {
                 if let Err(error) = library.store(&hash).await {
-                    eprintln!("{}: {error}", hex(&hash));
+                    tsr_engine::warning!("{}: {error}", hex(&hash));
                 }
             } else if wanted == Some(true) {
                 library.rest(&hash);
@@ -676,12 +676,12 @@ impl Library {
                 let library = Rc::clone(self);
                 spawn_local(async move {
                     if let Err(error) = library.save_viewed().await {
-                        eprintln!("{error}");
+                        tsr_engine::warning!("{error}");
                     }
                 });
             }
             Ok(false) => {}
-            Err(error) => eprintln!("{}: {error}", hex(hash)),
+            Err(error) => tsr_engine::warning!("{}: {error}", hex(hash)),
         }
     }
 

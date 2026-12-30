@@ -78,7 +78,7 @@ impl App {
         let trackers = server::trackers(&settings, self.config.allow_loopback);
         match settings.keys() {
             Ok(keys) => drop(self.library.account.keys.replace(keys)),
-            Err(error) => eprintln!("{error}"),
+            Err(error) => tsr_engine::warning!("{error}"),
         }
         self.library.engine.configure(settings.limits());
         self.library.engine.set_trackers(trackers);

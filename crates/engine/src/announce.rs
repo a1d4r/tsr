@@ -103,7 +103,7 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
             Err(error) => {
                 // Of the trackers nobody chose for this torrent some never answer.
                 if failures == 0 && source == Source::Tracker {
-                    eprintln!("tracker {host}: {error}");
+                    crate::warning!("tracker {host}: {error}");
                 }
                 failures += 1;
                 let state = shared.state.borrow();

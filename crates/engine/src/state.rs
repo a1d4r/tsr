@@ -293,7 +293,7 @@ impl Shared {
                 if let Some(info) = &torrent.info
                     && let Err(error) = state.cache.fits(info)
                 {
-                    eprintln!("{} is closed: {error}", torrent.name);
+                    crate::warning!("{:?} is closed: {error}", torrent.name);
                     large.push(id);
                 }
             }
@@ -643,7 +643,7 @@ impl Shared {
         let info = match info {
             Ok(info) => info,
             Err(error) => {
-                eprintln!("{} cannot be used: {error}", torrent.name);
+                crate::warning!("{:?} cannot be used: {error}", torrent.name);
                 self.remove(state, id);
                 return;
             }

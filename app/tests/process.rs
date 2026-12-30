@@ -35,6 +35,13 @@ fn mistakes_and_failures_are_told_apart() {
     let address = taken.local_addr().unwrap().to_string();
     let failed = tsr().args(["--listen", &address]).output().unwrap();
     assert_eq!(code(&failed), Some(1));
+    #[cfg(target_os = "linux")]
+    {
+        // There is no room for the log.
+        let full = std::fs::File::options().write(true).open("/dev/full");
+        let wrong = tsr().arg("--nope").stderr(full.unwrap()).status().unwrap();
+        assert_eq!(wrong.code(), Some(2));
+    }
 }
 
 #[test]

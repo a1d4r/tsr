@@ -311,7 +311,7 @@ impl Storage {
             Ok(read) => read.unwrap_or_default(),
             Err(error) => {
                 // Its files stay as they are: the torrent gets others.
-                eprintln!("{}: {error}", notes.display());
+                crate::warning!("{}: {error}", notes.display());
                 Default::default()
             }
         };

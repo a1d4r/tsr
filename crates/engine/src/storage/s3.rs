@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 use std::io::{self, ErrorKind};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use ring::{digest, hmac};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
@@ -13,6 +13,7 @@ use tsr_wire::url::Url;
 use tsr_wire::xml;
 
 use crate::address::Rules;
+use crate::clock;
 use crate::fetch::{Stream, connect, tls};
 use crate::http1::{Body, read_head};
 
@@ -81,22 +82,6 @@ fn encode(text: &str, slash: bool) -> String {
         }
     }
     out
-}
-
-/// The time as S3 has it, `20130524T000000Z`.
-fn date(since: u64) -> String {
-    let (days, seconds) = (since / 86400, since % 86400);
-    // Years that begin in March end with the day that not all have.
-    let shifted = days + 719_468;
-    let (era, day) = (shifted / 146_097, shifted % 146_097);
-    let year = (day - day / 1460 + day / 36524 - day / 146_096) / 365;
-    let day = day - (365 * year + year / 4 - year / 100);
-    let month = (5 * day + 2) / 153;
-    let day = day - (153 * month + 2) / 5 + 1;
-    let month = if month < 10 { month + 3 } else { month - 9 };
-    let year = year + era * 400 + u64::from(month <= 2);
-    let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z")
 }
 
 /// What a request is signed for.
@@ -224,8 +209,7 @@ impl Bucket {
         let base = url.target.trim_end_matches('/');
         let path = format!("{base}/{}{path}", encode(&self.name, false));
         let host = url.authority();
-        let since = SystemTime::now().duration_since(UNIX_EPOCH);
-        let date = date(since.map_or(0, |since| since.as_secs()));
+        let date = clock::date();
         let empty;
         let (length, hash) = match content {
             Some((length, hash)) => (format!("Content-Length: {length}\r\n"), hash),
@@ -536,19 +520,6 @@ mod tests {
             };
             let actual = signed.sign("us-east-1", &keys);
             assert!(actual.ends_with(signature), "{query}: {actual}");
-        }
-    }
-
-    #[test]
-    fn times_are_written_as_dates() {
-        for (since, expected) in [
-            (0, "19700101T000000Z"),
-            (951_782_400, "20000229T000000Z"),
-            (1_369_353_600, "20130524T000000Z"),
-            (1_798_761_599, "20261231T235959Z"),
-            (4_107_542_400, "21000301T000000Z"),
-        ] {
-            assert_eq!(date(since), expected);
         }
     }
 

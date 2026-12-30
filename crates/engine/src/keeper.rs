@@ -33,7 +33,7 @@ pub async fn run(
         };
         let error = error.to_string();
         if storage.error().as_ref() != Some(&error) {
-            eprintln!("{:?} is not stored: {error}", info.name);
+            crate::warning!("{:?} is not stored: {error}", info.name);
         }
         storage.set_error(Some(error));
         {

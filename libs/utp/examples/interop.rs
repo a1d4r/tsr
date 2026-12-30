@@ -7,6 +7,8 @@
 //! interop put   utp|tcp ADDRESS TORRENT FILE uploads to a BitTorrent peer until it leaves
 //! ```
 
+#![expect(clippy::print_stderr, reason = "its output is data")]
+
 use std::collections::HashMap;
 use std::error::Error;
 use std::io::{self, ErrorKind, IoSlice, IoSliceMut};

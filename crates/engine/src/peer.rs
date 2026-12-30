@@ -460,7 +460,7 @@ impl Connection {
             }
             Filled::Corrupt(piece, senders) => {
                 swarm.fill_all();
-                eprintln!(
+                crate::debug!(
                     "piece {piece} of {:?} is wrong, sent by {} peers",
                     torrent.name,
                     senders.len()

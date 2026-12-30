@@ -1,0 +1,94 @@
+//! What whoever runs the server is told: a line each, on stderr.
+
+use std::fmt::Arguments;
+use std::io::{self, Write};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use crate::clock;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    /// Something does not work, and somebody may have to do something about it.
+    Warn,
+    /// What the server does by itself, and seldom.
+    Info,
+    /// Why a torrent finds nobody, tracker by tracker.
+    Debug,
+}
+
+static LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
+
+/// Lines above this level are left out.
+pub fn set_level(level: Level) {
+    LEVEL.store(level as u8, Ordering::Relaxed);
+}
+
+pub fn write(level: Level, text: Arguments<'_>) {
+    if level as u8 > LEVEL.load(Ordering::Relaxed) {
+        return;
+    }
+    static JOURNAL: OnceLock<bool> = OnceLock::new();
+    let line = line(level, text, *JOURNAL.get_or_init(is_journal));
+    // `eprintln!` would panic when the disk with the log is full, or nobody reads it any more.
+    let _ = io::stderr().write_all(line.as_bytes());
+}
+
+/// Whether stderr goes to the journal of systemd, which has the time already and takes the level in
+/// a form of its own. The variable alone says that of whoever started us.
+#[cfg(unix)]
+fn is_journal() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let stderr = std::fs::metadata("/proc/self/fd/2");
+    let journal = std::env::var("JOURNAL_STREAM").ok();
+    stderr
+        .ok()
+        .zip(journal)
+        .is_some_and(|(stderr, journal)| journal == format!("{}:{}", stderr.dev(), stderr.ino()))
+}
+
+#[cfg(not(unix))]
+fn is_journal() -> bool {
+    false
+}
+
+fn line(level: Level, text: Arguments<'_>, journal: bool) -> String {
+    let (number, name) = match level {
+        Level::Warn => (4, "warn "),
+        Level::Info => (6, "info "),
+        Level::Debug => (7, "debug"),
+    };
+    match journal {
+        true => format!("<{number}>{text}\n"),
+        false => format!("{} {name} {text}\n", clock::time()),
+    }
+}
+
+#[macro_export]
+macro_rules! warning {
+    ($($text:tt)*) => { $crate::log::write($crate::log::Level::Warn, format_args!($($text)*)) };
+}
+
+#[macro_export]
+macro_rules! info {
+    ($($text:tt)*) => { $crate::log::write($crate::log::Level::Info, format_args!($($text)*)) };
+}
+
+#[macro_export]
+macro_rules! debug {
+    ($($text:tt)*) => { $crate::log::write($crate::log::Level::Debug, format_args!($($text)*)) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_have_a_level_and_a_time() {
+        let of = |level, journal| line(level, format_args!("no {}", "space"), journal);
+        assert_eq!(of(Level::Warn, true), "<4>no space\n");
+        let shown = of(Level::Info, false);
+        assert!(shown.ends_with("Z info  no space\n"), "{shown}");
+        assert_eq!(shown.len(), "2013-05-24T00:00:00Z info  no space\n".len());
+    }
+}

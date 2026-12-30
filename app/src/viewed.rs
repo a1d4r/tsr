@@ -35,7 +35,7 @@ impl Viewed {
             Ok(bytes) => decode(&bytes).or_else(|error| {
                 // The next mark would write over it.
                 let aside = path.with_extension("broken");
-                eprintln!("{} is set aside: {error}", path.display());
+                tsr_engine::warning!("{} is set aside: {error}", path.display());
                 fs::rename(&path, aside).map(|()| BTreeMap::new())
             })?,
             Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),

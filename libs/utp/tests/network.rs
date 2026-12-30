@@ -263,7 +263,7 @@ impl Network {
 fn report(name: &str, network: &Network) {
     if std::env::var_os("REPORT").is_some() {
         let [a, b] = &network.owners;
-        eprintln!(
+        println!(
             "{name}: {:.2} s, {:.2} MB/s, queue {} ms, sent {} and {} datagrams, {} and {} bytes",
             network.now as f64 / 1e6,
             (a.total + b.total) as f64 / network.now as f64,
