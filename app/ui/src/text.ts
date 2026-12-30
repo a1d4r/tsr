@@ -96,8 +96,8 @@ const CAUSES: ReadonlyArray<[RegExp, string, string]> = [
   [/failed to lookup address information: .*/, "сайт не найден", "the site is not found"],
   [
     / is gone, is its disk mounted\? To download it again, remove the torrent and add it anew$/,
-    " не найден: диск не подключён? Чтобы скачать заново, удалите раздачу без файлов и добавьте снова",
-    " is gone: is its disk mounted? To download it again, remove the torrent and add it anew",
+    ": не найдено, диск не подключён? Чтобы скачать заново, удалите раздачу без файлов и добавьте снова",
+    ": not found, is its disk mounted? To download it again, remove the torrent and add it anew",
   ],
   [/^status (\d+)$/, "сайт ответил ошибкой $1", "the site answered with error $1"],
   [
