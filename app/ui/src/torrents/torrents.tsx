@@ -195,16 +195,7 @@ export function Torrents(): JSX.Element {
         )}
       </Loaded>
       <Show when={editing()} keyed>
-        {(torrent) => (
-          <EditDialog
-            torrent={torrent}
-            onClose={() => setEditing(undefined)}
-            onSaved={() => {
-              setEditing(undefined);
-              void refresh();
-            }}
-          />
-        )}
+        {(torrent) => <EditDialog torrent={torrent} onClose={() => setEditing(undefined)} onSaved={() => void refresh()} />}
       </Show>
     </div>
   );

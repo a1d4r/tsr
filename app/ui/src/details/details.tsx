@@ -227,16 +227,7 @@ export function Details(props: { hash: string }): JSX.Element {
               <CacheMap hash={props.hash} />
             </Show>
             <Show when={editing()} keyed>
-              {(edited) => (
-                <EditDialog
-                  torrent={edited}
-                  onClose={() => setEditing(undefined)}
-                  onSaved={() => {
-                    setEditing(undefined);
-                    void poll.refresh();
-                  }}
-                />
-              )}
+              {(edited) => <EditDialog torrent={edited} onClose={() => setEditing(undefined)} onSaved={() => void poll.refresh()} />}
             </Show>
             <Show when={opened()} keyed>
               {(shown) => (

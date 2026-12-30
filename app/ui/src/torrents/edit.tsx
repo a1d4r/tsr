@@ -24,6 +24,7 @@ export function EditDialog(props: { torrent: Torrent; onClose: () => void; onSav
   const save = async (): Promise<void> => {
     if (await run(() => editTorrent(hash, trimmed(value())))) {
       drafts.delete(hash);
+      props.onClose();
       props.onSaved();
     }
   };
