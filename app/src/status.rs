@@ -1,7 +1,7 @@
 //! Torrents and the cache in the JSON of TorrServer. Like there, counters that are zero are left
 //! out.
 
-use tsr_engine::{InfoHash, Mode, PieceView, Place, Status};
+use tsr_engine::{InfoHash, Mode, PieceView, Place, Status, Trouble};
 use tsr_wire::json::Value;
 use tsr_wire::link::hex;
 
@@ -108,6 +108,15 @@ fn describe(
             }
         }
         // Clients of TorrServer know nothing of these.
+        if let Some(trouble) = open.and_then(|status| status.trouble) {
+            let trouble = match trouble {
+                Trouble::Trackers => "trackers",
+                Trouble::Nobody => "nobody",
+                Trouble::Unreachable => "unreachable",
+                Trouble::Stalled => "stalled",
+            };
+            members.push(member("trouble", trouble));
+        }
         if let Some(storage) = &entry.storage {
             let name = match storage.place {
                 Place::Folder(_) => "folder",

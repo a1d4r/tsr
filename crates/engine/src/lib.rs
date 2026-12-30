@@ -43,6 +43,7 @@ use tsr_wire::torrent::{Info, Torrent, info_hash};
 pub use address::Rules;
 pub use cache::PieceView;
 use cache::{ReaderId, SLICES, TorrentId};
+pub use state::Trouble;
 use state::{Shared, State};
 use storage::Reading;
 pub use storage::{Account, Bucket, Delete, Keys, Place, Storage};
@@ -189,6 +190,7 @@ pub struct Status {
     pub uploaded: u64,
     pub upload_rate: u64,
     pub peers: PeerCounts,
+    pub trouble: Option<Trouble>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -478,6 +480,7 @@ fn status(state: &State, id: TorrentId) -> Option<Status> {
                 .filter(|peer| Some(peer.pieces.count()) == pieces)
                 .count(),
         },
+        trouble: torrent.trouble(),
     })
 }
 

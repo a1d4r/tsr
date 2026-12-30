@@ -93,7 +93,7 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
             Ok(answer) => {
                 (event, failures) = (Event::Regular, 0);
                 if let Some(torrent) = shared.state.borrow_mut().torrents.get_mut(&id) {
-                    torrent.greeted(&url);
+                    torrent.answer(&url, true);
                 }
                 shared.found(id, &answer.peers, source, private);
                 let wait = answer.interval.unwrap_or(DEFAULT_INTERVAL);
@@ -101,13 +101,20 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
             }
             Err(error) if error.kind() == ErrorKind::Unsupported => return,
             Err(error) => {
-                // Of the trackers nobody chose for this torrent some never answer.
-                if failures == 0 && source == Source::Tracker {
-                    crate::warning!("tracker {host}: {error}");
+                let refused = error.kind() == ErrorKind::InvalidData;
+                if failures == 0 {
+                    // Whoever chose it for this torrent may know what to do.
+                    match refused && source == Source::Tracker {
+                        true => crate::warning!("tracker {host}: {error}"),
+                        false => crate::debug!("tracker {host}: {error}"),
+                    }
                 }
                 failures += 1;
-                let state = shared.state.borrow();
-                let torrent = state.torrents.get(&id);
+                let mut state = shared.state.borrow_mut();
+                let mut torrent = state.torrents.get_mut(&id);
+                if let Some(torrent) = torrent.as_mut().filter(|_| refused) {
+                    torrent.answer(&url, false);
+                }
                 let alone = torrent.is_some_and(|torrent| torrent.peers.is_empty());
                 pause(failures, alone)
             }

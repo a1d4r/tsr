@@ -64,6 +64,8 @@ const CLIENT: &[u8] = b"-TS";
 /// What a buffer of messages keeps when it is empty: most of them have held no block.
 const SPARE: usize = 4 << 10;
 const TICK: Duration = Duration::from_millis(100);
+/// Seconds without anything that is wanted until that is told: most trackers answer in ten.
+const PATIENCE: u32 = 15;
 /// Ticks in a second.
 pub const SECOND: u32 = 10;
 
@@ -139,6 +141,22 @@ pub struct Torrent {
     keeper: Option<AbortHandle>,
     used: Instant,
     schedule: Schedule,
+    /// Seconds without what is wanted, and whether that was told since it was opened.
+    silent: u32,
+    reported: bool,
+}
+
+/// Why nothing comes though it is wanted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// No tracker has answered, and nobody else has named a peer.
+    Trackers,
+    /// Those asked know of no peers.
+    Nobody,
+    /// There are addresses, and none lets us in.
+    Unreachable,
+    /// Peers are connected, and none sends.
+    Stalled,
 }
 
 pub struct Tracker {
@@ -146,6 +164,8 @@ pub struct Tracker {
     pub source: Source,
     /// It knows that we are here.
     pub told: bool,
+    /// It has answered since the torrent was opened, if only to refuse.
+    answered: bool,
     /// While the torrent is open.
     task: Option<AbortHandle>,
 }
@@ -445,6 +465,11 @@ impl Shared {
                 let given =
                     torrent.uploaded - std::mem::replace(&mut torrent.measured, torrent.uploaded);
                 torrent.upload_rate = (torrent.upload_rate + given) / 2;
+                let pieces = torrent.info.as_ref().map(|info| info.pieces.len());
+                let lonely =
+                    torrent.peers.is_empty() && Some(state.cache.whole(id).count()) != pieces;
+                let wanted = torrent.info.is_none() || lonely || state.cache.hungry(id);
+                torrent.listen(wanted);
             }
             if state.ticks.is_multiple_of(TERM) && state.quota.is_open() {
                 torrent.review();
@@ -601,6 +626,7 @@ impl Shared {
         torrent.links.clear();
         torrent.peers.clear();
         (torrent.rate, torrent.upload_rate) = (0, 0);
+        (torrent.silent, torrent.reported) = (0, false);
         torrent.metadata = Metadata::new(torrent.hash);
         if let Some(search) = torrent.search.take() {
             search.abort();
@@ -905,6 +931,8 @@ impl State {
             keeper: None,
             used: Instant::now(),
             schedule: Schedule::default(),
+            silent: 0,
+            reported: false,
         };
         self.torrents.insert(self.last_torrent, torrent);
         self.last_torrent
@@ -1030,6 +1058,7 @@ impl Tracker {
             url: url.to_owned(),
             source,
             told: false,
+            answered: false,
             task: None,
         }
     }
@@ -1044,6 +1073,7 @@ impl Tracker {
         if let Some(task) = self.task.take() {
             task.abort();
         }
+        self.answered = false;
         if std::mem::take(&mut self.told) {
             spawn_local(announce::stop(
                 Rc::clone(shared),
@@ -1055,6 +1085,46 @@ impl Tracker {
 }
 
 impl Torrent {
+    /// Another second has passed.
+    fn listen(&mut self, wanted: bool) {
+        self.silent = match self.swarm && wanted && self.rate == 0 {
+            true => self.silent.saturating_add(1),
+            false => 0,
+        };
+        let Some(trouble) = self.trouble().filter(|_| !self.reported) else {
+            return;
+        };
+        self.reported = true;
+        let (all, answered) = self.answered();
+        let (known, connected) = (self.addresses.len(), self.peers.len());
+        let why = match trouble {
+            Trouble::Trackers => "no tracker answers",
+            Trouble::Nobody => "nobody has it now",
+            Trouble::Unreachable => "no peer lets us in",
+            Trouble::Stalled => "the peers send nothing",
+        };
+        crate::warning!(
+            "{:?} gets nothing: {why} ({answered} of {all} trackers answered, \
+             {connected} of {known} peers connected)",
+            self.name
+        );
+    }
+
+    fn answered(&self) -> (usize, usize) {
+        let answered = self.trackers.iter().filter(|tracker| tracker.answered);
+        (self.trackers.len(), answered.count())
+    }
+
+    /// Why nothing comes, once that has lasted.
+    pub fn trouble(&self) -> Option<Trouble> {
+        (self.silent >= PATIENCE).then(|| match self.answered() {
+            _ if !self.peers.is_empty() => Trouble::Stalled,
+            _ if !self.addresses.is_empty() => Trouble::Unreachable,
+            (1.., 0) => Trouble::Trackers,
+            _ => Trouble::Nobody,
+        })
+    }
+
     /// Whether there is more of it to store.
     fn is_downloading(&self) -> bool {
         self.storage.as_ref().is_some_and(|it| !it.is_whole())
@@ -1093,11 +1163,12 @@ impl Torrent {
         }
     }
 
-    /// A tracker has answered, so it is to be told when we leave.
-    pub fn greeted(&mut self, url: &str) {
+    /// A tracker has answered. One that has `greeted` us is to be told when we leave.
+    pub fn answer(&mut self, url: &str, greeted: bool) {
         let mut trackers = self.trackers.iter_mut();
         if let Some(tracker) = trackers.find(|tracker| tracker.url == url) {
-            tracker.told = true;
+            tracker.answered = true;
+            tracker.told |= greeted;
         }
     }
 

@@ -19,7 +19,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
-use tsr_engine::{Config, Engine, InfoHash, Limits, Mode, OpenError, Reader, Source};
+use tsr_engine::{Config, Engine, InfoHash, Limits, Mode, OpenError, Reader, Source, Trouble};
 use tsr_utp::Endpoint;
 use tsr_wire::extension::{self, UT_HOLEPUNCH, UT_METADATA, UT_PEX};
 use tsr_wire::metadata::Message as Metadata;
@@ -1969,5 +1969,33 @@ fn trackers_learn_that_peers_can_connect_now() {
         while told.borrow().len() < 2 {
             sleep(Duration::from_millis(50)).await;
         }
+    });
+}
+
+#[test]
+fn it_is_told_why_nothing_comes() {
+    run(async {
+        let refusing = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let own = format!("http://{}/announce", refusing.local_addr().unwrap());
+        spawn_local(async move {
+            loop {
+                let (mut stream, _) = refusing.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 4096]).await;
+                let answer =
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 27\r\n\r\nd14:failure reason6:no keye";
+                stream.write_all(answer).await.unwrap();
+            }
+        });
+        let engine = engine(8 * PIECE);
+        let link = magnet(&film(), false);
+        let hash = engine.add(Source::Magnet(&format!("{link}&tr={own}")));
+        let hash = hash.unwrap();
+        let trouble = || engine.status(&hash).unwrap().trouble;
+        let waiting = engine.metadata(&hash);
+        assert!(timeout(Duration::from_secs(17), waiting).await.is_err());
+        // It did answer: the network is fine.
+        assert_eq!(trouble(), Some(Trouble::Nobody));
+        engine.add_peers(&hash, [SocketAddr::from(([127, 0, 0, 1], 1))]);
+        assert_eq!(trouble(), Some(Trouble::Unreachable));
     });
 }
