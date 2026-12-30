@@ -49,8 +49,9 @@ pub type InfoHash = [u8; 20];
 
 /// A reader waits this long for others to make room.
 const CROWDED: Duration = Duration::from_secs(5);
-/// How often a wait for the files of a torrent is said to go on.
-const WAITING: Duration = Duration::from_secs(10);
+/// How often a wait for the files of a torrent is said to go on: sooner than the shortest
+/// `disconnect_timeout`, 5 s, would close it.
+const WAITING: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Debug)]
 pub struct Config {

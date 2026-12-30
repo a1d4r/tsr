@@ -1904,3 +1904,19 @@ fn a_peer_that_does_not_read_is_left() {
         panic!("10 MB of choking were taken, and three times as much waits to be sent");
     });
 }
+
+#[test]
+fn a_wait_for_files_keeps_the_torrent_open() {
+    run(async {
+        let engine = engine(8 * PIECE);
+        engine.configure(Limits {
+            cache: 8 * PIECE,
+            idle: Duration::from_secs(5),
+            ..Limits::default()
+        });
+        let hash = engine.add(Source::Magnet(&magnet(&film(), false))).unwrap();
+        let wait = timeout(Duration::from_secs(7), engine.metadata(&hash));
+        assert!(wait.await.is_err());
+        assert!(engine.list()[0].open);
+    });
+}
