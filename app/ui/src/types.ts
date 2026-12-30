@@ -3,7 +3,6 @@ export type Torrent = {
   title: string;
   category: string;
   poster: string;
-  data?: string;
   /** Unix time of adding, seconds. */
   timestamp: number;
   name?: string;
@@ -33,7 +32,7 @@ export type Torrent = {
   trouble?: Trouble;
   bytes_written?: number;
   bytes_read?: number;
-  /** Known once the torrent is open and peers have described it. */
+  /** Known once the torrent is open and peers have described it; left out of a brief answer. */
   file_stats?: Array<TorrentFile>;
 };
 
@@ -80,7 +79,6 @@ export type Cache = {
   Filled?: number;
   PiecesLength?: number;
   PiecesCount?: number;
-  Torrent?: Torrent;
   /** Only pieces that hold something, by their number. */
   Pieces?: Record<string, CachePiece>;
   Readers?: Array<CacheReader>;

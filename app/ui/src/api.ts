@@ -132,10 +132,11 @@ export function signOut(): void {
   setLocked(true);
 }
 
-export const listTorrents = (): Promise<Array<Torrent>> => ask("/torrents", { json: { action: "list" } });
+// `brief` leaves out what this page does not read, and what it has already.
+export const listTorrents = (): Promise<Array<Torrent>> => ask("/torrents", { json: { action: "list", brief: true } });
 
-/** Everything about a torrent, with its files. Opens it, and keeps it open while asked again. */
-export const getTorrent = (hash: string): Promise<Torrent> => ask("/torrents", { json: { action: "get", hash } });
+/** Everything about a torrent, with its files if not `brief`. Opens it, and keeps it open while asked again. */
+export const getTorrent = (hash: string, brief: boolean): Promise<Torrent> => ask("/torrents", { json: { action: "get", hash, brief } });
 
 /** What becomes of a torrent that is added. */
 export type Keeping = {
@@ -185,7 +186,7 @@ export async function preloadFile(hash: string, file: number): Promise<void> {
   await request(`/stream?link=${hash}&index=${file}&preload`, { method: "GET", patient: true });
 }
 
-export const getCache = (hash: string): Promise<Cache> => ask("/cache", { json: { action: "get", hash } });
+export const getCache = (hash: string): Promise<Cache> => ask("/cache", { json: { action: "get", hash, brief: true } });
 
 /** What was watched of a torrent, or of all. */
 export const listViewed = (hash = ""): Promise<Array<Viewed>> => ask("/viewed", { json: { action: "list", hash } });

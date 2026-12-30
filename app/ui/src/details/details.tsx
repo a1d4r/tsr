@@ -4,6 +4,7 @@ import { createEffect, createMemo, createSignal, flush, Show } from "solid-js";
 import { baseName, errorMessage, getTorrent, isApiError, listViewed, magnetUrl, playlistUrl, setTime, setViewed } from "../api.ts";
 import { date, size, speed } from "../format.ts";
 import { go, TORRENTS } from "../nav.ts";
+import type { Poll } from "../state.ts";
 import { createPoll } from "../state.ts";
 import { t as common } from "../text.ts";
 import { isDownload, nameOf, preloaded, stateOf, stored, troubleOf } from "../torrent.ts";
@@ -59,24 +60,24 @@ function Facts(props: { torrent: Torrent }): JSX.Element {
   );
 }
 
-async function load(hash: string): Promise<Torrent> {
+async function load(hash: string, brief: boolean): Promise<Torrent> {
   try {
-    return await getTorrent(hash);
+    return await getTorrent(hash, brief);
   } catch (error) {
     throw isApiError(error) && error.status === 404 ? new Error(t().missing) : error;
   }
 }
 
 export function Details(props: { hash: string }): JSX.Element {
-  const poll = createPoll(() => load(props.hash));
+  const poll: Poll<Torrent> = createPoll(() => load(props.hash, files() !== undefined));
   const marks = createPoll(() => listViewed(props.hash), { every: 5000 });
   const [opened, setOpened] = createSignal<{ file: TorrentFile; play: boolean } | undefined>();
 
   const [editing, setEditing] = createSignal<Torrent | undefined>();
   let list: HTMLElement | undefined;
 
-  // Every answer has the files anew, but they never change once known.
-  const files = createMemo(() => poll.data()?.file_stats, { equals: (a, b) => a?.length === b?.length });
+  // They never change once known, so they are asked for only until then.
+  const files = createMemo<Array<TorrentFile> | undefined>((before) => before ?? poll.data()?.file_stats);
   const tree = createMemo(() => folders(files() ?? []));
   const watchable = createMemo(() => episodes(tree()));
   const viewed = createMemo(() => new Map(marks.data()?.map((mark) => [mark.file_index, mark.timecode])));
