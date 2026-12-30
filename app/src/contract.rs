@@ -5,12 +5,12 @@ use std::fs;
 use std::time::Duration;
 
 use tokio::time::sleep;
-use tsr_engine::{InfoHash, Limits, Rules, Trouble};
+use tsr_engine::{InfoHash, Limits, Trouble};
 use tsr_wire::json::{self, Value};
 use tsr_wire::link::hex;
 use tsr_wire::torrent::{Torrent, info_hash};
 
-use crate::library::{Details, Entry, Library};
+use crate::library::{Details, Entry};
 use crate::stand::{Client, Directory, LENGTH, Server, film, form, post, run, show, torrent};
 use crate::status;
 
@@ -248,12 +248,12 @@ fn what_is_kept_is_private() {
         let server = Server::new(Directory::new(), None);
         // The stand has made that of the server itself.
         let directory = server.directory.0.join("new");
-        let rules = Rules {
+        let rules = tsr_engine::Rules {
             private: false,
             loopback: false,
             v4_only: false,
         };
-        Library::open(server.engine, &directory, rules).unwrap();
+        crate::library::Library::open(server.engine, &directory, rules).unwrap();
         let about = fs::metadata(&directory).unwrap();
         assert_eq!(about.permissions().mode() & 0o777, 0o700);
     });

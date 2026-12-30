@@ -188,7 +188,7 @@ pub fn apply(app: &Rc<App>, settings: &Settings, ready: Ready) {
 mod tests {
     use super::*;
     use crate::library::Entry;
-    use crate::stand::{Client, Directory, PEM, Server, form, length, post, put, run, show, start};
+    use crate::stand::{Client, Directory, PEM, Server, form, post, put, run, show, start};
     use std::fs;
     use std::sync::Arc;
     use std::time::Duration;
@@ -212,6 +212,7 @@ mod tests {
         client.head().await.starts_with("HTTP/1.1 200")
     }
 
+    #[cfg(unix)]
     fn port() -> u16 {
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         free.local_addr().unwrap().port()
@@ -234,7 +235,7 @@ mod tests {
             let mut viewer = Client::new(server.address).await;
             for _ in 0..2 {
                 viewer.send(play).await;
-                let length = length(&viewer.head().await);
+                let length = crate::stand::length(&viewer.head().await);
                 viewer.body(1000).await;
                 let open = format!(r#"{{"listen":"0.0.0.0:{port}","no_auth":true}}"#);
                 change(&server, &open, 200).await;
@@ -242,7 +243,7 @@ mod tests {
                 let mut stranger = Client::new(elsewhere).await;
                 stranger.send(ECHO).await;
                 let head = stranger.head().await;
-                stranger.body(self::length(&head)).await;
+                stranger.body(crate::stand::length(&head)).await;
                 let late = put(r#"{"upload_limit":5}"#);
                 let mut held = Client::new(elsewhere).await;
                 held.send(&late[..late.len() - 1]).await;
