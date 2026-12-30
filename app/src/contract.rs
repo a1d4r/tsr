@@ -217,6 +217,18 @@ fn players_are_told_when_the_cache_is_too_small() {
         }
         let (head, _) = expect(&server, &play(1), 503).await;
         assert!(head.contains("\r\nRetry-After: 5\r\n"), "{head}");
+
+        // Nothing waits for room once its player has left.
+        let connected = || server.app.connections.borrow().open.len();
+        let mut player = Client::new(server.address).await;
+        player.send(play(1)).await;
+        while connected() < 3 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        sleep(Duration::from_millis(100)).await;
+        drop(player);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(connected(), 2);
         let limits = server.app.config.settings().limits();
         server.engine.configure(Limits {
             cache: PIECE / 2,

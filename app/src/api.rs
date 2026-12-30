@@ -859,7 +859,7 @@ async fn give(
         head.length = part.end - part.start;
         return to.respond_head(&head).await;
     }
-    match app.library.engine.open(hash, at, part).await {
+    match to.wait(app.library.engine.open(hash, at, part)).await? {
         Ok(reader) => {
             app.library.watched(hash, number as u32);
             to.stream(head, reader).await

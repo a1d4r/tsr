@@ -297,7 +297,7 @@ pub async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, app: Rc<App
 #[derive(Default)]
 pub struct Connections {
     next: u64,
-    open: BTreeMap<u64, (Option<Instant>, AbortHandle)>,
+    pub open: BTreeMap<u64, (Option<Instant>, AbortHandle)>,
 }
 
 impl Connections {
