@@ -132,6 +132,14 @@ export function Slider(props: SliderProps): JSX.Element {
       aria-label={props.label}
       aria-valuetext={props.text}
       onInput={(event) => props.onValue(event.currentTarget.valueAsNumber)}
+      onKeyDown={(event) => {
+        // Safari would move it against the arrow.
+        const step = { ArrowLeft: 1, ArrowRight: -1 }[event.key];
+        if (props.back && step && !event.altKey && !event.metaKey) {
+          event.preventDefault();
+          props.onValue(Math.min(props.last, Math.max(0, props.value + step)));
+        }
+      }}
     />
   );
 }
