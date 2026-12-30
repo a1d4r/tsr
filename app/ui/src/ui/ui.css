@@ -268,6 +268,14 @@ textarea.input {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.popup,
+.dialog,
+.notice {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-large);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
 .popup {
   position: fixed;
   z-index: 20;
@@ -275,10 +283,6 @@ textarea.input {
   max-width: calc(100vw - 8px);
   padding: 0.3rem;
   overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-large);
-  background: var(--surface);
-  box-shadow: var(--shadow);
 }
 .popup button {
   display: flex;
@@ -324,11 +328,7 @@ textarea.input {
   padding: 0;
   scroll-padding-bottom: 4rem;
   overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-large);
   color: var(--ink);
-  background: var(--surface);
-  box-shadow: var(--shadow);
 }
 .dialog::backdrop {
   background: #0009;
@@ -370,10 +370,6 @@ textarea.input {
   gap: 0.6rem;
   max-width: 36rem;
   padding: 0.35rem 0.4rem 0.35rem 1rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-large);
-  background: var(--surface);
-  box-shadow: var(--shadow);
   overflow-wrap: anywhere;
   pointer-events: auto;
 }
