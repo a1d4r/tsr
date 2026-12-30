@@ -48,8 +48,6 @@ pub type Values = BTreeMap<&'static str, Value>;
 
 pub struct Key {
     pub name: &'static str,
-    /// It works at once, not from the next start on.
-    pub live: bool,
     kind: Kind,
 }
 
@@ -72,57 +70,50 @@ enum Kind {
     Trackers,
 }
 
-const fn key(name: &'static str, live: bool, kind: Kind) -> Key {
-    Key { name, live, kind }
+const fn key(name: &'static str, kind: Kind) -> Key {
+    Key { name, kind }
 }
 
 pub const KEYS: [Key; 30] = [
-    key("listen", false, Kind::Address),
-    key("listen_tls", false, Kind::Address),
-    key("cert", false, Kind::File),
-    key("key", false, Kind::File),
-    key("auth", false, Kind::Account),
-    key("no_auth", false, Kind::Switch),
-    key("hosts", true, Kind::Names),
-    key("cache", true, Kind::Number(MIN_CACHE, MAX_CACHE)),
-    key("read_ahead", true, Kind::Number(AHEAD.0, AHEAD.1)),
-    key("by_time", true, Kind::Switch),
+    key("listen", Kind::Address),
+    key("listen_tls", Kind::Address),
+    key("cert", Kind::File),
+    key("key", Kind::File),
+    key("auth", Kind::Account),
+    key("no_auth", Kind::Switch),
+    key("hosts", Kind::Names),
+    key("cache", Kind::Number(MIN_CACHE, MAX_CACHE)),
+    key("read_ahead", Kind::Number(AHEAD.0, AHEAD.1)),
+    key("by_time", Kind::Switch),
     key(
         "seconds_ahead",
-        true,
         Kind::Number(SECONDS_AHEAD.0, SECONDS_AHEAD.1),
     ),
     key(
         "seconds_behind",
-        true,
         Kind::Number(SECONDS_BEHIND.0, SECONDS_BEHIND.1),
     ),
-    key("preload", true, Kind::Number(0, MAX_CACHE)),
-    key(
-        "connections",
-        true,
-        Kind::Number(CONNECTIONS.0, CONNECTIONS.1),
-    ),
+    key("preload", Kind::Number(0, MAX_CACHE)),
+    key("connections", Kind::Number(CONNECTIONS.0, CONNECTIONS.1)),
     key(
         "disconnect_timeout",
-        true,
         Kind::Number(DISCONNECT.0, DISCONNECT.1),
     ),
-    key("download_limit", true, Kind::Number(1, MAX_KIB)),
-    key("upload_limit", true, Kind::Number(0, MAX_KIB)),
-    key("dht", true, Kind::Switch),
-    key("pex", true, Kind::Switch),
-    key("utp", true, Kind::Switch),
-    key("encryption", true, Kind::Mode),
-    key("ipv6", true, Kind::Mode),
-    key("trackers", true, Kind::Trackers),
-    key("downloads", true, Kind::Folder),
-    key("s3_endpoint", true, Kind::Endpoint),
-    key("s3_region", true, Kind::Text),
-    key("s3_bucket", true, Kind::Bucket),
-    key("s3_prefix", true, Kind::Text),
-    key("s3_access_key", true, Kind::Text),
-    key("s3_secret_key", true, Kind::Secret),
+    key("download_limit", Kind::Number(1, MAX_KIB)),
+    key("upload_limit", Kind::Number(0, MAX_KIB)),
+    key("dht", Kind::Switch),
+    key("pex", Kind::Switch),
+    key("utp", Kind::Switch),
+    key("encryption", Kind::Mode),
+    key("ipv6", Kind::Mode),
+    key("trackers", Kind::Trackers),
+    key("downloads", Kind::Folder),
+    key("s3_endpoint", Kind::Endpoint),
+    key("s3_region", Kind::Text),
+    key("s3_bucket", Kind::Bucket),
+    key("s3_prefix", Kind::Text),
+    key("s3_access_key", Kind::Text),
+    key("s3_secret_key", Kind::Secret),
 ];
 
 /// Why a setting cannot be what it was to be. The name is empty when it is not about one.

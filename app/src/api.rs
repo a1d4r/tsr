@@ -2,12 +2,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::io;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
 use tokio::sync::Semaphore;
 use tokio::task::spawn_local;
-use tsr_engine::{Delete, InfoHash, OpenError, Place};
+use tsr_engine::{Delete, Engine, InfoHash, OpenError, Place, Rules};
 use tsr_wire::head::Request;
 use tsr_wire::json::{self, Value};
 use tsr_wire::link::{Link, decode, hex};
@@ -16,12 +17,13 @@ use tsr_wire::range::{self, Answer};
 use tsr_wire::{multipart, torrent};
 
 use crate::access::{self, Accounts};
+use crate::apply::{self, Doors};
 use crate::config::{Config, Failure};
 use crate::files::{self, Files};
 use crate::library::{Details, Library};
 use crate::page::Page;
 use crate::server::{Connection, Connections, Head};
-use crate::settings::{self, Invalid};
+use crate::settings::{self, Invalid, KEYS};
 use crate::{playlist, preload, status, viewed};
 
 /// A form with a torrent file of the largest size, and the rest of the form.
@@ -39,12 +41,13 @@ const FOREIGN: &str = "a page of another site may not store or delete files";
 
 pub struct App {
     pub library: Rc<Library>,
-    accounts: Accounts,
+    pub accounts: RefCell<Accounts>,
     pub config: Config,
     page: Page,
     /// Forms are read into memory, so not many large ones at a time.
     uploads: Semaphore,
     pub connections: RefCell<Connections>,
+    pub doors: RefCell<Doors>,
     /// The server is about to end.
     pub stopping: Cell<bool>,
 }
@@ -59,29 +62,61 @@ fn refuse<T>(status: u16, text: impl Into<String>) -> Outcome<T> {
 }
 
 impl App {
-    pub fn new(library: Library, accounts: Accounts, config: Config) -> App {
-        App {
+    /// Starts all there is and takes the addresses.
+    pub fn open(directory: &Path, config: Config) -> Result<Rc<App>, String> {
+        let settings = config.settings();
+        let ready = apply::prepare(&settings, |_| true, &Doors::default());
+        let ready = ready.map_err(|error| error.to_string())?;
+        let engine = Engine::new(tsr_engine::Config {
+            limits: settings.limits(),
+            allow_loopback: config.allow_loopback,
+            trackers: settings.trackers(config.allow_loopback),
+        });
+        let rules = Rules {
+            private: false,
+            loopback: config.allow_loopback,
+            v4_only: false,
+        };
+        let library = Library::open(engine, directory, rules).map_err(|error| {
+            format!("cannot use the directory {}: {error}", directory.display())
+        })?;
+        let app = Rc::new(App {
             library: Rc::new(library),
-            accounts,
+            accounts: RefCell::default(),
             config,
             page: Page::new(),
             uploads: Semaphore::new(2),
             connections: RefCell::default(),
+            doors: RefCell::default(),
             stopping: Cell::new(false),
-        }
+        });
+        apply::apply(&app, &settings, ready);
+        Ok(app)
     }
 
     /// Changes settings, for good and in what runs.
-    async fn configure(&self, changes: &[(String, Value)]) -> Result<(), Failure> {
-        self.config.update(changes).await?;
-        let settings = self.config.settings();
-        let trackers = settings.trackers(self.config.allow_loopback);
-        match settings.keys() {
-            Ok(keys) => drop(self.library.account.keys.replace(keys)),
-            Err(error) => tsr_engine::warning!("{error}"),
+    async fn configure(self: &Rc<App>, changes: &[(String, Value)]) -> Result<(), Failure> {
+        // Until all is done: another change is to come upon all of this one or nothing.
+        let _turn = self.config.settle().await;
+        let mut draft = self.config.draft(changes)?;
+        let asked = |names: &[&str]| {
+            names.iter().any(|name| {
+                changes.iter().any(|(changed, _)| changed == name)
+                    || self.config.is_changed(&draft, name)
+            })
+        };
+        let ready = apply::prepare(draft.settings(), asked, &self.doors.borrow())?;
+        self.config.save(&mut draft).await?;
+        // Those of a file edited by hand are among them.
+        let changed = KEYS.iter().map(|key| key.name);
+        let changed: Vec<_> = changed
+            .filter(|name| self.config.is_changed(&draft, name))
+            .collect();
+        self.config.adopt(draft);
+        if !changed.is_empty() {
+            tsr_engine::info!("settings changed: {}", changed.join(", "));
         }
-        self.library.engine.configure(settings.limits());
-        self.library.engine.set_trackers(trackers);
+        apply::apply(self, &self.config.settings(), ready);
         Ok(())
     }
 
@@ -104,7 +139,7 @@ impl App {
 }
 
 /// Answers one request.
-pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Result<()> {
+pub async fn answer(app: &Rc<App>, to: &mut Connection, request: &Request) -> io::Result<()> {
     let (path, query) = request
         .target
         .split_once('?')
@@ -120,7 +155,8 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
             false => to.text(200, "ok").await,
         };
     }
-    if !app.accounts.required() && !access::is_ours(request, &app.config.settings().hosts) {
+    if !app.accounts.borrow().required() && !access::is_ours(request, &app.config.settings().hosts)
+    {
         let text = "this name may be a stranger's: use the IP address of the server, \
                     or start it with --auth, or with this name in --hosts";
         return to.text(403, text).await;
@@ -168,7 +204,7 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
         let head = Head::new(405).header("Allow", allowed);
         return to.respond(head, b"").await;
     }
-    let admitted = app.accounts.admit(request);
+    let admitted = app.accounts.borrow().admit(request);
     if !admitted && request.header("authorization").is_some() {
         to.delay(WRONG).await;
     }
@@ -384,7 +420,7 @@ async fn torrents(app: &App, request: &Request, body: &Value) -> Outcome<Option<
 }
 
 /// The settings as TorrServer has them.
-async fn settings(app: &App, request: &Request, body: &Value) -> Outcome<Option<Value>> {
+async fn settings(app: &Rc<App>, request: &Request, body: &Value) -> Outcome<Option<Value>> {
     let now = status::settings(&app.config.settings());
     let action = text(body, "action");
     if action == "get" {
@@ -431,14 +467,8 @@ fn explain(failure: Failure) -> (u16, Invalid) {
     match failure {
         Failure::Invalid(invalid) => (400, invalid),
         Failure::Fixed(key) => {
-            let text = "it is set by a flag or a variable";
-            (
-                409,
-                Invalid {
-                    key,
-                    text: text.to_string(),
-                },
-            )
+            let text = "it is set by a flag or a variable".to_string();
+            (409, Invalid { key, text })
         }
         Failure::ReadOnly => (
             403,
@@ -450,7 +480,7 @@ fn explain(failure: Failure) -> (u16, Invalid) {
 
 /// `/api/settings`, for our own page alone.
 async fn interface_settings(
-    app: &App,
+    app: &Rc<App>,
     to: &mut Connection,
     request: &Request,
     path: &str,
@@ -463,7 +493,7 @@ async fn interface_settings(
             .respond(Head::new(405).header("Allow", "GET, PUT"), b"")
             .await;
     }
-    if !app.accounts.admit(request) {
+    if !app.accounts.borrow().admit(request) {
         if request.header("authorization").is_some() {
             to.delay(WRONG).await;
         }
@@ -889,7 +919,7 @@ async fn give(
 mod tests {
     use super::*;
     use crate::stand::{
-        Directory, LENGTH, Server, film, form, length, post, run, show, start, torrent,
+        Directory, LENGTH, Server, film, form, length, post, put, run, show, start, torrent,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -1452,7 +1482,8 @@ mod tests {
             }
             let left = std::fs::read(again.directory.0.join("viewed.json")).unwrap();
             assert_eq!(left, b"{}");
-            assert_eq!(std::fs::read_dir(&again.directory.0).unwrap().count(), 1);
+            // The other is that of the settings.
+            assert_eq!(std::fs::read_dir(&again.directory.0).unwrap().count(), 2);
         });
     }
 
@@ -1559,14 +1590,6 @@ mod tests {
         });
     }
 
-    fn put(body: &str) -> String {
-        let length = body.len();
-        format!(
-            "PUT /api/settings HTTP/1.1\r\nContent-Type: application/json\r\n\
-             Content-Length: {length}\r\n\r\n{body}"
-        )
-    }
-
     fn setting<'a>(document: &'a Value, name: &str) -> &'a Value {
         document.get("settings").unwrap().get(name).unwrap()
     }
@@ -1583,42 +1606,42 @@ mod tests {
             assert_eq!(field(setting(&document, "cache"), "source"), "flag");
             assert_eq!(number(setting(&document, "preload"), "value"), 8);
 
-            let change = r#"{"upload_limit":5,"listen":"127.0.0.1:4001","auth":"me:x","dht":null}"#;
+            let change = r#"{"upload_limit":5,"hosts":["tv.example"],"dht":null}"#;
             let (head, body) = server.ask(put(change)).await;
             assert!(head.starts_with("HTTP/1.1 200"), "{head}");
             let document = json::parse(&body).unwrap();
-            assert_eq!(field(setting(&document, "auth"), "value"), "***");
             assert_eq!(field(setting(&document, "upload_limit"), "source"), "file");
             assert_eq!(field(setting(&document, "dht"), "source"), "default");
-            assert_eq!(document.get("restart_needed"), Some(&Value::Bool(true)));
             let file = server.directory.0.join("config.json");
-            let saved = "{\n  \"auth\": \"me:x\",\n  \"listen\": \"127.0.0.1:4001\",\n  \
+            let saved = "{\n  \"hosts\": [\"tv.example\"],\n  \"listen\": \"127.0.0.1:0\",\n  \
                          \"upload_limit\": 5\n}\n";
             assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
 
-            for (change, status, key) in [
-                (r#"{"connections":4}"#, 400, "connections"),
-                (r#"{"upload_limit":6,"cahce":1}"#, 400, "cahce"),
-                (r#"{"listen":"0.0.0.0:1","auth":null}"#, 400, "auth"),
+            for (change, key) in [
+                (r#"{"connections":4}"#, "connections"),
+                (r#"{"upload_limit":6,"cahce":1}"#, "cahce"),
+                (r#"{"listen":"0.0.0.0:1","auth":null}"#, "auth"),
                 (
                     r#"{"listen_tls":"[::1]:1","cert":"/dev/zero","key":"no"}"#,
-                    400,
                     "cert",
                 ),
                 (
-                    r#"{"listen_tls":"0.0.0.0:4001","cert":"no","key":"no"}"#,
-                    400,
+                    r#"{"listen":"127.0.0.1:4001","listen_tls":"0.0.0.0:4001","cert":"no","key":"no"}"#,
                     "listen_tls",
                 ),
-                (r#"{"auth":"@/dev/zero"}"#, 400, "auth"),
-                (r#"{"listen":"192.0.2.1:4001"}"#, 400, "listen"),
-                (r#"{"download_limit":0}"#, 400, "download_limit"),
-                (r#"{"cache":32}"#, 409, "cache"),
+                (r#"{"auth":"@/dev/zero"}"#, "auth"),
+                (r#"{"auth":"***"}"#, "auth"),
+                (r#"{"s3_secret_key":"***"}"#, "s3_secret_key"),
+                (r#"{"s3_secret_key":"@/dev/zero"}"#, "s3_secret_key"),
+                (r#"{"listen":"192.0.2.1:4001","no_auth":true}"#, "listen"),
+                (r#"{"download_limit":0}"#, "download_limit"),
             ] {
                 let (head, body) = server.ask(put(change)).await;
-                assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{head}");
+                assert!(head.starts_with("HTTP/1.1 400 "), "{change}: {head}");
                 assert_eq!(field(&json::parse(&body).unwrap(), "key"), key);
             }
+            let fixed = server.ask(put(r#"{"cache":32}"#)).await;
+            assert!(fixed.0.starts_with("HTTP/1.1 409"), "{}", fixed.0);
             let plain = put("{}").replace("application/json", "text/plain");
             assert!(server.ask(plain).await.0.starts_with("HTTP/1.1 415"));
             assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);

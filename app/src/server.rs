@@ -17,16 +17,14 @@ use tokio::net::{TcpListener, TcpSocket};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
+use tsr_engine::Reader;
 use tsr_engine::fetch::cryptography;
-use tsr_engine::{Engine, Keys, Reader, Rules};
 use tsr_wire::chunked::{Chunked, Next};
 use tsr_wire::head::{Error, Request};
 
-use crate::access::Accounts;
 use crate::api::{self, App};
 use crate::config::Config;
 use crate::file;
-use crate::library::Library;
 use crate::socket::Socket;
 
 /// A player has two or three connections, a page of Lampa a few more.
@@ -57,60 +55,13 @@ const TURN: usize = 4 << 20;
 const PART: usize = 64 << 10;
 
 /// Serves until the system or a user asks it to stop.
-pub async fn serve(
-    directory: &Path,
-    config: Config,
-    accounts: Accounts,
-    keys: Keys,
-) -> Result<(), String> {
+pub async fn serve(directory: &Path, config: Config) -> Result<(), String> {
     let mut stop = signals().map_err(|error| format!("cannot wait for signals: {error}"))?;
-    let settings = config.settings();
-    let open = |address| listen(address).map_err(|error| error.to_string());
-    let listener = open(settings.listen)?;
-    let secret = match &settings.tls {
-        Some(tls) => {
-            let listener = open(tls.listen)?;
-            let acceptor = acceptor(&tls.certificate, &tls.key);
-            let acceptor = acceptor.map_err(|error| format!("cert and key: {error}"))?;
-            Some((listener, acceptor))
-        }
-        None => None,
-    };
-    let engine = Engine::new(tsr_engine::Config {
-        limits: settings.limits(),
-        allow_loopback: config.allow_loopback,
-        trackers: settings.trackers(config.allow_loopback),
-    });
-    let rules = Rules {
-        // Whoever has a password may have a server of torrent files at home.
-        private: accounts.required(),
-        loopback: config.allow_loopback,
-        v4_only: false,
-    };
-    let library = Library::open(engine, directory, rules)
-        .map_err(|error| format!("cannot use the directory {}: {error}", directory.display()))?;
-    library.account.keys.replace(keys);
-    let app = Rc::new(App::new(library, accounts, config));
+    let app = App::open(directory, config)?;
     app.library.resume();
-    tsr_engine::info!(
-        "tsr {} serves http://{}",
-        env!("CARGO_PKG_VERSION"),
-        settings.listen
-    );
-    if let Some(tls) = &settings.tls {
-        tsr_engine::info!("and https://{}", tls.listen);
-    }
-    let secret = secret.map(|(listener, acceptor)| {
-        let app = Rc::clone(&app);
-        tokio::task::spawn_local(async move { accept(listener, Some(acceptor), app).await })
-    });
-    tokio::select! {
-        never = accept(listener, None, Rc::clone(&app)) => never,
-        () = stop() => {}
-    }
-    if let Some(secret) = secret {
-        secret.abort();
-    }
+    stop().await;
+    app.stopping.set(true);
+    app.doors.take();
     tsr_engine::info!("stopping");
     tokio::select! {
         () = finish(&app) => {}
@@ -150,7 +101,6 @@ fn signals() -> io::Result<impl AsyncFnMut()> {
 
 /// Ends all work in good order: what was to be saved is, and the trackers know that we are gone.
 async fn finish(app: &App) {
-    app.stopping.set(true);
     let _settled = tokio::join!(app.library.settle(), app.config.settle());
     // Else those who ask for a torrent again and again would open it anew.
     app.connections.borrow_mut().close();
@@ -165,7 +115,9 @@ async fn finish(app: &App) {
     }
 }
 
-pub fn listen(address: SocketAddr) -> io::Result<TcpListener> {
+/// Takes an address. `ours` are those of our listeners that have the same port: the system lets it
+/// be shared with them if they agree to, and they do for just as long as this takes.
+pub fn listen(address: SocketAddr, ours: &[&TcpListener]) -> io::Result<TcpListener> {
     let listen = || {
         let socket = match address {
             SocketAddr::V4(_) => TcpSocket::new_v4()?,
@@ -182,12 +134,32 @@ pub fn listen(address: SocketAddr) -> io::Result<TcpListener> {
             .with_time(PROBE.0)
             .with_interval(PROBE.1);
         SockRef::from(&socket).set_tcp_keepalive(&probe)?;
+        share(&SockRef::from(&socket), !ours.is_empty())?;
         socket.bind(address)?;
-        socket.listen(1024)
+        let listener = socket.listen(1024)?;
+        share(&SockRef::from(&listener), false)?;
+        Ok(listener)
     };
-    listen().map_err(|error: io::Error| {
+    let agree = |yes| {
+        let mut ours = ours.iter();
+        ours.try_for_each(|listener| share(&SockRef::from(*listener), yes))
+    };
+    let taken = agree(true).and_then(|()| listen());
+    let _ = agree(false);
+    taken.map_err(|error: io::Error| {
         io::Error::new(error.kind(), format!("cannot listen on {address}: {error}"))
     })
+}
+
+#[cfg(unix)]
+fn share(socket: &SockRef<'_>, yes: bool) -> io::Result<()> {
+    socket.set_reuse_port(yes)
+}
+
+/// Windows has no such thing, but lets `0.0.0.0` be taken next to `127.0.0.1`.
+#[cfg(not(unix))]
+fn share(_: &SockRef<'_>, _: bool) -> io::Result<()> {
+    Ok(())
 }
 
 /// Reads a certificate, with those that vouch for it, and its key, all in PEM.
@@ -211,7 +183,7 @@ pub fn acceptor(certificate: &Path, key: &Path) -> Result<TlsAcceptor, String> {
 }
 
 /// Takes connections forever.
-pub async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, app: Rc<App>) -> ! {
+pub async fn accept(listener: Rc<TcpListener>, secret: bool, app: Rc<App>) {
     let mut told = None::<Instant>;
     // It goes on for as long as somebody asks.
     let mut tell = |text: Arguments<'_>| {
@@ -233,7 +205,7 @@ pub async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, app: Rc<App
         let full = app.connections.borrow_mut().make_room().is_err();
         if full {
             tell(format_args!("all {MAX_CONNECTIONS} are taken"));
-            if tls.is_none() {
+            if !secret {
                 let _ = stream.try_write(
                     b"HTTP/1.1 503 Service Unavailable\r\n\
                       Content-Type: application/json; charset=utf-8\r\n\
@@ -243,9 +215,13 @@ pub async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, app: Rc<App
             }
             continue;
         }
+        let tls = match secret {
+            true => app.doors.borrow().acceptor.clone(),
+            false => None,
+        };
         let place = Place::new(&app);
         let id = place.id;
-        let (served, tls) = (Rc::clone(&app), tls.clone());
+        let served = Rc::clone(&app);
         let task = tokio::task::spawn_local(async move {
             let _ = stream.set_nodelay(true);
             // The kernel would copy megabytes for a player that takes its time.
@@ -387,7 +363,7 @@ impl Connection {
         self.socket.is_secret()
     }
 
-    async fn run(&mut self, app: &App) -> io::Result<()> {
+    async fn run(&mut self, app: &Rc<App>) -> io::Result<()> {
         let mut patience = HEAD;
         while self.keep {
             self.place.set_silent(true);
@@ -395,6 +371,10 @@ impl Connection {
                 break;
             };
             self.place.set_silent(false);
+            // Else whoever came in time would stay after the address is closed to others.
+            if !self.is_welcome() {
+                break;
+            }
             patience = IDLE;
             api::answer(app, self, &request).await?;
             // The rest of a body nobody read would pass for the next request.
@@ -409,6 +389,13 @@ impl Connection {
         };
         let _ = timeout(LINGER, drain).await;
         Ok(())
+    }
+
+    /// Whether the address the client came to is still open.
+    fn is_welcome(&self) -> bool {
+        let doors = self.place.app.doors.borrow();
+        let local = self.socket.local_addr();
+        local.is_ok_and(|local| doors.is_open(local, self.is_secret()))
     }
 
     /// Keeps the client waiting, as one that makes way for others.
@@ -571,7 +558,7 @@ impl Connection {
     /// A response with a body that is in memory.
     pub async fn respond(&mut self, mut head: Head, body: &[u8]) -> io::Result<()> {
         head.length = body.len() as u64;
-        self.keep &= self.body == Unread::Length(0);
+        self.keep &= self.body == Unread::Length(0) && self.is_welcome();
         let body = if self.bodiless { &[] } else { body };
         let (first, rest) = body.split_at(body.len().min(PART));
         let mut wire = self.encode(&head).into_bytes();
@@ -582,7 +569,7 @@ impl Connection {
 
     /// A response with only a head: to `HEAD`, or one that has no body.
     pub async fn respond_head(&mut self, head: &Head) -> io::Result<()> {
-        self.keep &= self.body == Unread::Length(0);
+        self.keep &= self.body == Unread::Length(0) && self.is_welcome();
         let wire = self.encode(head);
         self.write(wire.as_bytes()).await
     }
@@ -720,7 +707,9 @@ async fn send(socket: &mut Socket, reader: &mut Reader) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stand::{Client, Directory, LENGTH, Server, film, form, length, run, show, start};
+    use crate::stand::{
+        Client, Directory, LENGTH, PEM, Server, film, form, length, put, run, show, start,
+    };
     use rustls::pki_types::ServerName;
     use rustls::{ClientConfig, RootCertStore};
     use tokio::net::TcpStream;
@@ -1188,19 +1177,15 @@ mod tests {
     fn files_are_given_over_tls() {
         run(async {
             let (server, link) = start().await;
-            let pem = Path::new(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../tests/localhost.pem"
-            ));
-            let tls = acceptor(pem, pem).unwrap();
-            let listener = listen("127.0.0.1:0".parse().unwrap()).unwrap();
-            let address = listener.local_addr().unwrap();
-            let app = Rc::clone(&server.app);
-            tokio::task::spawn_local(async move { accept(listener, Some(tls), app).await });
+            let file = Path::new(PEM);
+            let on = format!(r#"{{"listen_tls":"127.0.0.1:0","cert":{file:?},"key":{file:?}}}"#);
+            let (head, _) = server.ask(put(&on)).await;
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+            let address = server.app.doors.borrow().address(true).unwrap();
 
             let mut roots = RootCertStore::empty();
             roots
-                .add(CertificateDer::from_pem_file(pem).unwrap())
+                .add(CertificateDer::from_pem_file(file).unwrap())
                 .unwrap();
             let config = ClientConfig::builder_with_provider(cryptography())
                 .with_safe_default_protocol_versions()

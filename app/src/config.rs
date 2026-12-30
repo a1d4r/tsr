@@ -15,7 +15,6 @@ use tsr_wire::json::{self, Value};
 use crate::file;
 use crate::memory;
 use crate::options::Options;
-use crate::server;
 use crate::settings::{
     ENCRYPTION, FORCE_ENCRYPTION, HIDDEN, Invalid, KEYS, Settings, Values, encryption,
 };
@@ -28,8 +27,6 @@ pub struct Config {
     pub allow_loopback: bool,
     fixed: Fixed,
     state: RefCell<State>,
-    /// What the settings were at the start.
-    started: Values,
     /// The file is changed by one at a time.
     writing: Mutex<()>,
 }
@@ -39,6 +36,21 @@ struct State {
     /// All of them, with the defaults.
     values: Values,
     settings: Rc<Settings>,
+    /// Whether the file can be written, or why not.
+    writable: Result<(), &'static str>,
+}
+
+/// Changes that are good and not made yet.
+pub struct Draft {
+    state: State,
+    /// The bytes of the file, and those to come in their place.
+    write: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+impl Draft {
+    pub fn settings(&self) -> &Settings {
+        &self.state.settings
+    }
 }
 
 /// Why settings were not changed.
@@ -69,15 +81,15 @@ impl Config {
         let values = merge(&options.fixed, &file);
         let settings = Settings::new(&values).map_err(|error| error.text)?;
         Ok(Config {
-            path,
             allow_loopback: options.allow_loopback,
             fixed: options.fixed,
-            started: values.clone(),
             state: RefCell::new(State {
                 file,
                 values,
                 settings: Rc::new(settings),
+                writable: writable(&path),
             }),
+            path,
             writing: Mutex::new(()),
         })
     }
@@ -96,117 +108,94 @@ impl Config {
         let state = self.state.borrow();
         let member = |name: &str, value: Value| (name.to_string(), value);
         let settings = KEYS.iter().map(|key| {
-            let value = &state.values[key.name];
+            let secret = matches!(key.name, "auth" | "s3_secret_key");
+            let value = match &state.values[key.name] {
+                Value::String(text) if secret && !text.starts_with('@') => HIDDEN.into(),
+                value => value.clone(),
+            };
             let source = match self.fixed.get(key.name) {
                 Some((source, _)) => source,
                 None if state.file.contains_key(key.name) => "file",
                 None => "default",
             };
-            let value = match value {
-                Value::String(text)
-                    if matches!(key.name, "auth" | "s3_secret_key") && !text.starts_with('@') =>
-                {
-                    HIDDEN.into()
-                }
-                value => value.clone(),
-            };
             let about = vec![
                 member("value", value),
                 member("default", key.default(&state.values)),
                 member("source", source.into()),
-                member("live", Value::Bool(key.live)),
             ];
             member(key.name, Value::Object(about))
         });
-        let restart = KEYS
-            .iter()
-            .any(|key| !key.live && self.started[key.name] != state.values[key.name]);
-        let writable = writable(&self.path);
         let mut members = vec![
             member("version", env!("CARGO_PKG_VERSION").into()),
             member("file", self.path.to_string_lossy().as_ref().into()),
-            member("writable", Value::Bool(writable.is_ok())),
+            member("writable", Value::Bool(state.writable.is_ok())),
         ];
-        if let Err(error) = writable {
-            let reason = match error.kind() {
-                ErrorKind::ReadOnlyFilesystem => "read_only",
-                _ => "denied",
-            };
+        if let Err(reason) = state.writable {
             members.push(member("reason", reason.into()));
         }
         if let Some(memory) = memory::total() {
             members.push(member("memory", (memory >> 20).into()));
         }
-        members.push(member("restart_needed", Value::Bool(restart)));
         members.push(member("settings", Value::Object(settings.collect())));
         Value::Object(members)
     }
 
-    /// Changes settings in the file and here. With `null` one goes back to its default.
-    pub async fn update(&self, changes: &[(String, Value)]) -> Result<(), Failure> {
-        let _turn = self.writing.lock().await;
-        if changes.is_empty() {
-            return Ok(());
+    /// What the settings become with these changes. With `null` one goes back to its default.
+    pub fn draft(&self, changes: &[(String, Value)]) -> Result<Draft, Failure> {
+        let changes = changes.iter().map(|(name, value)| known(name, value));
+        let changes = changes.collect::<Result<Vec<_>, _>>()?;
+        if let Some((name, _)) = changes.iter().find(|(name, _)| self.is_fixed(name)) {
+            return Err(Failure::Fixed((*name).to_string()));
         }
-        let is_fixed = |name: &str| match name {
-            FORCE_ENCRYPTION => self.is_fixed(ENCRYPTION),
-            name => self.is_fixed(name),
-        };
-        if let Some((name, _)) = changes.iter().find(|(name, _)| is_fixed(name)) {
-            return Err(Failure::Fixed(name.clone()));
-        }
-        writable(&self.path).map_err(|_| Failure::ReadOnly)?;
-        // Somebody may have edited the file meanwhile: that is not to be lost.
-        let old = read(&self.path).map_err(|error| Failure::Io(error.to_string()))?;
-        let mut file = parse(&old)?;
-        for (name, value) in changes {
-            set(&mut file, name, value)?;
+        let writable = writable(&self.path);
+        let mut file = self.state.borrow().file.clone();
+        let mut write = None;
+        if !changes.is_empty() {
+            writable.map_err(|_| Failure::ReadOnly)?;
+            // Somebody may have edited the file meanwhile: that is not to be lost.
+            let old = read(&self.path).map_err(|error| Failure::Io(error.to_string()))?;
+            file = parse(&old)
+                .map_err(|error| Invalid::new("", format!("{}: {error}", self.path.display())))?;
+            for (name, value) in changes {
+                match value {
+                    Value::Null => file.remove(name),
+                    value => file.insert(name, value),
+                };
+            }
+            write = Some((old, encode(&file)));
         }
         let values = merge(&self.fixed, &file);
-        let settings = Settings::new(&values)?;
-        // With these wrong there would be no next start.
-        let changed = |name: &str| self.state.borrow().values[name] != values[name];
-        if changed("auth") {
-            settings.accounts()?;
-        }
-        if changed("s3_secret_key") {
-            settings.keys()?;
-        }
-        if let Some(tls) = &settings.tls
-            && ["listen_tls", "cert", "key"].into_iter().any(changed)
-        {
-            server::acceptor(&tls.certificate, &tls.key)
-                .map_err(|error| Invalid::new("cert", error))?;
-        }
-        let addresses = [
-            ("listen", Some(settings.listen)),
-            ("listen_tls", settings.tls.as_ref().map(|tls| tls.listen)),
-        ];
-        for (name, address) in addresses {
-            if let Some(address) = address
-                && changed(name)
-                && let Err(error) = server::listen(address)
-                // It may be us who use it.
-                && error.kind() != ErrorKind::AddrInUse
-            {
-                return Err(Invalid::new(name, error.to_string()).into());
-            }
-        }
-        let (path, new) = (self.path.clone(), encode(&file));
-        let written = spawn_blocking(move || write(&path, &old, &new)).await;
-        written
-            .map_err(io::Error::from)
-            .flatten()
-            .map_err(|error| Failure::Io(format!("cannot save the settings: {error}")))?;
-        *self.state.borrow_mut() = State {
+        let settings = Rc::new(Settings::new(&values)?);
+        let state = State {
             file,
             values,
-            settings: Rc::new(settings),
+            settings,
+            writable,
         };
-        Ok(())
+        Ok(Draft { state, write })
     }
 
-    /// Waits for the file being written, and lets no more be until what it gives is dropped.
+    /// Whether a draft makes this setting another one.
+    pub fn is_changed(&self, draft: &Draft, name: &str) -> bool {
+        self.state.borrow().values[name] != draft.state.values[name]
+    }
+
+    /// Writes the file, if a draft has something for it. Nothing else changes.
+    pub async fn save(&self, draft: &mut Draft) -> Result<(), Failure> {
+        let Some((old, new)) = draft.write.take() else {
+            return Ok(());
+        };
+        let path = self.path.clone();
+        let written = spawn_blocking(move || write(&path, &old, &new)).await;
+        let written = written.map_err(io::Error::from).flatten();
+        written.map_err(|error| Failure::Io(format!("cannot save the settings: {error}")))
+    }
+
+    pub fn adopt(&self, draft: Draft) {
+        self.state.replace(draft.state);
+    }
+
+    /// Waits for settings being changed, and lets no more be until what it gives is dropped.
     pub async fn settle(&self) -> MutexGuard<'_, ()> {
         self.writing.lock().await
     }
@@ -224,27 +213,19 @@ fn merge(fixed: &Fixed, file: &Values) -> Values {
     values
 }
 
-fn set(values: &mut Values, name: &str, value: &Value) -> Result<(), Invalid> {
+/// A setting by the name it has now, and a value that is good for it. `Null` is good for all.
+fn known(name: &str, value: &Value) -> Result<(&'static str, Value), Invalid> {
     match (name, value) {
-        (FORCE_ENCRYPTION, Value::Bool(forced)) => {
-            values.insert(ENCRYPTION, encryption(*forced));
-            return Ok(());
-        }
-        (FORCE_ENCRYPTION, Value::Null) => {
-            values.remove(ENCRYPTION);
-            return Ok(());
-        }
+        (FORCE_ENCRYPTION, Value::Bool(forced)) => return Ok((ENCRYPTION, encryption(*forced))),
+        (FORCE_ENCRYPTION, Value::Null) => return Ok((ENCRYPTION, Value::Null)),
         _ => {}
     }
     let key = KEYS.iter().find(|key| key.name == name);
     let key = key.ok_or_else(|| Invalid::new(name, "there is no such setting"))?;
-    if *value == Value::Null {
-        values.remove(key.name);
-        return Ok(());
+    if *value != Value::Null {
+        key.check(value).map_err(|text| Invalid::new(name, text))?;
     }
-    key.check(value).map_err(|text| Invalid::new(name, text))?;
-    values.insert(key.name, value.clone());
-    Ok(())
+    Ok((key.name, value.clone()))
 }
 
 /// The bytes of the file, none if there is no file.
@@ -268,7 +249,10 @@ fn parse(bytes: &[u8]) -> Result<Values, Invalid> {
             let renamed = members.iter().any(|(name, _)| name == ENCRYPTION);
             for (name, value) in &members {
                 if !renamed || name != FORCE_ENCRYPTION {
-                    set(&mut values, name, value)?;
+                    let (name, value) = known(name, value)?;
+                    if value != Value::Null {
+                        values.insert(name, value);
+                    }
                 }
             }
             Ok(values)
@@ -292,7 +276,14 @@ fn encode(values: &Values) -> Vec<u8> {
 }
 
 /// Tries it: the bits of a file do not tell of a read-only mount.
-fn writable(path: &Path) -> io::Result<()> {
+fn writable(path: &Path) -> Result<(), &'static str> {
+    try_to_write(path).map_err(|error| match error.kind() {
+        ErrorKind::ReadOnlyFilesystem => "read_only",
+        _ => "denied",
+    })
+}
+
+fn try_to_write(path: &Path) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true);
     match options.open(path) {
@@ -371,18 +362,16 @@ mod tests {
 
     #[test]
     fn a_flag_stands_against_the_old_name_too() {
-        crate::stand::run(async {
-            let directory = crate::stand::Directory::new();
-            let config = Config::open(Options {
-                directory: directory.0.clone(),
-                config: None,
-                allow_loopback: false,
-                fixed: [(ENCRYPTION, ("flag", "on".into()))].into(),
-            });
-            let changes = [("force_encryption".to_string(), Value::Bool(false))];
-            let updated = config.unwrap().update(&changes).await;
-            assert!(matches!(updated, Err(Failure::Fixed(_))));
+        let directory = crate::stand::Directory::new();
+        let config = Config::open(Options {
+            directory: directory.0.clone(),
+            config: None,
+            allow_loopback: false,
+            fixed: [(ENCRYPTION, ("flag", "on".into()))].into(),
         });
+        let changes = [("force_encryption".to_string(), Value::Bool(false))];
+        let draft = config.unwrap().draft(&changes);
+        assert!(matches!(draft, Err(Failure::Fixed(_))));
     }
 
     // To Windows a directory in the way is a denied file, which is written in place at once.

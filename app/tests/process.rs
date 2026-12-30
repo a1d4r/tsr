@@ -1,9 +1,35 @@
-//! The program itself: what it exits with, and how it starts and stops.
+//! What only the whole program shows: how it starts, how it ends, and what outlives it.
 
+use std::fs;
 use std::net::TcpListener;
-use std::process::{Command, Output};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
-fn tsr() -> Command {
+/// A directory of its own for each test, gone after it.
+struct Directory(PathBuf);
+
+impl Directory {
+    fn new(name: &str) -> Directory {
+        let name = format!("tsr-process-{name}-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir(&path).unwrap();
+        Directory(path)
+    }
+
+    fn write(&self, name: &str, text: &str) -> String {
+        let path = self.0.join(name);
+        fs::write(&path, text).unwrap();
+        path.display().to_string()
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn tsr(directory: &Path, arguments: &[&str], variables: &[(&str, &str)]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tsr"));
     // Whoever runs the tests may have settings of their own.
     for (name, _) in std::env::vars_os() {
@@ -11,126 +37,198 @@ fn tsr() -> Command {
             command.env_remove(name);
         }
     }
+    command.envs(variables.iter().copied());
+    command.args(["--allow-loopback", "--dir"]).arg(directory);
+    command.args(arguments).stdin(Stdio::null());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command
 }
 
-fn code(output: &Output) -> Option<i32> {
-    output.status.code()
-}
-
 #[test]
-fn mistakes_and_failures_are_told_apart() {
-    let version = tsr().arg("--version").output().unwrap();
-    assert_eq!(code(&version), Some(0));
-    let expected = format!("tsr {}\n", env!("CARGO_PKG_VERSION"));
-    assert_eq!(String::from_utf8(version.stdout).unwrap(), expected);
-    let wrong = tsr().env("TSR_CACHE", "1").output().unwrap();
-    assert_eq!(code(&wrong), Some(2));
-    assert!(
-        String::from_utf8(wrong.stderr)
-            .unwrap()
-            .contains("TSR_CACHE")
-    );
-    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = taken.local_addr().unwrap().to_string();
-    let failed = tsr().args(["--listen", &address]).output().unwrap();
-    assert_eq!(code(&failed), Some(1));
+fn the_code_tells_mistakes_from_misfortunes() {
+    let directory = Directory::new("codes");
+    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy = busy.local_addr().unwrap().to_string();
+    let wrong = directory.write("wrong.json", r#"{"cahce":1}"#);
+    let open = directory.write("open.json", r#"{"no_auth":true}"#);
+    let none = "@/nowhere/accounts";
+    for (arguments, variables, code, text) in [
+        (&["--version"][..], &[][..], 0, ""),
+        (&["--cache", "1"], &[], 2, "--cache"),
+        (&[], &[("TSR_CACHE", "1")], 2, "TSR_CACHE"),
+        (&["--config", &wrong], &[], 2, "cahce"),
+        (
+            &["--config", &open, "--auth", "a:b", "--no-auth"],
+            &[],
+            2,
+            "no_auth",
+        ),
+        (&["--listen", &busy], &[], 1, "cannot listen on"),
+        (
+            &["--listen", "127.0.0.1:0", "--auth", none],
+            &[],
+            1,
+            "/nowhere/accounts",
+        ),
+        (
+            &[
+                "--listen",
+                "127.0.0.1:0",
+                "--listen-tls",
+                "127.0.0.1:0",
+                "--cert",
+                &open,
+                "--key",
+                &open,
+            ],
+            &[],
+            1,
+            "open.json",
+        ),
+    ] {
+        let ended = tsr(&directory.0, arguments, variables).output().unwrap();
+        let said = String::from_utf8(ended.stderr).unwrap();
+        assert_eq!(ended.status.code(), Some(code), "{arguments:?}: {said}");
+        assert!(said.contains(text), "{arguments:?}: {said}");
+        assert_eq!(said.contains("Try 'tsr --help'."), code == 2, "{said}");
+        let version = match code {
+            0 => concat!("tsr ", env!("CARGO_PKG_VERSION"), "\n"),
+            _ => "",
+        };
+        assert_eq!(String::from_utf8(ended.stdout).unwrap(), version);
+    }
     #[cfg(target_os = "linux")]
     {
         // There is no room for the log.
-        let full = std::fs::File::options().write(true).open("/dev/full");
-        let wrong = tsr().arg("--nope").stderr(full.unwrap()).status().unwrap();
-        assert_eq!(wrong.code(), Some(2));
+        let full = fs::File::options().write(true).open("/dev/full").unwrap();
+        let mut wrong = tsr(&directory.0, &["--nope"], &[]);
+        assert_eq!(wrong.stderr(full).status().unwrap().code(), Some(2));
     }
 }
 
 #[test]
 fn it_says_what_is_amiss() {
-    let output = tsr()
-        .env("TSR_CAHCE", "1")
-        .env("TSR_CONFIG", "/no/config")
-        .env("TSR_LISTEN", "127.0.0.1:0")
-        .env("TSR_LISTEN_TLS", "127.0.0.1:0")
-        .env("TSR_CERT", "/no/cert")
-        .env("TSR_KEY", "/no/key")
-        .output()
-        .unwrap();
-    assert_eq!(code(&output), Some(1));
-    let said = String::from_utf8(output.stderr).unwrap();
+    let directory = Directory::new("amiss");
+    let variables = [
+        ("TSR_CAHCE", "1"),
+        ("TSR_CONFIG", "/no/config"),
+        ("TSR_LISTEN", "127.0.0.1:0"),
+        ("TSR_LISTEN_TLS", "127.0.0.1:0"),
+        ("TSR_CERT", "/no/cert"),
+        ("TSR_KEY", "/no/key"),
+    ];
+    let ended = tsr(&directory.0, &[], &variables).output().unwrap();
+    assert_eq!(ended.status.code(), Some(1));
+    let said = String::from_utf8(ended.stderr).unwrap();
     for part in [
         "TSR_CAHCE is not a setting",
         "/no/config is not there",
-        "cert and key: /no/cert: ",
+        "cert: /no/cert: ",
     ] {
         assert!(said.contains(part), "{part}: {said}");
     }
 }
 
+/// Only here can a test ask it to stop.
 #[cfg(unix)]
-#[test]
-fn it_serves_until_it_is_told_to_stop() {
+mod running {
+    use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::TcpStream;
-    use std::path::Path;
-    use std::process::{Child, Stdio};
+    use std::net::{SocketAddr, TcpStream};
+    use std::process::Child;
     use std::time::{Duration, Instant};
-    /// Else it would outlive a test that has failed.
-    struct Running(Child);
+
+    fn free() -> SocketAddr {
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap()
+    }
+
+    /// Killed if a test ends before it does.
+    struct Running(Child, BufReader<std::process::ChildStderr>);
+
+    impl Running {
+        fn start(directory: &Path, arguments: &[&str], variables: &[(&str, &str)]) -> Running {
+            let mut child = tsr(directory, arguments, variables).spawn().unwrap();
+            let said = BufReader::new(child.stderr.take().unwrap());
+            Running(child, said)
+        }
+
+        fn says(&mut self, text: &str) {
+            let mut line = String::new();
+            self.1.read_line(&mut line).unwrap();
+            // The time and the level come first.
+            assert!(
+                line.ends_with(&format!(" {text}\n")),
+                "{line} is not {text}"
+            );
+        }
+
+        fn signal(&self, name: &str) {
+            let id = self.0.id().to_string();
+            let sent = Command::new("kill").args(["-s", name, &id]).status();
+            assert!(sent.unwrap().success());
+        }
+    }
 
     impl Drop for Running {
         fn drop(&mut self) {
             let _ = self.0.kill();
+            let _ = self.0.wait();
         }
     }
 
-    let directory = std::env::temp_dir().join(format!("tsr-process-{}", std::process::id()));
-    std::fs::create_dir(&directory).unwrap();
-    let link = "abababababababababababababababababababab.torrent";
-    let samples = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/0.4.0");
-    std::fs::copy(Path::new(samples).join(link), directory.join(link)).unwrap();
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
+    fn ask(address: SocketAddr, request: &str, body: &str) -> String {
+        let mut stream = TcpStream::connect(address).unwrap();
+        let length = body.len();
+        let head = "HTTP/1.1\r\nConnection: close\r\nContent-Type: application/json";
+        write!(
+            stream,
+            "{request} {head}\r\nContent-Length: {length}\r\n\r\n{body}"
+        )
         .unwrap();
-    let server = tsr()
-        .env("TSR_DIR", &directory)
-        .env("TSR_LISTEN", port.to_string())
-        .arg("--allow-loopback")
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut server = Running(server.unwrap());
-    let mut said = String::new();
-    let mut log = BufReader::new(server.0.stderr.take().unwrap());
-    log.read_line(&mut said).unwrap();
-    assert!(said.contains(&format!("serves http://{port}")), "{said}");
-    let ask = |request: &str| {
-        let mut client = TcpStream::connect(port).unwrap();
-        client.write_all(request.as_bytes()).unwrap();
         let mut answer = String::new();
-        client.read_to_string(&mut answer).unwrap();
-        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        stream.read_to_string(&mut answer).unwrap();
         answer
-    };
-    ask("GET /readyz HTTP/1.0\r\n\r\n");
-    // It goes on with what it was at before.
-    let list = "POST /torrents HTTP/1.0\r\nContent-Length: 17\r\n\r\n{\"action\":\"list\"}";
-    let start = Instant::now();
-    while !ask(list).contains("\"stat\":1,") {
-        assert!(start.elapsed() < Duration::from_secs(5), "{}", ask(list));
-        std::thread::sleep(Duration::from_millis(10));
     }
-    Command::new("kill")
-        .arg(server.0.id().to_string())
-        .status()
-        .unwrap();
-    let start = Instant::now();
-    let status = loop {
-        match server.0.try_wait().unwrap() {
-            Some(status) => break status,
-            None if start.elapsed() > Duration::from_secs(10) => panic!("it goes on"),
-            None => std::thread::sleep(Duration::from_millis(10)),
+
+    #[test]
+    fn it_starts_changes_and_ends() {
+        let directory = Directory::new("life");
+        let link = "abababababababababababababababababababab.torrent";
+        let samples = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/0.4.0");
+        fs::copy(Path::new(samples).join(link), directory.0.join(link)).unwrap();
+        let (first, second) = (free(), free());
+        directory.write("config.json", &format!(r#"{{"listen":"{first}"}}"#));
+        let mut server = Running::start(&directory.0, &[], &[]);
+        let version = env!("CARGO_PKG_VERSION");
+        server.says(&format!("tsr {version} serves http://{first}"));
+        let body = format!(r#"{{"listen":"{second}","connections":60}}"#);
+        let answer = ask(first, "PUT /api/settings", &body);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        server.says("settings changed: listen, connections");
+        server.says(&format!("tsr {version} serves http://{second}"));
+        assert!(ask(second, "GET /echo", "").contains("MatriX"));
+        assert!(TcpStream::connect(first).is_err());
+        // It goes on with what it was at before.
+        let list = || ask(second, "POST /torrents", r#"{"action":"list"}"#);
+        let start = Instant::now();
+        while !list().contains("\"stat\":1,") {
+            assert!(start.elapsed() < Duration::from_secs(5), "{}", list());
+            std::thread::sleep(Duration::from_millis(10));
         }
-    };
-    assert!(status.success());
-    std::fs::remove_dir_all(directory).unwrap();
+        server.signal("TERM");
+        server.says("stopping");
+        assert_eq!(server.0.wait().unwrap().code(), Some(0));
+
+        // No tracker is to be told of the end this time.
+        fs::remove_file(directory.0.join(link)).unwrap();
+        let mut server = Running::start(&directory.0, &[], &[]);
+        server.says(&format!("tsr {version} serves http://{second}"));
+        let answer = ask(second, "GET /api/settings", "");
+        assert!(answer.contains(r#""connections":{"value":60,"#), "{answer}");
+        server.signal("INT");
+        let asked = Instant::now();
+        assert_eq!(server.0.wait().unwrap().code(), Some(0));
+        assert!(asked.elapsed() < Duration::from_secs(2), "nothing is open");
+    }
 }

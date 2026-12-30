@@ -14,24 +14,24 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::timeout;
-use tsr_engine::{Engine, Rules};
+use tsr_engine::Engine;
 use tsr_wire::extension::{self, UT_METADATA};
 use tsr_wire::link::hex;
 use tsr_wire::metadata::Message as Metadata;
 use tsr_wire::peer::{Frame, Handshake, Message, parse, piece_header};
 use tsr_wire::torrent::{Torrent, info_hash};
 
-use crate::access::Accounts;
 use crate::api::App;
 use crate::config::Config;
-use crate::library::Library;
 use crate::options::{self, Command};
-use crate::server::{accept, listen};
 
 pub const LENGTH: usize = 300_000;
 /// Pieces of one length, all alike: only this app checks where bytes go.
 const PIECE: usize = 16384 * 8;
 pub const CACHE: usize = 16 << 20;
+
+/// A certificate for `localhost` and its key.
+pub const PEM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/localhost.pem");
 
 thread_local! {
     static PANICKED: Cell<bool> = const { Cell::new(false) };
@@ -112,6 +112,14 @@ pub fn form(fields: &[(&str, &str)], file: &[u8]) -> Vec<u8> {
 pub fn post(path: &str, body: &str) -> String {
     let length = body.len();
     format!("POST {path} HTTP/1.1\r\nContent-Length: {length}\r\n\r\n{body}")
+}
+
+pub fn put(body: &str) -> String {
+    let length = body.len();
+    format!(
+        "PUT /api/settings HTTP/1.1\r\nContent-Type: application/json\r\n\
+         Content-Length: {length}\r\n\r\n{body}"
+    )
 }
 
 fn extended(id: u8, payload: &[u8], out: &mut Vec<u8>) {
@@ -198,33 +206,23 @@ pub struct Server {
 impl Server {
     /// A server without torrents that asks for this account, if any.
     pub fn new(directory: Directory, account: Option<&str>) -> Server {
+        fs::create_dir_all(&directory.0).unwrap();
+        let config = directory.0.join("config.json");
+        // A port nobody has, which may be changed.
+        fs::write(&config, r#"{"listen":"127.0.0.1:0"}"#).unwrap();
         let path = directory.0.display();
         let flags = format!(
             "--allow-loopback --cache {} --dir {path} --downloads {path}/downloads",
             CACHE >> 20
         );
-        let flags = flags.split(' ').map(Into::into);
-        let Ok(Command::Run(options)) = options::parse(flags, |_| None) else {
+        let account = account.map(|account| ["--auth", account]);
+        let flags = flags.split(' ').chain(account.into_iter().flatten());
+        let Ok(Command::Run(options)) = options::parse(flags.map(Into::into), |_| None) else {
             panic!("the flags are refused");
         };
-        let config = Config::open(options).unwrap();
-        let engine = Engine::new(tsr_engine::Config {
-            limits: config.settings().limits(),
-            allow_loopback: true,
-            trackers: Vec::new(),
-        });
-        let rules = Rules {
-            private: false,
-            loopback: true,
-            v4_only: false,
-        };
-        let library = Library::open(engine.clone(), &directory.0, rules).unwrap();
-        let accounts = account.map_or(Accounts::default(), |text| Accounts::parse(text).unwrap());
-        let app = Rc::new(App::new(library, accounts, config));
-        let listener = listen("127.0.0.1:0".parse().unwrap()).unwrap();
-        let address = listener.local_addr().unwrap();
-        let served = Rc::clone(&app);
-        spawn_local(async move { accept(listener, None, served).await });
+        let app = App::open(&directory.0, Config::open(options).unwrap()).unwrap();
+        let address = app.doors.borrow().address(false).unwrap();
+        let engine = app.library.engine.clone();
         Server {
             app,
             engine,

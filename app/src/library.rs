@@ -1,7 +1,7 @@
 //! The torrents known: those the engine works on, and those saved, each in a file of its own.
 //! A saved torrent takes no memory but for its description until somebody wants its files.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, ErrorKind, Read};
@@ -118,7 +118,7 @@ pub struct Library {
     pub viewed: Viewed,
     directory: PathBuf,
     /// Links given by users may lead to these addresses.
-    rules: Rules,
+    rules: Cell<Rules>,
     entries: RefCell<BTreeMap<InfoHash, Entry>>,
     fetches: Semaphore,
     searches: Semaphore,
@@ -155,7 +155,7 @@ impl Library {
             account,
             viewed: Viewed::open(directory.join("viewed.json"))?,
             directory: directory.to_path_buf(),
-            rules,
+            rules: Cell::new(rules),
             entries: RefCell::new(entries),
             fetches: Semaphore::new(MAX_FETCHES),
             searches: Semaphore::new(MAX_SEARCHES),
@@ -396,6 +396,17 @@ impl Library {
         }
     }
 
+    /// Whether links may lead into the local network from now on.
+    pub fn set_private(&self, private: bool) {
+        let rules = self.rules.get();
+        self.rules.set(Rules { private, ..rules });
+    }
+
+    #[cfg(test)]
+    pub fn is_private(&self) -> bool {
+        self.rules.get().private
+    }
+
     /// Adds what a link names. `details` that are not empty replace those known. With a `place` it
     /// is stored there, and saved in any case, unless it is stored already.
     pub async fn add_link(
@@ -418,7 +429,7 @@ impl Library {
         match link {
             Link::Magnet(hash, link) => magnet = Some((hash, link)),
             Link::Url(url) => {
-                let found = fetch::get(&url, |_| self.rules, MAX_SIZE as u64, FETCH).await;
+                let found = fetch::get(&url, |_| self.rules.get(), MAX_SIZE as u64, FETCH).await;
                 match found.map_err(|error| format!("error parse link: {error}"))? {
                     Fetched::Body(body) => file = body,
                     Fetched::Magnet(link) => match Link::parse(&link)? {
@@ -950,7 +961,11 @@ mod tests {
             assert_eq!(add(&link).await, Ok(hash));
             assert_eq!(library.list().len(), 21);
 
-            let again = Library::open(library.engine.clone(), &server.directory.0, library.rules);
+            let again = Library::open(
+                library.engine.clone(),
+                &server.directory.0,
+                library.rules.get(),
+            );
             let again = again.unwrap();
             assert_eq!(again.list().len(), 21);
             let mut first = [0; 20];
