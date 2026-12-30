@@ -138,10 +138,14 @@ export const t = dictionary(
     risky: "Сохранить такие настройки?",
     muchMemory: (size: number) => `Сервер займёт до ${size} МБ памяти. Если столько свободной нет, система его остановит.`,
     moved: (place: string) => `Сервер перейдёт на ${place}: поменяйте адрес здесь, в Lampa и TorrServe.`,
-    port: (port: string) => `порт ${port}`,
+    serverIp: "IP-сервера",
+    movedTitle: "Сервер переехал",
+    movedNow: (place: string) => `Теперь он здесь: ${place}`,
+    openThere: "Открыть",
+    gone: "Применено. Сервер теперь отвечает только своему компьютеру.",
     hidden:
       "Сервер станет отвечать только своему компьютеру: телевизор и телефон его не увидят, а в контейнере не откроется и эта страница.",
-    newPassword: "Понадобится новый пароль, посмотреть его здесь нельзя. Введите его и в Lampa и TorrServe.",
+    newPassword: "Понадобится другой пароль, посмотреть его здесь нельзя. Введите его и в Lampa и TorrServe.",
     open: "Без пароля менять раздачи и настройки сможет любой, кто достанет до сервера.",
     unnamed: (name: string) => `Без пароля сервер не ответит по имени ${name}. Добавьте его в «Имена сервера» или открывайте по IP-адресу.`,
 
@@ -291,10 +295,14 @@ export const t = dictionary(
     risky: "Save these settings?",
     muchMemory: (size: number) => `The server will take up to ${size} MB of memory. If less is free, the system will stop it.`,
     moved: (place: string) => `The server will move to ${place}: change the address here, in Lampa and in TorrServe.`,
-    port: (port: string) => `port ${port}`,
+    serverIp: "SERVER-IP",
+    movedTitle: "The server has moved",
+    movedNow: (place: string) => `It is here now: ${place}`,
+    openThere: "Open",
+    gone: "Applied. The server now answers only its own computer.",
     hidden:
       "The server will answer only its own computer: TVs and phones will not see it, and in a container this page will not open either.",
-    newPassword: "The new password will be needed, and it cannot be looked up here. Enter it in Lampa and TorrServe too.",
+    newPassword: "Another password will be needed, and it cannot be looked up here. Enter it in Lampa and TorrServe too.",
     open: "Without a password anyone who can reach the server may change torrents and settings.",
     unnamed: (name: string) => `Without a password the server does not answer to ${name}. Add it to Server names, or use the IP address.`,
 

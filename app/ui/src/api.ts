@@ -25,6 +25,8 @@ export const [online, setOnline] = createSignal(true);
 export const [locked, setLocked] = createSignal<false | "page" | "over">(false);
 
 let entered = false;
+// The new password may be in force before we are told so.
+let replacing = false;
 
 // Not a signal: a request right after signing in must see the new one.
 let authorization = recall(KEY);
@@ -77,7 +79,7 @@ async function request(path: string, options: Options = {}): Promise<string> {
   // An answer to a password that was replaced meanwhile says nothing of the new one.
   if (used === authorization) {
     entered ||= response.ok;
-    if (response.status === 401) {
+    if (response.status === 401 && !replacing) {
       setLocked(entered ? "over" : "page");
     }
   }
@@ -115,11 +117,13 @@ async function ask<T>(path: string, options?: Options): Promise<T> {
 
 const command = (path: string, json: Record<string, string | number | boolean>): Promise<string> => request(path, { json });
 
+// The server drops the spaces at the end of an account.
+const basic = (account: string): string => `Basic ${btoa(String.fromCodePoint(...new TextEncoder().encode(account.trimEnd())))}`;
+
 /** Tries a name and a password; keeps them if they fit, past the closing of the page if asked to. */
 export async function signIn(name: string, password: string, remember: boolean): Promise<void> {
   const before = authorization;
-  const bytes = new TextEncoder().encode(`${name}:${password}`);
-  authorization = `Basic ${btoa(String.fromCodePoint(...bytes))}`;
+  authorization = basic(`${name}:${password}`);
   try {
     await listTorrents();
   } catch (error) {
@@ -209,9 +213,22 @@ export async function setTime(hash: string, file: number, seconds: number, parti
 
 export const getSettings = (): Promise<SettingsDocument> => ask("/api/settings", { method: "GET" });
 
-export function saveSettings(change: SettingsChange): Promise<SettingsDocument> {
+/** A new password is used from then on, unless it is in a file of the server. */
+export async function saveSettings(change: SettingsChange): Promise<SettingsDocument> {
   const reset = Object.entries(change).flatMap(([name, value]) => (value === undefined ? [name] : []));
-  return ask("/api/settings", { method: "PUT", json: { ...change, reset } });
+  replacing = "auth" in change;
+  try {
+    const now = await ask<SettingsDocument>("/api/settings", { method: "PUT", json: { ...change, reset } });
+    if (change.auth && !change.auth.startsWith("@")) {
+      authorization = basic(change.auth);
+      if (recall(KEY) !== null) {
+        keep(KEY, authorization);
+      }
+    }
+    return now;
+  } finally {
+    replacing = false;
+  }
 }
 
 const absolute = (path: string): string => new URL(path, location.origin).href;

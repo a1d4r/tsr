@@ -88,31 +88,43 @@ export function mistakes(now: Read): Mistakes {
   return found;
 }
 
-/** What to look for the server at from now on, or nothing if its old address still leads there. */
-function newPlace(before: string, after: string): string | undefined {
-  if (!/^(0\.0\.0\.0|\[::\]):/.test(after)) {
-    return after;
+type Page = { protocol: string; hostname: string };
+
+/** Whether the page is open on the computer of the server. */
+const isNear = ({ hostname }: Page): boolean => hostname === "localhost" || isLoopback(`${hostname}:`);
+
+/**
+ * Where the page is once the server listens at these addresses; nothing if that is out of its reach.
+ * `name` is what to call a server that is open to the network.
+ */
+export function newPlace(page: Page, listen: string, secure: string | null, name = page.hostname): string | undefined {
+  const isReached = (address: string | null): address is string => address !== null && (isNear(page) || !isLoopback(address));
+  const isSecure = isReached(secure) && (page.protocol === "https:" || !isReached(listen));
+  const address = isSecure ? secure : listen;
+  if (!isReached(address)) {
+    return undefined;
   }
-  const port = after.slice(after.lastIndexOf(":"));
-  // Only [::] answers over IPv6 too.
-  const stays = before.endsWith(port) && (after.startsWith("[") || !before.startsWith("["));
-  return stays ? undefined : t().port(port.slice(1));
+  const at = address.lastIndexOf(":");
+  const every = /^(0\.0\.0\.0|\[::\]):/.test(address);
+  const host = isLoopback(address) ? page.hostname : every ? name : address.slice(0, at);
+  return `${isSecure ? "https" : "http"}://${host}${address.slice(at)}`;
 }
 
 /** What may shut people out, let everyone in or take the `memory` there is once the settings go from one to the other. */
-export function dangers(before: Read, after: Read, host: string, memory?: number): Array<string> {
+export function dangers(before: Read, after: Read, page: Page, memory?: number): Array<string> {
   const found: Array<string> = [];
   if (after("cache") > (memory === undefined ? MUCH_MEMORY : memory / 2) && after("cache") > before("cache")) {
     found.push(t().muchMemory(after("cache")));
   }
   const [listen, auth] = [after("listen"), after("auth")];
-  if (listen !== before("listen")) {
-    const place = newPlace(before("listen"), listen);
-    if (isLoopback(listen) && !isLoopback(before("listen"))) {
-      found.push(t().hidden);
-    } else if (place) {
-      found.push(t().moved(place));
-    }
+  const [was, place] = [before, after].map((read) => newPlace(page, read("listen"), read("listen_tls")));
+  const closes = isLoopback(listen) && !isLoopback(before("listen"));
+  if ((place === undefined && was !== undefined) || (closes && isNear(page))) {
+    found.push(t().hidden);
+  } else if (closes || (was === undefined ? listen !== before("listen") : place !== was)) {
+    // To a TV `localhost` is the TV.
+    const told = isNear(page) ? newPlace(page, listen, after("listen_tls"), t().serverIp) : place;
+    found.push(t().moved(told ?? listen));
   }
   if (auth !== null && auth !== before("auth")) {
     found.push(t().newPassword);
@@ -120,9 +132,9 @@ export function dangers(before: Read, after: Read, host: string, memory?: number
   if (after("no_auth") && !before("no_auth")) {
     found.push(t().open);
   }
-  const answered = before("auth") !== null || isKnown(host, before("hosts"));
-  if (auth === null && answered && !isKnown(host, after("hosts"))) {
-    found.push(t().unnamed(host));
+  const answered = before("auth") !== null || isKnown(page.hostname, before("hosts"));
+  if (auth === null && answered && !isKnown(page.hostname, after("hosts"))) {
+    found.push(t().unnamed(page.hostname));
   }
   return found;
 }

@@ -14,7 +14,7 @@ import { About } from "./about.tsx";
 import { Buffer } from "./buffer.tsx";
 import { createForm, discard, edits, keysOf, setErrors, settle } from "./form.ts";
 import { ChoiceRow, HiddenRow, HostsRow, Line, NumberRow, TextRow, TrackersRow } from "./rows.tsx";
-import { dangers, mistakes } from "./rules.ts";
+import { dangers, mistakes, newPlace } from "./rules.ts";
 import "./settings.css";
 import { t } from "./text.ts";
 
@@ -95,6 +95,24 @@ function Tabs(props: {
   );
 }
 
+/** Leads to where the server is now, if it is here no more. */
+async function follow(place: string | undefined): Promise<void> {
+  const isHere = await getSettings().then(
+    () => true,
+    // It is here all the same, and asks for a password.
+    (error: unknown) => isApiError(error) && error.status === 401,
+  );
+  if (isHere) {
+    return;
+  }
+  if (place === undefined) {
+    throw new Error(t().gone);
+  }
+  if (await confirm({ title: t().movedTitle, text: t().movedNow(place), action: t().openThere })) {
+    location.assign(place);
+  }
+}
+
 function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocument) => void; onSignOut: () => void }): JSX.Element {
   const form = createForm(() => props.document);
   const { busy, error, run } = createAction();
@@ -145,13 +163,17 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
     }
   };
   const save = async (): Promise<void> => {
-    const [made, sent] = [edits(), form.edits()];
+    const [made, sent, before] = [edits(), form.edits(), props.document.settings];
     const found = mistakes(form.now);
     if (Object.keys(found).length > 0) {
       refuse(found);
       return;
     }
-    const warnings = dangers(form.saved, form.now, location.hostname, props.document.memory);
+    const warnings = dangers(form.saved, form.now, location, props.document.memory);
+    // The one of the start is hidden as well, and looks the same.
+    if ("auth" in sent && sent.auth === undefined && form.now("auth") !== null) {
+      warnings.push(t().newPassword);
+    }
     if (warnings.length > 0 && !(await confirm({ title: t().risky, text: warnings.join("\n"), action: t().save, danger: true }))) {
       return;
     }
@@ -164,7 +186,14 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
         if (!isApiError(error) || !key || !(key in props.document.settings)) {
           throw error;
         }
-        const forms: Partial<Record<string, string>> = { hosts: t().hostsForm, trackers: t().trackersForm, s3_bucket: t().s3_bucketForm };
+        const { memory } = props.document;
+        const forms: Partial<Record<string, string | undefined>> = {
+          // Less is said by the page itself, and the server leaves this much for all else.
+          cache: memory === undefined ? undefined : t().between(16, memory - 64),
+          hosts: t().hostsForm,
+          trackers: t().trackersForm,
+          s3_bucket: t().s3_bucketForm,
+        };
         refuse({ [key]: forms[key] ?? t().refused(error.message) });
         return;
       }
@@ -175,6 +204,10 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
       setDone(told);
       leave(() => settle(made));
       notify(told);
+      const { listen, listen_tls: secure } = settings;
+      if (listen.value !== before.listen.value || secure.value !== before.listen_tls.value) {
+        await follow(newPlace(location, listen.value, secure.value));
+      }
     });
   };
 

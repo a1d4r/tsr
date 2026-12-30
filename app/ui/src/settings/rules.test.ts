@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Settings } from "../types.ts";
 import type { Read } from "./rules.ts";
-import { dangers, mistakes } from "./rules.ts";
+import { dangers, mistakes, newPlace } from "./rules.ts";
 import { t } from "./text.ts";
 
 const DEFAULTS: Settings = {
@@ -70,23 +70,56 @@ void test("what the server would refuse is found at its field", () => {
   assert.deepEqual(keys({ s3_bucket: "films", s3_endpoint: "https://s3.example/base" }), []);
 });
 
+const NAS = { protocol: "http:", hostname: "nas" };
+
 void test("losing access is warned of", () => {
   const open = { listen: "0.0.0.0:8090", auth: "***" };
-  const warned = (change: Partial<Settings>, host = "10.0.0.2", from: Partial<Settings> = open): Array<string> =>
-    dangers(having(from), having({ ...from, ...change }), host);
+  const warned = (change: Partial<Settings>, hostname = "10.0.0.2", from: Partial<Settings> = open): Array<string> =>
+    dangers(having(from), having({ ...from, ...change }), { protocol: "http:", hostname });
   assert.deepEqual(warned({ cache: 128, hosts: ["a.example"] }), []);
   assert.deepEqual(warned({ cache: 2048 }), [t().muchMemory(2048)]);
-  assert.deepEqual(dangers(having({}), having({ cache: 2048 }), "nas", 4096), []);
-  assert.deepEqual(dangers(having({}), having({ cache: 300 }), "nas", 512), [t().muchMemory(300)]);
+  assert.deepEqual(dangers(having({}), having({ cache: 2048 }), NAS, 4096), []);
+  assert.deepEqual(dangers(having({}), having({ cache: 300 }), NAS, 512), [t().muchMemory(300)]);
   assert.deepEqual(warned({ listen: "127.0.0.1:8090" }), [t().hidden]);
-  assert.deepEqual(warned({ listen: "0.0.0.0:80", auth: "me:x" }), [t().moved(t().port("80")), t().newPassword]);
-  assert.deepEqual(warned({ listen: "10.0.0.3:8090" }), [t().moved("10.0.0.3:8090")]);
+  assert.deepEqual(warned({ listen: "0.0.0.0:80", auth: "me:x" }), [t().moved("http://10.0.0.2:80"), t().newPassword]);
+  assert.deepEqual(warned({ listen: "10.0.0.3:8090" }), [t().moved("http://10.0.0.3:8090")]);
   assert.deepEqual(warned({ listen: "[::]:8090" }), []);
-  assert.deepEqual(warned({ listen: "0.0.0.0:8090" }, "nas", { ...open, listen: "127.0.0.1:8090" }), []);
-  assert.deepEqual(warned({ listen: "0.0.0.0:8090" }, "nas", { ...open, listen: "[::]:8090" }), [t().moved(t().port("8090"))]);
+  const home = { ...open, listen: "127.0.0.1:8090" };
+  assert.deepEqual(warned({ listen: "0.0.0.0:8090" }, "localhost", home), []);
+  assert.deepEqual(warned({ listen: "0.0.0.0:80" }, "localhost", home), [t().moved(`http://${t().serverIp}:80`)]);
+  assert.deepEqual(warned({ listen: "127.0.0.1:80" }, "localhost", home), [t().moved("http://localhost:80")]);
+  assert.deepEqual(warned({ listen: "127.0.0.1:8090" }, "localhost"), [t().hidden]);
+  // One of the two addresses is still open.
+  const both = having({ ...open, listen_tls: "0.0.0.0:443" });
+  const pages = ["https:", "http:"].map((protocol) => ({ protocol, hostname: "nas" }));
+  for (const page of pages) {
+    assert.deepEqual(dangers(both, having({ listen: "127.0.0.1:8090", listen_tls: "0.0.0.0:443" }), page), [t().moved("https://nas:443")]);
+  }
+  const [secure, usual] = pages.map((page) => dangers(both, having({ ...open, listen_tls: "127.0.0.1:443" }), page));
+  assert.deepEqual([secure, usual], [[t().moved("http://nas:8090")], []]);
+  const [last] = pages.map((page) => dangers(having({ listen_tls: "0.0.0.0:443" }), having({ listen_tls: "127.0.0.1:443" }), page));
+  assert.deepEqual(last, [t().hidden]);
+  // It is a proxy that leads there.
+  assert.deepEqual(warned({ listen: "127.0.0.1:80" }, "tv.example", home), [t().moved("127.0.0.1:80")]);
+  assert.deepEqual(warned({ listen_tls: "0.0.0.0:443" }, "tv.example", home), []);
   const free = { auth: null, no_auth: true };
   assert.deepEqual(warned(free), [t().open]);
   assert.deepEqual(warned(free, "tv.example"), [t().open, t().unnamed("tv.example")]);
   assert.deepEqual(warned({ ...free, hosts: ["TV.example"] }, "tv.example"), [t().open]);
   assert.deepEqual(warned({ hosts: [] }, "tv.example", { ...free, hosts: ["tv.example"] }), [t().unnamed("tv.example")]);
+});
+
+void test("the page finds the server where it moves", () => {
+  const secure = { protocol: "https:", hostname: "nas" };
+  const near = { protocol: "http:", hostname: "localhost" };
+  assert.equal(newPlace(NAS, "0.0.0.0:80", null), "http://nas:80");
+  assert.equal(newPlace(NAS, "[::]:80", "0.0.0.0:443"), "http://nas:80");
+  assert.equal(newPlace(NAS, "10.0.0.3:80", null), "http://10.0.0.3:80");
+  assert.equal(newPlace(NAS, "127.0.0.1:80", null), undefined);
+  assert.equal(newPlace(near, "127.0.0.1:80", null), "http://localhost:80");
+  assert.equal(newPlace(secure, "0.0.0.0:80", "0.0.0.0:443"), "https://nas:443");
+  assert.equal(newPlace(secure, "0.0.0.0:80", null), "http://nas:80");
+  assert.equal(newPlace(secure, "0.0.0.0:80", "127.0.0.1:443"), "http://nas:80");
+  assert.equal(newPlace(NAS, "127.0.0.1:80", "0.0.0.0:443"), "https://nas:443");
+  assert.equal(newPlace(secure, "127.0.0.1:80", "127.0.0.1:443"), undefined);
 });
