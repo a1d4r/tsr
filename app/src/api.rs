@@ -184,10 +184,7 @@ pub async fn answer(app: &Rc<App>, to: &mut Connection, request: &Request) -> io
     to.has_form = interface || asked_by_page;
     // Those that ask know neither the password nor a name of ours, and learn nothing.
     if matches!(path, "/healthz" | "/readyz") && matches!(request.method.as_str(), "GET" | "HEAD") {
-        return match path == "/readyz" && app.stopping.get() {
-            true => to.text(503, "stopping").await,
-            false => to.text(200, "ok").await,
-        };
+        return to.text(200, "ok").await;
     }
     if !app.accounts.borrow().required() && !access::is_ours(request, &app.config.settings().hosts)
     {
@@ -778,9 +775,6 @@ mod tests {
             let known = "\r\nAuthorization: Basic bWU6eA==\r\nOrigin: http://a\r\n\r\n";
             let stranger = post("/settings", r#"{"action":"def"}"#).replace("\r\n\r\n", known);
             assert!(server.ask(stranger).await.0.starts_with("HTTP/1.1 403"));
-            server.app.stopping.set(true);
-            let ready = "GET /readyz HTTP/1.1\r\n\r\n";
-            assert!(server.ask(ready).await.0.starts_with("HTTP/1.1 503"));
         });
     }
 
