@@ -6,7 +6,7 @@ services:
     # The owner of ./data, or nothing is kept: "id -u" and "id -g" tell. Others go into .env.
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
-      - "8090:8090"
+      - "${PORT:-8090}:8090"
     environment:
       # In .env, in single quotes: TSR_AUTH='name:password'
       TSR_AUTH: ${TSR_AUTH?put TSR_AUTH='name:password' into .env}
@@ -42,8 +42,7 @@ services:
     volumes:
       # The list of torrents, config.json and downloads.
       - ./data:/data
-      # Downloads in a folder of their own, of the same owner. First: mkdir -p data/downloads
-      # - /srv/video:/data/downloads
+      # Another folder for downloads goes into compose.override.yaml: README.md
     read_only: true
     cap_drop: [ALL]
     security_opt:
