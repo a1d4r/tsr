@@ -28,7 +28,8 @@ impl Stamp {
     }
 }
 
-/// Where a file is, if only folders lead to it. `make` those that are missing.
+/// Where a file is, if only folders lead to it. `make` those that are missing, but for the first:
+/// that was claimed, so if it is gone, its disk is.
 fn find(root: &Path, relative: &str, make: bool) -> io::Result<PathBuf> {
     let mut path = root.to_path_buf();
     let mut parts = relative.split('/').peekable();
@@ -38,7 +39,9 @@ fn find(root: &Path, relative: &str, make: bool) -> io::Result<PathBuf> {
             break;
         }
         let about = match fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == ErrorKind::NotFound && make => {
+            Err(error)
+                if error.kind() == ErrorKind::NotFound && make && path.parent() != Some(root) =>
+            {
                 fs::create_dir(&path).map_err(|error| named(&path, &error))?;
                 continue;
             }
@@ -52,15 +55,21 @@ fn find(root: &Path, relative: &str, make: bool) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Whether the folder is there. One with nothing in it, while there are to be `files`, is the mount
-/// point of a disk that is not there.
-pub fn check(root: &Path, files: bool) -> io::Result<()> {
-    let mut inside = fs::read_dir(root).map_err(|error| named(root, &error))?;
-    if files && inside.next().is_none() {
-        let text = format!("{}: it is empty, is its disk mounted?", root.display());
-        return Err(io::Error::other(text));
+/// Whether what was claimed is there. It is not made anew: what the notes tell of may come back with
+/// its disk, and would have gaps for what was written meanwhile.
+pub fn check(root: &Path, name: &str) -> io::Result<()> {
+    let path = root.join(name);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let text = format!(
+                "{} is gone, is its disk mounted? To download it again, remove the torrent and \
+                 add it anew",
+                path.display()
+            );
+            Err(io::Error::other(text))
+        }
+        about => about.map(drop).map_err(|error| named(&path, &error)),
     }
-    Ok(())
 }
 
 /// Makes the file or the folder of a torrent by the first of these names that is free, and says
@@ -167,7 +176,11 @@ pub fn remove(root: &Path, relative: &[&str], folder: Option<&str>) -> io::Resul
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     };
-    check(root, !relative.is_empty())?;
+    let mut inside = fs::read_dir(root).map_err(|error| named(root, &error))?;
+    if !relative.is_empty() && inside.next().is_none() {
+        let text = format!("{}: it is empty, is its disk mounted?", root.display());
+        return Err(io::Error::other(text));
+    }
     let mut folders: Vec<&str> = folder.into_iter().collect();
     for relative in relative {
         match find(root, relative, false) {

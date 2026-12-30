@@ -602,11 +602,16 @@ impl Storage {
             .iter()
             .map(|&file| layout.paths[file as usize].clone())
             .collect();
+        let name = self.record.borrow().name.clone().unwrap_or_default();
         let from = root.to_path_buf();
         let look = move || {
-            folder::check(&from, !paths.is_empty())?;
+            folder::check(&from, &name)?;
             let stamps = paths.iter().map(|path| match folder::stamp(&from, path) {
-                Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    // If it cannot be made, writing to it says so; the others can be read.
+                    let _ = folder::create(&from, path);
+                    Ok(None)
+                }
                 stamp => stamp.map(Some),
             });
             stamps.collect::<io::Result<Vec<_>>>()
@@ -622,10 +627,6 @@ impl Storage {
                 for unit in units.clone().filter(|_| bytes.start < bytes.end) {
                     let end = layout.units[unit].end.min(bytes.end) - bytes.start;
                     record.saved[unit] &= end <= length;
-                }
-                // One that is gone is still ours: it comes back with its disk.
-                if bytes.start == bytes.end {
-                    record.made[file as usize] = now.is_some();
                 }
                 let known = record.stamps.remove(&file);
                 let doubted = self.doubted.borrow().contains(&file);
@@ -859,13 +860,7 @@ impl Storage {
                     add_note(&notes, file | FILE)?;
                 }
                 let (now, rest) = left.split_at((part.end - part.start) as usize);
-                match folder::write(&root, &path, part.start, now) {
-                    Err(error) if error.kind() == ErrorKind::NotFound => {
-                        folder::create(&root, &path)?;
-                        folder::write(&root, &path, part.start, now)?;
-                    }
-                    written => written?,
-                }
+                folder::write(&root, &path, part.start, now)?;
                 left = rest;
             }
             Ok(())
@@ -1458,8 +1453,7 @@ mod tests {
         assert!(storage.prepare(&info, &[0; 20]).await.is_err());
         assert!(storage.delete(&info, Delete::All).await.is_err());
         fs::write(disk.join("other"), "").unwrap();
-        let (_, saved, _) = storage.prepare(&info, &[0; 20]).await.unwrap();
-        assert_eq!(saved, [false, false]);
+        assert!(storage.prepare(&info, &[0; 20]).await.is_err());
 
         fs::remove_dir_all(&disk).unwrap();
         fs::rename(&away, &disk).unwrap();
@@ -1584,5 +1578,42 @@ mod tests {
         assert_eq!(*s3.units, [0..12, 12..15, 15..25]);
         assert_eq!(part_of(MIN_PART, MIN_PART * MAX_PARTS), MIN_PART);
         assert_eq!(part_of(MIN_PART, MIN_PART * MAX_PARTS + 1), 6 << 20);
+    }
+
+    /// The files are gone while they are written, and somebody else's file is where they were.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_file_that_is_gone_leaves_no_gap() {
+        let root = std::env::temp_dir().join(format!("tsr-gap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (disk, away) = (root.join("downloads"), root.join("away"));
+        for (at, files) in [&[("Show", 10)][..], &[("a", 5), ("b", 5)]]
+            .iter()
+            .enumerate()
+        {
+            fs::create_dir_all(&disk).unwrap();
+            let place = Place::Folder(disk.clone());
+            let notes = root.join(format!("notes{at}"));
+            let storage = Storage::open(place, notes, Rc::default()).unwrap();
+            let info = show(files);
+            let (layout, ..) = storage.prepare(&info, &[0; 20]).await.unwrap();
+            assert!(storage.write(&layout, 0, ones).await.unwrap());
+
+            fs::rename(&disk, &away).unwrap();
+            fs::create_dir(&disk).unwrap();
+            fs::write(disk.join("other"), "").unwrap();
+            assert!(storage.write(&layout, 1, ones).await.is_err());
+            assert!(storage.prepare(&info, &[0; 20]).await.is_err());
+            assert_eq!(fs::read_dir(&disk).unwrap().count(), 1);
+
+            fs::remove_dir_all(&disk).unwrap();
+            fs::rename(&away, &disk).unwrap();
+            let (layout, saved, _) = storage.prepare(&info, &[0; 20]).await.unwrap();
+            assert_eq!(saved, [true, false]);
+            assert!(storage.write(&layout, 1, ones).await.unwrap());
+            storage.finish(&layout).await.unwrap();
+            assert!(storage.is_whole());
+            fs::remove_dir_all(&disk).unwrap();
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 }
