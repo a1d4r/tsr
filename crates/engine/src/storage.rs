@@ -559,7 +559,6 @@ impl Storage {
     }
 
     async fn check_folder(&self, root: &Path, layout: &Rc<Layout>) -> io::Result<()> {
-        let mut doubtful: BTreeSet<u32> = std::mem::take(&mut self.record.borrow_mut().fresh);
         let made = self.record.borrow().made.clone();
         let made = made.into_iter().zip(0..).filter(|(made, _)| *made);
         let made: Vec<u32> = made.map(|(_, file)| file).collect();
@@ -569,7 +568,7 @@ impl Storage {
             .collect();
         let from = root.to_path_buf();
         let look = move || {
-            folder::check(&from)?;
+            folder::check(&from, !paths.is_empty())?;
             let stamps = paths.iter().map(|path| match folder::stamp(&from, path) {
                 Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
                 stamp => stamp.map(Some),
@@ -595,7 +594,7 @@ impl Storage {
                 let known = record.stamps.remove(&file);
                 let doubted = self.doubted.borrow().contains(&file);
                 if doubted || known.is_some() && known != *now {
-                    doubtful.extend(units.map(|unit| unit as u32));
+                    record.fresh.extend(units.map(|unit| unit as u32));
                 }
             }
             for (file, made) in (0..).zip(&record.made) {
@@ -605,6 +604,8 @@ impl Storage {
                 }
             }
         }
+        // An attempt that fails leaves them to the next one.
+        let doubtful = self.record.borrow().fresh.clone();
         for unit in doubtful {
             if self.record.borrow().saved[unit as usize] {
                 let right = self.is_right(root, layout, unit).await?;
@@ -614,6 +615,7 @@ impl Storage {
         for file in 0..layout.info.files.len() as u32 {
             self.stamp(root, layout, file).await?;
         }
+        self.record.borrow_mut().fresh.clear();
         Ok(())
     }
 
@@ -1401,12 +1403,13 @@ mod tests {
         assert!(storage.is_whole());
         let noted = fs::metadata(root.join("notes")).unwrap().modified();
 
+        // What is left is the folder it was mounted at.
         fs::rename(&disk, &away).unwrap();
+        fs::create_dir(&disk).unwrap();
         let storage = open().unwrap();
         assert!(storage.prepare(&info, &[0; 20]).await.is_err());
         assert!(storage.delete(&info, Delete::All).await.is_err());
-        // What is left may be the folder it was mounted at.
-        fs::create_dir(&disk).unwrap();
+        fs::write(disk.join("other"), "").unwrap();
         let (_, saved, _) = storage.prepare(&info, &[0; 20]).await.unwrap();
         assert_eq!(saved, [false, false]);
 
@@ -1426,6 +1429,51 @@ mod tests {
         assert_eq!(fs::read(disk.join("Show/b")).unwrap(), [1; 5]);
         storage.delete(&info, Delete::All).await.unwrap();
         assert!(!disk.join("Show").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn what_is_in_doubt_stays_so_until_it_is_checked() {
+        let root = std::env::temp_dir().join(format!("tsr-doubt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (disk, away) = (root.join("downloads"), root.join("away"));
+        fs::create_dir_all(&disk).unwrap();
+        let info = show(&[("a", 5), ("b", 5)]);
+        let place = || Place::Folder(disk.clone());
+        let open = || Storage::open(place(), root.join("notes"), Rc::default()).unwrap();
+        let storage = open();
+        let (layout, ..) = storage.prepare(&info, &[0; 20]).await.unwrap();
+        storage.snapshot().await.unwrap();
+        assert!(storage.write(&layout, 0, ones).await.unwrap());
+
+        // The power is cut before it is on the disk, and the disk is mounted late.
+        fs::write(disk.join("Show/a"), [0; 5]).unwrap();
+        fs::rename(&disk, &away).unwrap();
+        fs::create_dir(&disk).unwrap();
+        let storage = open();
+        assert!(storage.prepare(&info, &[0; 20]).await.is_err());
+        fs::remove_dir(&disk).unwrap();
+        fs::rename(&away, &disk).unwrap();
+        let (layout, saved, _) = storage.prepare(&info, &[0; 20]).await.unwrap();
+        assert_eq!(saved, [false, false]);
+
+        // Somebody changes a file, and it cannot be read at first.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for unit in 0..2 {
+                assert!(storage.write(&layout, unit, ones).await.unwrap());
+            }
+            let file = disk.join("Show/a");
+            fs::write(&file, [0; 6]).unwrap();
+            let allow = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode));
+            allow(0).unwrap();
+            // Root reads it all the same.
+            let _ = storage.prepare(&info, &[0; 20]).await;
+            allow(0o600).unwrap();
+            let (_, saved, _) = storage.prepare(&info, &[0; 20]).await.unwrap();
+            assert_eq!(saved, [false, true]);
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

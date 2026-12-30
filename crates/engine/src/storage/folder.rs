@@ -54,9 +54,14 @@ fn find(root: &Path, relative: &str, make: bool) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Whether the folder is there: a disk that is not is no empty one.
-pub fn check(root: &Path) -> io::Result<()> {
-    fs::metadata(root).map_err(|error| named(root, &error))?;
+/// Whether the folder is there. One with nothing in it, while there are to be `files`, is the mount
+/// point of a disk that is not there.
+pub fn check(root: &Path, files: bool) -> io::Result<()> {
+    let mut inside = fs::read_dir(root).map_err(|error| named(root, &error))?;
+    if files && inside.next().is_none() {
+        let text = format!("{}: it is empty, is its disk mounted?", root.display());
+        return Err(io::Error::other(text));
+    }
     Ok(())
 }
 
@@ -160,7 +165,7 @@ pub fn remove(root: &Path, relative: &[&str], folder: Option<&str>) -> io::Resul
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     };
-    check(root)?;
+    check(root, !relative.is_empty())?;
     let mut folders: Vec<&str> = folder.into_iter().collect();
     for relative in relative {
         match find(root, relative, false) {
