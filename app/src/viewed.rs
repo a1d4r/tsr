@@ -39,7 +39,10 @@ impl Viewed {
                 fs::rename(&path, aside).map(|()| BTreeMap::new())
             })?,
             Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),
-            Err(error) => return Err(error),
+            Err(error) => {
+                let error = format!("{}: {error}", path.display());
+                return Err(io::Error::other(error));
+            }
         };
         Ok(Viewed {
             path,
@@ -192,6 +195,9 @@ mod tests {
                 junk.as_bytes()
             );
         }
+        fs::create_dir(&path).unwrap();
+        let error = Viewed::open(path).err().unwrap().to_string();
+        assert!(error.contains("viewed.json: "), "{error}");
     }
 
     #[test]
