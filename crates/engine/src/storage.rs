@@ -10,9 +10,11 @@ mod stand;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Arguments;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::ops::Range;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -225,15 +227,32 @@ impl Record {
     }
 }
 
-/// Puts `bytes` in the place of a file, all or none of them.
+/// Puts `bytes` in the place of a file, all or none of them. Nobody else may read it.
 fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
-    let mut file = File::create(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temporary, path)
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let written = (|| {
+        let mut file = options.open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written?;
+    // Else a power cut may leave a torrent's files and no note of whose they are.
+    #[cfg(unix)]
+    if let Some(folder) = path.parent() {
+        // It is empty if the path is only a name.
+        fs::File::open(Path::new(".").join(folder))?.sync_all()?;
+    }
+    Ok(())
 }
 
 fn add_note(path: &Path, note: u32) -> io::Result<()> {
@@ -1425,7 +1444,12 @@ mod tests {
         }
         storage.finish(&layout).await.unwrap();
         assert!(storage.is_whole());
-        let noted = fs::metadata(root.join("notes")).unwrap().modified();
+        let noted = fs::metadata(root.join("notes")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(noted.permissions().mode() & 0o777, 0o600);
+        }
 
         // What is left is the folder it was mounted at.
         fs::rename(&disk, &away).unwrap();
@@ -1446,7 +1470,7 @@ mod tests {
         storage.prepare(&info, &[0; 20]).await.unwrap();
         storage.snapshot().await.unwrap();
         let now = fs::metadata(root.join("notes")).unwrap().modified();
-        assert_eq!(noted.unwrap(), now.unwrap());
+        assert_eq!(noted.modified().unwrap(), now.unwrap());
 
         fs::remove_file(disk.join("Show/b")).unwrap();
         // That it is not whole any more holds though it cannot be noted.
@@ -1458,6 +1482,7 @@ mod tests {
         fs::rename(&notes, &aside).unwrap();
         fs::create_dir(&notes).unwrap();
         assert!(short.snapshot().await.is_err());
+        assert!(!root.join("notes.tmp").exists());
         assert!(!short.is_whole());
         fs::remove_dir(&notes).unwrap();
         fs::rename(&aside, &notes).unwrap();
