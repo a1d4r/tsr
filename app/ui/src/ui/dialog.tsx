@@ -37,7 +37,7 @@ export function Dialog(props: DialogProps): JSX.Element {
     first?.focus();
     const back = (event: KeyboardEvent): void => {
       // Told not to by `cancel`, browsers still close a dialog at the next Esc, and the one under it too.
-      if ((props.onClose ? isBack(event) : event.key === "Escape") && topDialog() === shown) {
+      if ((isBack(event) || (!props.onClose && event.key === "Escape")) && topDialog() === shown) {
         event.preventDefault();
         props.onClose?.();
       }
