@@ -17,5 +17,8 @@ tsr-utp.workspace = true
 tsr-wire.workspace = true
 webpki-roots.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

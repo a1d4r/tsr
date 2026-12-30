@@ -4,6 +4,8 @@
 mod folder;
 mod names;
 mod s3;
+#[cfg(test)]
+mod stand;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1503,101 +1505,6 @@ mod tests {
             assert!(!disk.join("Show").exists());
         }
         fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_name_in_s3_is_not_taken_by_an_attempt_cut_short() {
-        // Takes connections and says nothing.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let bucket = Bucket {
-            endpoint: format!("http://{}", listener.local_addr().unwrap()),
-            region: "us-east-1".to_string(),
-            name: "films".to_string(),
-            prefix: String::new(),
-        };
-        let account = Rc::<Account>::default();
-        let notes = std::env::temp_dir().join(format!("tsr-cut-{}", std::process::id()));
-        let storage = Storage::open(Place::S3(bucket), notes, Rc::clone(&account)).unwrap();
-        let info = show(&[("Show", 5)]);
-        let work =
-            tokio::time::timeout(Duration::from_millis(100), storage.prepare(&info, &[0; 20]));
-        assert!(work.await.is_err());
-        assert!(account.names.borrow().is_empty());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn uploads_that_are_not_whole_go_without_the_files_that_are() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let (told, mut asked) = tokio::sync::mpsc::unbounded_channel();
-        let server = async move {
-            loop {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut head = Vec::new();
-                while !head.ends_with(b"\r\n\r\n") {
-                    assert!(stream.read_buf(&mut head).await.unwrap() > 0);
-                }
-                let line = String::from_utf8_lossy(&head);
-                told.send(line.lines().next().unwrap().to_string()).unwrap();
-                let answer = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
-                stream.write_all(answer).await.unwrap();
-            }
-        };
-        let file = |path: &str, offset| tsr_wire::torrent::File {
-            path: path.to_string(),
-            offset,
-            length: 5,
-        };
-        let info = Rc::new(Info {
-            name: "Show".to_string(),
-            length: 15,
-            piece_length: 15,
-            pieces: vec![[0; 20]].into(),
-            files: vec![file("whole", 0), file("half", 5), file("none", 10)],
-            private: false,
-        });
-        let notes = std::env::temp_dir().join(format!("tsr-uploads-{}", std::process::id()));
-        let record = Record {
-            name: Some("Show".to_string()),
-            part: 5 << 20,
-            saved: vec![true, false, false],
-            made: vec![true, false, false],
-            uploads: BTreeMap::from([(1, "id".to_string())]),
-            ..Record::default()
-        };
-        fs::write(&notes, record.encode(5, false)).unwrap();
-        let place = Place::S3(Bucket {
-            endpoint,
-            region: "us-east-1".to_string(),
-            name: "films".to_string(),
-            prefix: String::new(),
-        });
-        let storage = Storage::open(place, notes.clone(), Rc::default()).unwrap();
-        let test = async {
-            for (what, wanted) in [
-                (
-                    Delete::Uploads,
-                    &["DELETE /films/Show/half?uploadId=id HTTP/1.1"][..],
-                ),
-                (
-                    Delete::All,
-                    &[
-                        "DELETE /films/Show/whole HTTP/1.1",
-                        "DELETE /films/Show/half?uploadId=id HTTP/1.1",
-                    ],
-                ),
-            ] {
-                storage.delete(&info, what).await.unwrap();
-                let lines: Vec<_> = std::iter::from_fn(|| asked.try_recv().ok()).collect();
-                assert_eq!(lines, wanted, "{what:?}");
-            }
-        };
-        tokio::select! {
-            () = test => {}
-            () = server => {}
-        }
-        fs::remove_file(notes).unwrap();
     }
 
     #[test]
