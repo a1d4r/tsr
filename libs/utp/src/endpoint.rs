@@ -372,7 +372,10 @@ impl Shared {
     /// Does what is due on every connection and finds out when the next is.
     fn expire(&self) {
         let now = self.now();
-        let slots: Vec<_> = self.slots.borrow().values().cloned().collect();
+        let mut slots: Vec<_> = self.slots.borrow().values().cloned().collect();
+        // A busy socket has room for the first few only: each time they are others.
+        let first = usize::from(random()) % slots.len().max(1);
+        slots.rotate_left(first);
         self.alarm.set(None);
         for slot in slots {
             slot.connection.borrow_mut().expire(now);

@@ -588,6 +588,7 @@ impl Connection {
             return self.fail(ErrorKind::TimedOut);
         }
         if due(self.ack_at) {
+            self.ack_at = None;
             self.ack_now = true;
         }
         if !due(self.retransmit_at) {
@@ -884,6 +885,18 @@ mod tests {
         let data = read(&mut connection);
         assert!(data.len() > MIN_LIMIT / 2 && data.len() % 1400 == 0);
         assert!(data[..1400] == [1; 1400] && data[1400..].iter().all(|byte| *byte == 2));
+    }
+
+    /// A socket that takes nothing must not have its owner called again and again.
+    #[test]
+    fn a_refused_acknowledgment_sets_no_timeout() {
+        let mut connection = connected();
+        receive(&mut connection, HEAD, b"data");
+        let due = connection.timeout().unwrap();
+        connection.expire(due);
+        assert!(!connection.flush(due, &mut |_| false));
+        assert_eq!(connection.timeout(), None);
+        assert_eq!(sent(&mut connection, due).len(), 1);
     }
 
     #[test]
