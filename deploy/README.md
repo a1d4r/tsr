@@ -55,7 +55,7 @@ docker compose up -d      # готовый образ; собрать свой: 
 ```sh
 docker compose stop                      # до git pull; свои правки в compose.yaml сохраните
 sudo cat accounts                        # понадобится ниже; если имён несколько, см. «Настройки»
-cp tsr.json ~/tsr.json && git checkout compose.yaml tsr.json
+install -m 600 tsr.json ~/tsr.json && git checkout compose.yaml tsr.json
 git pull
 docker run --rm -v deploy_data:/from:ro -v ./data:/to debian:stable-slim \
   sh -c "cp -a /from/. /to/ && chown -R $(id -u):$(id -g) /to"
