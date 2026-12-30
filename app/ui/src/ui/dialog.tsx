@@ -56,6 +56,8 @@ export function Dialog(props: DialogProps): JSX.Element {
       class={["dialog", props.class]}
       aria-labelledby={id}
       aria-describedby={props.told ? `${id}-content` : undefined}
+      // Told not to again and again, browsers close it all the same, and the dialog under it too.
+      closedby={props.onClose ? undefined : "none"}
       onCancel={(event) => {
         event.preventDefault();
         props.onClose?.();
