@@ -90,8 +90,6 @@ pub struct State {
     pub torrents: BTreeMap<TorrentId, Torrent>,
     pub quota: Quota,
     last_torrent: TorrentId,
-    last_peer: PeerId,
-    last_attempt: u64,
     ticks: u32,
 }
 
@@ -110,6 +108,8 @@ pub struct Torrent {
     pub peers: Peers,
     pub links: BTreeMap<PeerId, Link>,
     pub addresses: BTreeMap<SocketAddr, Address>,
+    last_peer: PeerId,
+    last_attempt: u64,
     /// Those that sent wrong bytes: nothing is taken from them again.
     banned: BTreeSet<Host>,
     /// Its own trackers as they were given.
@@ -237,8 +237,6 @@ impl Shared {
                 torrents: BTreeMap::new(),
                 quota: Quota::new(limits.upload),
                 last_torrent: 0,
-                last_peer: 0,
-                last_attempt: 0,
                 ticks: 0,
             }),
             scratch: RefCell::new(vec![0; peer::SCRATCH].into_boxed_slice()),
@@ -453,7 +451,7 @@ impl Shared {
             };
             if torrent.swarm {
                 let most = state.limits.connections;
-                self.connect(torrent, id, most, &mut state.last_attempt, hurry, now);
+                self.connect(torrent, id, most, hurry, now);
             }
         }
         if state.ticks.is_multiple_of(SECOND) {
@@ -545,7 +543,7 @@ impl Shared {
             self.search(torrent, id);
         }
         let most = state.limits.connections;
-        self.connect(torrent, id, most, &mut state.last_attempt, false, now);
+        self.connect(torrent, id, most, false, now);
     }
 
     /// Closes the torrents that were of no use to anyone for longest if too many are open, but not
@@ -692,14 +690,12 @@ impl Shared {
             if let Some(known) = torrent.addresses.get_mut(&peer) {
                 known.source = known.source.min(source);
             } else if torrent.has_room_for(&peer, source, &ports) {
-                state.last_peer = state.last_peer.wrapping_add(1);
-                let address = Address::new(state.last_peer, source, now);
-                torrent.addresses.insert(peer, address);
+                torrent.remember(peer, source, now);
             }
         }
         if torrent.swarm {
             let most = state.limits.connections;
-            self.connect(torrent, id, most, &mut state.last_attempt, false, now);
+            self.connect(torrent, id, most, false, now);
         }
     }
 
@@ -710,7 +706,6 @@ impl Shared {
         torrent: &mut Torrent,
         id: TorrentId,
         most: usize,
-        attempts: &mut u64,
         hurry: bool,
         now: Instant,
     ) {
@@ -730,19 +725,19 @@ impl Shared {
             return;
         }
         let ports = Ports::of(torrent.addresses.keys());
-        let mut idle: Vec<_> = torrent
-            .addresses
-            .iter_mut()
-            .filter(|(_, address)| address.is_due(hurry, now))
+        let idle = torrent.addresses.iter();
+        let idle = idle.filter(|(_, address)| address.is_due(hurry, now));
+        let mut idle: Vec<_> = idle
+            .map(|(&peer, address)| {
+                let rank = (address.failures, ports.rank(&peer, address.source));
+                (rank, peer, address.way)
+            })
             .collect();
-        idle.sort_by_cached_key(|(peer, address)| {
-            (address.failures, ports.rank(peer, address.source))
-        });
-        for (&peer, address) in idle.into_iter().take(room) {
-            *attempts += 1;
-            (address.attempt, address.reached) = (*attempts, false);
-            let task = peer::run(Rc::clone(self), id, peer, address.way, *attempts);
-            address.task = Some(spawn_local(task).abort_handle());
+        idle.sort_by_key(|&(rank, ..)| rank);
+        for (_, peer, way) in idle.into_iter().take(room) {
+            torrent.start(peer, |attempt| {
+                peer::run(Rc::clone(self), id, peer, way, attempt)
+            });
         }
     }
 }
@@ -763,14 +758,13 @@ impl Shared {
         if full || address.task.is_some() || address.own {
             return;
         }
-        state.last_attempt += 1;
-        (address.attempt, address.reached) = (state.last_attempt, false);
         let way = Some(Way {
             utp: true,
             encrypted: true,
         });
-        let task = peer::run(Rc::clone(self), id, peer, way, address.attempt);
-        address.task = Some(spawn_local(task).abort_handle());
+        torrent.start(peer, |attempt| {
+            peer::run(Rc::clone(self), id, peer, way, attempt)
+        });
     }
 
     /// A call of ours to a peer has got through.
@@ -830,9 +824,7 @@ impl Shared {
             if !torrent.has_room_for(&peer, Source::Pex, &ports) {
                 return;
             }
-            state.last_peer = state.last_peer.wrapping_add(1);
-            let address = Address::new(state.last_peer, Source::Pex, now);
-            torrent.addresses.insert(peer, address);
+            torrent.remember(peer, Source::Pex, now);
         }
         let Some(address) = torrent.addresses.get_mut(&peer) else {
             return;
@@ -843,10 +835,9 @@ impl Shared {
         if let Some(task) = address.task.take() {
             task.abort();
         }
-        state.last_attempt += 1;
-        address.attempt = state.last_attempt;
-        let task = peer::welcome(Rc::clone(self), id, peer, met, address.attempt);
-        address.task = Some(spawn_local(task).abort_handle());
+        torrent.start(peer, |attempt| {
+            peer::welcome(Rc::clone(self), id, peer, met, attempt)
+        });
     }
 }
 
@@ -882,6 +873,8 @@ impl State {
             peers: Peers::new(),
             links: BTreeMap::new(),
             addresses: BTreeMap::new(),
+            last_peer: 0,
+            last_attempt: 0,
             banned: BTreeSet::new(),
             trackers,
             tiers,
@@ -1065,6 +1058,25 @@ impl Torrent {
             cache,
             schedule: &mut self.schedule,
             now,
+        }
+    }
+
+    fn remember(&mut self, peer: SocketAddr, source: Source, now: Instant) {
+        self.last_peer = self.last_peer.wrapping_add(1);
+        let address = Address::new(self.last_peer, source, now);
+        self.addresses.insert(peer, address);
+    }
+
+    /// Has a task deal with an address from now on.
+    fn start<T: Future<Output = ()> + 'static>(
+        &mut self,
+        peer: SocketAddr,
+        task: impl FnOnce(u64) -> T,
+    ) {
+        if let Some(address) = self.addresses.get_mut(&peer) {
+            self.last_attempt += 1;
+            (address.attempt, address.reached) = (self.last_attempt, false);
+            address.task = Some(spawn_local(task(self.last_attempt)).abort_handle());
         }
     }
 
@@ -1387,7 +1399,7 @@ mod tests {
             let liars = at_host(torrent);
             assert_eq!(liars.len(), MAX_PORTS);
             (torrent.open, torrent.swarm) = (true, true);
-            shared.connect(torrent, id, PEERS, &mut 0, false, Instant::now());
+            shared.connect(torrent, id, PEERS, false, Instant::now());
             let busy = torrent.busy();
             torrent.ban(id, liars[0], cache, Instant::now());
             assert_eq!(at_host(torrent), []);
@@ -1625,7 +1637,7 @@ mod tests {
                     peer.choked = false;
                 }
                 torrent.paused = paused;
-                shared.connect(torrent, id, PEERS, &mut 0, false, Instant::now());
+                shared.connect(torrent, id, PEERS, false, Instant::now());
                 let called = torrent.busy();
                 torrent.addresses.values_mut().for_each(|a| a.task = None);
                 called
