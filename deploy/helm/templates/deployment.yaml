@@ -68,6 +68,8 @@ spec:
             httpGet:
               path: /healthz
               port: http
+            # With all connections taken the server answers 503, for as long as 90 s.
+            failureThreshold: 12
           readinessProbe:
             httpGet:
               path: /readyz
