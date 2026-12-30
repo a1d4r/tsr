@@ -215,8 +215,9 @@ fn players_are_told_when_the_cache_is_too_small() {
             assert!(player.head().await.starts_with("HTTP/1.1 206"));
             players.push(player);
         }
-        let (head, _) = expect(&server, &play(1), 503).await;
+        let (head, body) = expect(&server, &play(1), 503).await;
         assert!(head.contains("\r\nRetry-After: 5\r\n"), "{head}");
+        assert_eq!(body, br#"{"error":"too many readers for the cache"}"#);
 
         // Nothing waits for room once its player has left.
         let connected = || server.app.connections.borrow().open.len();

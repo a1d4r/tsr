@@ -185,7 +185,7 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
         let outcome = match json::parse(&body) {
             Ok(body) => match path {
                 "/torrents" if text(&body, "action") == "list" => {
-                    return raw(to, 200, &list_torrents(&app.library)).await;
+                    return raw(to, Head::new(200), &list_torrents(&app.library)).await;
                 }
                 "/torrents" => torrents(app, request, &body).await,
                 "/settings" => settings(app, request, &body).await,
@@ -235,17 +235,22 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
 async fn json(to: &mut Connection, status: u16, value: &Value) -> io::Result<()> {
     let mut body = String::new();
     value.write(&mut body);
-    raw(to, status, &body).await
+    raw(to, Head::new(status), &body).await
 }
 
-async fn raw(to: &mut Connection, status: u16, body: &str) -> io::Result<()> {
-    let head = Head::new(status).header("Content-Type", "application/json; charset=utf-8");
+async fn raw(to: &mut Connection, head: Head, body: &str) -> io::Result<()> {
+    let head = head.header("Content-Type", "application/json; charset=utf-8");
     to.respond(head, body.as_bytes()).await
 }
 
 async fn error(to: &mut Connection, status: u16, text: &str) -> io::Result<()> {
-    let members = vec![("error".to_string(), text.into())];
-    json(to, status, &Value::Object(members)).await
+    fail(to, Head::new(status), text).await
+}
+
+async fn fail(to: &mut Connection, head: Head, text: &str) -> io::Result<()> {
+    let mut body = String::new();
+    Value::Object(vec![("error".to_string(), text.into())]).write(&mut body);
+    raw(to, head, &body).await
 }
 
 async fn tell(to: &mut Connection, Refusal(status, text): Refusal) -> io::Result<()> {
@@ -868,8 +873,7 @@ async fn give(
         Err(OpenError::TooLarge) => error(to, 500, &OpenError::TooLarge.to_string()).await,
         Err(OpenError::Busy) => {
             let head = Head::new(503).header("Retry-After", "5");
-            to.respond(head, OpenError::Busy.to_string().as_bytes())
-                .await
+            fail(to, head, &OpenError::Busy.to_string()).await
         }
     }
 }
