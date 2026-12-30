@@ -289,6 +289,7 @@ mod tests {
             let server = Server::new(Directory::new(), None);
             let file = server.directory.0.join("config.json");
             let before = fs::read(&file).unwrap();
+            let settings = server.app.config.document();
             // A file that can be opened but not replaced.
             let way = server.directory.0.join("config.json.tmp");
             fs::create_dir(&way).unwrap();
@@ -298,6 +299,7 @@ mod tests {
             assert!(!echo(SocketAddr::from(([127, 0, 0, 1], port))).await);
             assert!(!server.app.accounts.borrow().required());
             assert_eq!(fs::read(&file).unwrap(), before);
+            assert_eq!(server.app.config.document(), settings);
             fs::remove_dir(&way).unwrap();
             assert!(echo(server.address).await);
             change(&server, r#"{"upload_limit":5}"#, 200).await;

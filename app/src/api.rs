@@ -23,7 +23,7 @@ use crate::library::Library;
 use crate::listen::Connections;
 use crate::memory;
 use crate::page::Page;
-use crate::settings::{Invalid, KEYS, Settings};
+use crate::settings::{Invalid, Settings};
 
 /// Lampa describes a whole film in `data`.
 const MAX_JSON: u64 = 1 << 20;
@@ -118,7 +118,7 @@ impl App {
         if !self.still_admits(to, request) {
             return Err(Failure::Unauthorized);
         }
-        let mut draft = self.config.draft(changes, reset)?;
+        let draft = self.config.draft(changes, reset)?;
         let asked = |names: &[&str]| {
             names.iter().any(|name| {
                 changes.iter().any(|(changed, _)| changed == name)
@@ -127,16 +127,10 @@ impl App {
         };
         self.check(changes, draft.settings())?;
         let ready = apply::prepare(draft.settings(), asked, &self.doors.borrow())?;
-        self.config.save(&mut draft).await?;
-        // Those of a file edited by hand are among them.
-        let changed = KEYS.iter().map(|key| key.name);
-        let changed: Vec<_> = changed
-            .filter(|name| self.config.is_changed(&draft, name))
-            .collect();
-        self.config.adopt(draft);
-        let named = changed.iter().map(|name| match self.config.origin(name) {
+        let changed = self.config.adopt(draft).await?.into_iter();
+        let named = changed.map(|name| match self.config.origin(name) {
             "session" => format!("{name} until a restart"),
-            _ => (*name).to_string(),
+            _ => name.to_string(),
         });
         let named = named.collect::<Vec<_>>().join(", ");
         if !named.is_empty() {

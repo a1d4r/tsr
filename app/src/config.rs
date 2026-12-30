@@ -169,17 +169,18 @@ impl Config {
         let changes = changes.collect::<Result<Vec<_>, _>>()?;
         let now = self.state.borrow();
         let writable = writable(&self.path);
-        let (mut session, mut file) = (now.session.clone(), now.file.clone());
+        let mut before = now.session.clone();
         for name in reset {
-            let (name, _) = known(name, &Value::Null)?;
-            session.remove(name);
+            before.remove(known(name, &Value::Null)?.0);
         }
         // `no_auth` left in the file by a password taken off for now would open the server later.
         let is_kept = |name: &str| {
             let opens = name == "no_auth" && self.is_fixed("auth");
             writable.is_ok() && !self.is_fixed(name) && !opens
         };
-        let remember = |session: &mut Values, file: &Values, is_written: bool| {
+        // What is not in the file, though it could be, is for now as well.
+        let with = |file: Values, is_written: bool| {
+            let mut session = before.clone();
             for (name, value) in &changes {
                 let is_set = self.is_fixed(name) || file.contains_key(name);
                 if is_written && is_kept(name) || *value == Value::Null && !is_set {
@@ -188,13 +189,18 @@ impl Config {
                     session.insert(name, value.clone());
                 }
             }
+            let mut sources = Sources::saved(&self.fixed, &file);
+            sources.session = Some(&session);
+            let values = sources.merge();
+            let settings = Rc::new(Settings::new(&values)?);
+            Ok::<_, Invalid>(State {
+                session,
+                file,
+                values,
+                settings,
+                writable,
+            })
         };
-        let merge = |session: &Values, file: &Values| {
-            let session = Some(session);
-            let saved = Sources::saved(&self.fixed, file);
-            Sources { session, ..saved }.merge()
-        };
-        let mut write = None;
         if changes.iter().any(|(name, _)| is_kept(name)) {
             // Somebody may have edited the file meanwhile: that is not to be lost.
             let old = read(&self.path).map_err(|error| Failure::Io(error.to_string()))?;
@@ -208,28 +214,17 @@ impl Config {
             }
             // Each change where it belongs is to make sense. Else a password next to a `no_auth`
             // of the file would pass, but only until the next start opens the server again.
-            let mut passing = session.clone();
-            remember(&mut passing, &new, true);
-            Settings::new(&merge(&passing, &new))?;
+            let state = with(new, true)?;
             // What is changed here for now may be all that lets the rest pass. A file with which
             // the next start fails is not written: then all of it is for now.
-            let next = Sources::saved(&self.fixed, &new).merge();
+            let next = Sources::saved(&self.fixed, &state.file).merge();
             if Settings::new(&next).is_ok() {
-                write = Some((old, encode(&new)));
-                file = new;
+                let write = Some((old, encode(&state.file)));
+                return Ok(Draft { state, write });
             }
         }
-        remember(&mut session, &file, write.is_some());
-        let values = merge(&session, &file);
-        let settings = Rc::new(Settings::new(&values)?);
-        let state = State {
-            session,
-            file,
-            values,
-            settings,
-            writable,
-        };
-        Ok(Draft { state, write })
+        let state = with(now.file.clone(), false)?;
+        Ok(Draft { state, write: None })
     }
 
     /// Whether a draft makes this setting another one.
@@ -237,19 +232,21 @@ impl Config {
         self.state.borrow().values[name] != draft.state.values[name]
     }
 
-    /// Writes the file, if a draft has something for it. Nothing else changes.
-    pub async fn save(&self, draft: &mut Draft) -> Result<(), Failure> {
-        let Some((old, new)) = draft.write.take() else {
-            return Ok(());
-        };
-        let path = self.path.clone();
-        let written = spawn_blocking(move || write(&path, &old, &new)).await;
-        let written = written.map_err(io::Error::from).flatten();
-        written.map_err(|error| Failure::Io(format!("cannot save the settings: {error}")))
-    }
-
-    pub fn adopt(&self, draft: Draft) {
+    /// Writes the file, if a draft has something for it, and only then changes the settings. Gives
+    /// those that are others now.
+    pub async fn adopt(&self, draft: Draft) -> Result<Vec<&'static str>, Failure> {
+        // Those of a file edited by hand are among them.
+        let changed = KEYS.iter().map(|key| key.name);
+        let changed = changed.filter(|name| self.is_changed(&draft, name));
+        let changed = changed.collect();
+        if let Some((old, new)) = draft.write {
+            let path = self.path.clone();
+            let written = spawn_blocking(move || write(&path, &old, &new)).await;
+            let written = written.map_err(io::Error::from).flatten();
+            written.map_err(|error| Failure::Io(format!("cannot save the settings: {error}")))?;
+        }
         self.state.replace(draft.state);
+        Ok(changed)
     }
 
     /// Waits for settings being changed, and lets no more be until what it gives is dropped.
@@ -489,10 +486,8 @@ mod tests {
             Failure::Unauthorized => "unauthorized".to_string(),
             Failure::Io(text) => text,
         };
-        let mut draft = config.draft(&changes, &reset).map_err(shown)?;
-        config.save(&mut draft).await.map_err(shown)?;
-        config.adopt(draft);
-        Ok(())
+        let draft = config.draft(&changes, &reset).map_err(shown)?;
+        config.adopt(draft).await.map(drop).map_err(shown)
     }
 
     /// The value, the source, and after a `/` the source from the next start on.
