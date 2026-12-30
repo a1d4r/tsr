@@ -110,6 +110,7 @@ pub struct State {
 }
 
 pub struct Torrent {
+    pub id: TorrentId,
     pub hash: InfoHash,
     /// What to call it while `info` is not known.
     pub name: String,
@@ -359,27 +360,27 @@ impl Shared {
             // Trackers were told that there is no port, or the one of a socket since closed.
             self.udp.changed.notify_waiters();
         }
-        for (&id, torrent) in &mut state.torrents {
+        for torrent in state.torrents.values_mut() {
             if !v6 {
-                torrent.forget(id, &mut state.cache, now, SocketAddr::is_ipv6);
+                torrent.forget(&mut state.cache, now, SocketAddr::is_ipv6);
             }
             if !torrent.joined {
                 continue;
             }
             if limits.download.unwrap_or(u64::MAX) < old.download.unwrap_or(u64::MAX) {
                 // What was asked for before would still come at full speed.
-                torrent.swarm(id, &mut state.cache, now).cancel(true);
+                torrent.swarm(&mut state.cache, now).cancel(true);
             }
             if !limits.utp {
-                torrent.leave_utp(id, &mut state.cache, now);
+                torrent.leave_utp(&mut state.cache, now);
             } else if !old.utp {
                 // The DHT was not told of us either: the new search does that at once.
                 torrent.search = None;
             }
-            torrent.leave_unlike(id, limits.encryption, &mut state.cache, now);
-            torrent.shed(id, limits.connections, &mut state.cache, now);
+            torrent.leave_unlike(limits.encryption, &mut state.cache, now);
+            torrent.shed(limits.connections, &mut state.cache, now);
             if limits.dht {
-                self.search(torrent, id);
+                self.search(torrent);
             } else {
                 torrent.search = None;
             }
@@ -389,10 +390,10 @@ impl Shared {
     }
 
     /// Looks for the peers of an open torrent in the DHT.
-    fn search(self: &Rc<Shared>, torrent: &mut Torrent, id: TorrentId) {
+    fn search(self: &Rc<Shared>, torrent: &mut Torrent) {
         // Test stands have no part in the DHT.
         if !self.loopback && !torrent.is_private() && torrent.search.is_none() {
-            let task = announce::search(Rc::clone(self), id, torrent.hash);
+            let task = announce::search(Rc::clone(self), torrent.id, torrent.hash);
             torrent.search = Some(Task::spawn(task));
         }
     }
@@ -404,7 +405,7 @@ impl Shared {
             if torrent.is_private() {
                 continue;
             }
-            let announce = torrent.announce(self, &state.cache, id);
+            let announce = torrent.announce(self, &state.cache);
             let gone = |tracker: &mut Tracker| {
                 tracker.source == Source::Retracker && !trackers.contains(&tracker.url)
             };
@@ -466,10 +467,10 @@ impl Shared {
                 unused.push(id);
                 continue;
             }
-            let mut gone = torrent.swarm(id, &mut state.cache, now).tick();
+            let mut gone = torrent.swarm(&mut state.cache, now).tick();
             gone.extend(torrent.useless(state.limits.connections, now));
             for peer in gone {
-                torrent.disconnect(id, peer, &mut state.cache, now);
+                torrent.disconnect(peer, &mut state.cache, now);
             }
             if state.ticks.is_multiple_of(SECOND) {
                 let rates = torrent
@@ -498,7 +499,7 @@ impl Shared {
             };
             if torrent.joined {
                 let most = state.limits.connections;
-                self.connect(torrent, id, most, hurry, now);
+                self.connect(torrent, most, hurry, now);
             }
         }
         if state.ticks.is_multiple_of(SECOND) {
@@ -521,7 +522,7 @@ impl Shared {
         if let Some(info) = &torrent.info {
             state.cache.insert(id, Rc::clone(info));
         }
-        self.keep(torrent, id);
+        self.keep(torrent);
         if !torrent.storage.as_ref().is_some_and(|it| it.is_whole()) {
             self.join_swarm(state, id);
         }
@@ -531,11 +532,11 @@ impl Shared {
 
     /// Goes on storing a torrent that is open and has a place for it, or looks again at what is
     /// stored.
-    fn keep(self: &Rc<Shared>, torrent: &mut Torrent, id: TorrentId) {
+    fn keep(self: &Rc<Shared>, torrent: &mut Torrent) {
         torrent.keeper = None;
         if let (Some(info), Some(storage)) = (&torrent.info, &torrent.storage) {
             let (info, storage) = (Rc::clone(info), Rc::clone(storage));
-            let task = keeper::run(Rc::clone(self), id, torrent.hash, info, storage);
+            let task = keeper::run(Rc::clone(self), torrent.id, torrent.hash, info, storage);
             torrent.keeper = Some(Task::spawn(task));
         }
     }
@@ -549,7 +550,7 @@ impl Shared {
             let is_whole = storage.is_whole();
             torrent.storage = Some(storage);
             if torrent.open {
-                self.keep(torrent, id);
+                self.keep(torrent);
             }
             if is_whole {
                 self.leave_swarm(state, id);
@@ -565,7 +566,7 @@ impl Shared {
         };
         if let Some(storage) = &torrent.storage {
             state.cache.set_readable(id, storage.doubt(at), false);
-            self.keep(torrent, id);
+            self.keep(torrent);
         }
     }
 
@@ -585,10 +586,10 @@ impl Shared {
             tracker.start(self, id);
         }
         if state.limits.dht {
-            self.search(torrent, id);
+            self.search(torrent);
         }
         let most = state.limits.connections;
-        self.connect(torrent, id, most, false, now);
+        self.connect(torrent, most, false, now);
     }
 
     /// Closes the torrents that were of no use to anyone for longest if too many are open, but not
@@ -647,7 +648,7 @@ impl Shared {
             address.failures = 0;
             address.next = Instant::now();
         }
-        let announce = torrent.announce(self, &state.cache, id);
+        let announce = torrent.announce(self, &state.cache);
         for tracker in &mut torrent.trackers {
             tracker.stop(self, announce);
         }
@@ -693,10 +694,10 @@ impl Shared {
             self.close(state, id);
             return;
         }
-        self.keep(torrent, id);
+        self.keep(torrent);
         if torrent.is_private() {
             torrent.search = None;
-            let announce = torrent.announce(self, &state.cache, id);
+            let announce = torrent.announce(self, &state.cache);
             let strangers = |tracker: &mut Tracker| tracker.source == Source::Retracker;
             for mut tracker in torrent.trackers.extract_if(.., strangers) {
                 tracker.stop(self, announce);
@@ -739,20 +740,13 @@ impl Shared {
         }
         if torrent.joined {
             let most = state.limits.connections;
-            self.connect(torrent, id, most, false, now);
+            self.connect(torrent, most, false, now);
         }
     }
 
     /// Connects to more peers, those that failed least first. In a `hurry` those that failed are
     /// not left alone for long.
-    fn connect(
-        self: &Rc<Shared>,
-        torrent: &mut Torrent,
-        id: TorrentId,
-        most: usize,
-        hurry: bool,
-        now: Instant,
-    ) {
+    fn connect(self: &Rc<Shared>, torrent: &mut Torrent, most: usize, hurry: bool, now: Instant) {
         if torrent.has_enough() {
             return;
         }
@@ -779,7 +773,7 @@ impl Shared {
             .collect();
         idle.sort_by_key(|&(rank, ..)| rank);
         for (_, peer, way) in idle.into_iter().take(room) {
-            self.start(torrent, id, peer, |member| peer::run(member, way));
+            self.start(torrent, peer, |member| peer::run(member, way));
         }
     }
 }
@@ -804,7 +798,7 @@ impl Shared {
             utp: true,
             encrypted: true,
         });
-        self.start(torrent, id, peer, |member| peer::run(member, way));
+        self.start(torrent, peer, |member| peer::run(member, way));
     }
 
     /// A call of ours to a peer has got through.
@@ -880,14 +874,13 @@ impl Shared {
         if torrent.links.contains_key(&address.id) {
             return;
         }
-        self.start(torrent, id, peer, |member| peer::welcome(member, met));
+        self.start(torrent, peer, |member| peer::welcome(member, met));
     }
 
     /// Has a task deal with an address from now on.
     fn start<T: Future<Output = ()> + 'static>(
         self: &Rc<Shared>,
         torrent: &mut Torrent,
-        id: TorrentId,
         peer: SocketAddr,
         task: impl FnOnce(Member) -> T,
     ) {
@@ -896,7 +889,7 @@ impl Shared {
             (address.attempt, address.reached) = (torrent.last_attempt, false);
             let member = Member {
                 shared: Rc::clone(self),
-                torrent: id,
+                torrent: torrent.id,
                 address: peer,
                 attempt: address.attempt,
                 peer: None,
@@ -929,6 +922,7 @@ impl State {
         let trackers = trackers.chain(others).collect();
         let (info, info_bytes) = info.unzip();
         let torrent = Torrent {
+            id: self.last_torrent,
             hash,
             name,
             info: info.map(Rc::new),
@@ -991,7 +985,7 @@ impl State {
             let Some(torrent) = self.torrents.get_mut(&id) else {
                 continue;
             };
-            torrent.swarm(id, &mut self.cache, now).shift(shift);
+            torrent.swarm(&mut self.cache, now).shift(shift);
             torrent.send();
         }
     }
@@ -1072,7 +1066,7 @@ impl State {
         }
         if let Some(peer) = peer.filter(|peer| torrent.links.remove(peer).is_some()) {
             torrent.metadata.leave(peer, now);
-            torrent.swarm(id, &mut self.cache, now).leave(peer);
+            torrent.swarm(&mut self.cache, now).leave(peer);
         }
     }
 }
@@ -1157,9 +1151,9 @@ impl Torrent {
         self.info.as_ref().is_some_and(|info| info.private)
     }
 
-    pub fn swarm<'a>(&'a mut self, id: TorrentId, cache: &'a mut Cache, now: Instant) -> Swarm<'a> {
+    pub fn swarm<'a>(&'a mut self, cache: &'a mut Cache, now: Instant) -> Swarm<'a> {
         Swarm {
-            torrent: id,
+            torrent: self.id,
             peers: &mut self.peers,
             cache,
             schedule: &mut self.schedule,
@@ -1257,33 +1251,27 @@ impl Torrent {
     }
 
     /// Leaves a peer that sent wrong bytes, for good, and whoever else is at its host.
-    pub fn ban(&mut self, id: TorrentId, peer: PeerId, cache: &mut Cache, now: Instant) {
+    pub fn ban(&mut self, peer: PeerId, cache: &mut Cache, now: Instant) {
         let mut addresses = self.addresses.iter();
         let liar = addresses.find(|(_, address)| address.id == peer);
         if let Some(host) = liar.map(|(address, _)| Host::of(address)) {
             self.banned.insert(host);
-            self.forget(id, cache, now, |address| Host::of(address) == host);
+            self.forget(cache, now, |address| Host::of(address) == host);
         }
-        cache.distrust(id, peer);
+        cache.distrust(self.id, peer);
     }
 
     /// Leaves the peers at these addresses and calls them no more.
-    fn forget(
-        &mut self,
-        id: TorrentId,
-        cache: &mut Cache,
-        now: Instant,
-        these: impl Fn(&SocketAddr) -> bool,
-    ) {
+    fn forget(&mut self, cache: &mut Cache, now: Instant, these: impl Fn(&SocketAddr) -> bool) {
         let these = |address: &SocketAddr, _: &mut Address| these(address);
         let gone: Vec<_> = self.addresses.extract_if(.., these).collect();
         for (_, address) in gone {
-            self.disconnect(id, address.id, cache, now);
+            self.disconnect(address.id, cache, now);
         }
     }
 
     /// Leaves the peers of least use until there are no more than `most`.
-    fn shed(&mut self, id: TorrentId, most: usize, cache: &mut Cache, now: Instant) {
+    fn shed(&mut self, most: usize, cache: &mut Cache, now: Instant) {
         let peers = self.peers.iter();
         let mut peers: Vec<_> = peers
             .map(|(&id, peer)| (!peer.choked, peer.rate, id))
@@ -1291,12 +1279,12 @@ impl Torrent {
         peers.sort_unstable();
         let excess = peers.len().saturating_sub(most);
         for (.., peer) in peers.into_iter().take(excess) {
-            self.disconnect(id, peer, cache, now);
+            self.disconnect(peer, cache, now);
         }
     }
 
     /// Leaves the peers connected over uTP. They may be reached over TCP later.
-    fn leave_utp(&mut self, id: TorrentId, cache: &mut Cache, now: Instant) {
+    fn leave_utp(&mut self, cache: &mut Cache, now: Instant) {
         let mut peers = Vec::new();
         for address in self.addresses.values_mut() {
             if address.way.take_if(|way| way.utp).is_some() {
@@ -1304,12 +1292,12 @@ impl Torrent {
             }
         }
         for peer in peers {
-            self.disconnect(id, peer, cache, now);
+            self.disconnect(peer, cache, now);
         }
     }
 
     /// Leaves the peers that talk against the mode of encryption. Most can do otherwise.
-    fn leave_unlike(&mut self, id: TorrentId, mode: Mode, cache: &mut Cache, now: Instant) {
+    fn leave_unlike(&mut self, mode: Mode, cache: &mut Cache, now: Instant) {
         let mut unlike = Vec::new();
         for (&peer, link) in &self.links {
             if mode.forbids(link.transport.cipher.is_some()) {
@@ -1317,13 +1305,13 @@ impl Torrent {
             }
         }
         for peer in unlike {
-            self.disconnect(id, peer, cache, now);
+            self.disconnect(peer, cache, now);
         }
     }
 
     /// Leaves a peer: it was no good, and others go before it from now on. Its task ends only when
     /// it waits next, and until then has no peer to act for.
-    fn disconnect(&mut self, id: TorrentId, peer: PeerId, cache: &mut Cache, now: Instant) {
+    fn disconnect(&mut self, peer: PeerId, cache: &mut Cache, now: Instant) {
         if let Some(link) = self.links.remove(&peer) {
             if let Some(address) = self.addresses.get_mut(&link.address) {
                 (address.failures, address.worked) = (1, false);
@@ -1332,7 +1320,7 @@ impl Torrent {
                 }
             }
             self.metadata.leave(peer, now);
-            self.swarm(id, cache, now).leave(peer);
+            self.swarm(cache, now).leave(peer);
         }
     }
 
@@ -1538,9 +1526,9 @@ pub mod tests {
             let liars = at_host(torrent);
             assert_eq!(liars.len(), MAX_PORTS);
             (torrent.open, torrent.joined) = (true, true);
-            shared.connect(torrent, id, PEERS, false, Instant::now());
+            shared.connect(torrent, PEERS, false, Instant::now());
             let busy = torrent.busy();
-            torrent.ban(id, liars[0], cache, Instant::now());
+            torrent.ban(liars[0], cache, Instant::now());
             assert_eq!(at_host(torrent), []);
             assert_eq!(torrent.busy(), busy - MAX_PORTS);
             torrent.open = false;
@@ -1862,7 +1850,7 @@ pub mod tests {
                     peer.choked = false;
                 }
                 torrent.paused = paused;
-                shared.connect(torrent, id, PEERS, false, Instant::now());
+                shared.connect(torrent, PEERS, false, Instant::now());
                 let called = torrent.busy();
                 torrent.addresses.values_mut().for_each(|a| a.task = None);
                 called
@@ -1886,18 +1874,18 @@ pub mod tests {
         let torrent = torrents.get_mut(&id).unwrap();
         let now = Instant::now();
         torrent.peers.insert(7, Peer::default());
-        torrent.swarm(id, cache, now).tick();
+        torrent.swarm(cache, now).tick();
         torrent.peers.insert(3, Peer::default());
-        torrent.swarm(id, cache, now + CHOKED / 2).tick();
+        torrent.swarm(cache, now + CHOKED / 2).tick();
         assert_eq!(torrent.useless(PEERS, now + CHOKED / 2), []);
         // There is one address more than places.
         assert_eq!(torrent.useless(PEERS, now + CHOKED * 2), [7]);
-        torrent.swarm(id, cache, now + CHOKED).unchoke(7);
+        torrent.swarm(cache, now + CHOKED).unchoke(7);
         assert_eq!(torrent.useless(PEERS, now + CHOKED * 2), [3]);
         // Nobody would be called to the place of one that left.
         for peer in 100..100 + ENOUGH as PeerId {
             torrent.peers.insert(peer, Peer::default());
-            torrent.swarm(id, cache, now).unchoke(peer);
+            torrent.swarm(cache, now).unchoke(peer);
         }
         assert_eq!(torrent.useless(PEERS, now + CHOKED * 2), []);
         torrent.peers.retain(|&peer, _| peer < 100);
@@ -2006,7 +1994,7 @@ pub mod tests {
         // The cache has no such torrent until the info dictionary has come.
         let torrent = torrents.get_mut(&id).unwrap();
         let liar = torrent.addresses[&address(1)].id;
-        torrent.ban(id, liar, cache, Instant::now());
+        torrent.ban(liar, cache, Instant::now());
         assert!(torrent.addresses.is_empty());
     }
 }

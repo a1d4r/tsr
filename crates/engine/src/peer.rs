@@ -309,7 +309,7 @@ impl Connection {
         self.rest.extend_from_slice(&input[used..]);
         if let Some(torrent) = state.torrents.get_mut(&self.torrent) {
             if std::mem::take(&mut self.fed) {
-                let mut swarm = torrent.swarm(self.torrent, &mut state.cache, now);
+                let mut swarm = torrent.swarm(&mut state.cache, now);
                 swarm.fill(self.peer);
             }
             torrent.send();
@@ -397,7 +397,7 @@ impl Connection {
         let mut ticket = None;
         let peer = torrent.peers.get(&self.peer);
         if peer.is_some_and(|peer| peer.asked(&block)) {
-            let mut swarm = torrent.swarm(self.torrent, &mut state.cache, now);
+            let mut swarm = torrent.swarm(&mut state.cache, now);
             ticket = swarm.begin(self.peer, &block);
         } else {
             self.unasked += 1;
@@ -430,7 +430,7 @@ impl Connection {
         torrent.downloaded += u64::from(incoming.block.length);
         torrent.worked(self.peer);
         self.fed = true;
-        let mut swarm = torrent.swarm(self.torrent, &mut state.cache, now);
+        let mut swarm = torrent.swarm(&mut state.cache, now);
         let liars = match swarm.finish(self.peer, &incoming.block, incoming.ticket.as_ref()) {
             Filled::Stale | Filled::Stored => return,
             Filled::Verified(piece, liars) => {
@@ -454,7 +454,7 @@ impl Connection {
             }
         };
         for &liar in &liars {
-            torrent.ban(self.torrent, liar, &mut state.cache, now);
+            torrent.ban(liar, &mut state.cache, now);
         }
         // What is checked can be stored, and makes room for more.
         if !liars.is_empty() || state.cache.has_goal(self.torrent) {
@@ -537,7 +537,7 @@ impl Connection {
             Message::HaveAll => Some(Pieces::all(pieces)),
             _ => None,
         };
-        let mut swarm = torrent.swarm(self.torrent, &mut state.cache, now);
+        let mut swarm = torrent.swarm(&mut state.cache, now);
         match message {
             Message::Choke => swarm.choke(self.peer, self.fast),
             Message::Unchoke => swarm.unchoke(self.peer),
@@ -603,7 +603,7 @@ impl Connection {
                             self.catch_up(shared, state, now)?;
                         }
                         Arrived::Liar(peer) => {
-                            torrent.ban(self.torrent, peer, &mut state.cache, now);
+                            torrent.ban(peer, &mut state.cache, now);
                         }
                     }
                 }

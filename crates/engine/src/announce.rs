@@ -43,9 +43,11 @@ const SOME: u64 = 16 << 10;
 
 impl Torrent {
     /// What to tell a tracker now.
-    pub fn announce(&self, shared: &Shared, cache: &Cache, id: TorrentId) -> Announce {
+    pub fn announce(&self, shared: &Shared, cache: &Cache) -> Announce {
         let left = self.info.as_ref().map_or(SOME, |info| {
-            let pieces = cache.whole(id).filter_map(|piece| info.piece_size(piece));
+            let pieces = cache
+                .whole(self.id)
+                .filter_map(|piece| info.piece_size(piece));
             info.length - pieces.map(u64::from).sum::<u64>()
         });
         Announce {
@@ -81,7 +83,7 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
             };
             Announce {
                 event,
-                ..torrent.announce(&shared, &state.cache, id)
+                ..torrent.announce(&shared, &state.cache)
             }
         };
         let answer = {

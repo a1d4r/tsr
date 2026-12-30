@@ -314,7 +314,7 @@ mod tests {
         let ticket = state.cache.begin(id, &block, 1, None).unwrap();
         let left = |state: &State| {
             let torrent = &state.torrents[&id];
-            torrent.announce(&shared, &state.cache, id).left
+            torrent.announce(&shared, &state.cache).left
         };
         assert_eq!(left(&state), length);
         state.cache.filled(&ticket);
@@ -445,7 +445,7 @@ mod tests {
         } = &mut *state;
         let torrent = torrents.get_mut(&id).unwrap();
         let now = Instant::now();
-        torrent.swarm(id, cache, now).tick();
+        torrent.swarm(cache, now).tick();
         torrent.interested(ids[1], true);
         let later = now + std::time::Duration::from_secs(100);
         assert_eq!(torrent.useless(50, later), [ids[0]]);
