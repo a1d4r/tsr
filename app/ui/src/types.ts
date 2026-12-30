@@ -8,8 +8,6 @@ export type Torrent = {
   name?: string;
   hash: string;
   stat: TorrentState;
-  stat_string: string;
-  loaded_size?: number;
   torrent_size?: number;
   preloaded_bytes?: number;
   preload_size?: number;
@@ -17,10 +15,8 @@ export type Torrent = {
   download_speed?: number;
   upload_speed?: number;
   total_peers?: number;
-  pending_peers?: number;
   active_peers?: number;
   connected_seeders?: number;
-  half_open_peers?: number;
   /** Where it is stored; not there if only in memory. */
   storage?: Storage;
   /** Bytes of it stored so far. */
@@ -59,10 +55,7 @@ export type Details = {
 
 export type CachePiece = {
   Id: number;
-  Length: number;
-  Size: number;
   Completed: boolean;
-  Priority: number;
 };
 
 /** Piece numbers: the window a reader keeps, and where it is. */
@@ -74,7 +67,6 @@ export type CacheReader = {
 
 /** An empty object while the torrent is closed. */
 export type Cache = {
-  Hash?: string;
   Capacity?: number;
   Filled?: number;
   PiecesLength?: number;

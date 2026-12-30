@@ -10,7 +10,6 @@ const torrent = (change: Partial<Torrent>): Torrent => ({
   timestamp: 0,
   hash: "",
   stat: 3,
-  stat_string: "",
   torrent_size: 100,
   ...change,
 });

@@ -12,7 +12,6 @@ const torrent = (hash: string, title: string, category: string, timestamp: numbe
   torrent_size: size,
   poster: "",
   stat: 5,
-  stat_string: "",
 });
 
 void test("the list is searched, filtered and sorted", () => {
