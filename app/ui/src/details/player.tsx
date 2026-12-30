@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createSignal, flush, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { baseName, errorMessage, playlistUrl, preloadFile, streamUrl } from "../api.ts";
 import { clock } from "../format.ts";
 import { stateOf, troubleOf } from "../torrent.ts";
@@ -7,7 +7,7 @@ import type { Torrent, TorrentFile } from "../types.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
 import { CopyButton } from "../ui/copy-button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
-import { focusable } from "../ui/focus.ts";
+import { focusable, focusIfLost } from "../ui/focus.ts";
 import { notify, notifyError } from "../ui/notice.tsx";
 import { ErrorNote } from "../ui/status.tsx";
 import { extension, kind, players, playsHere, resumeAt } from "./media.ts";
@@ -21,7 +21,8 @@ type VideoProps = {
   /** Where it was left. */
   time: number;
   onTime: (seconds: number, parting: boolean) => void;
-  onError: () => void;
+  /** Tells where it broke off, or nothing if it never began. */
+  onError: (seconds?: number) => void;
   onBelow: () => void;
 };
 
@@ -85,7 +86,8 @@ function Video(props: VideoProps): JSX.Element {
         onEnded={() => keep()}
         onError={() => {
           if (video?.hasAttribute("src")) {
-            props.onError();
+            // What was shown for a while is not of an unknown format, unless it could not be decoded.
+            props.onError(kept !== undefined && video.error?.code !== MediaError.MEDIA_ERR_DECODE ? video.currentTime : undefined);
           }
         }}
         onKeyDown={(event) => {
@@ -141,6 +143,8 @@ export function FileDialog(props: FileDialogProps): JSX.Element {
   // Only how it starts: a new file is a new dialog.
   const [playing, setPlaying] = createSignal(untrack(() => props.play && here()));
   const [failed, setFailed] = createSignal(false);
+  /** Where the film broke off: the server may not know of it. */
+  const [broken, setBroken] = createSignal<number | undefined>();
   /** Why the preload failed; empty when it is done. */
   const [answer, setAnswer] = createSignal<string | undefined>();
   const preloading = (): boolean => props.torrent.stat === 2;
@@ -177,11 +181,22 @@ export function FileDialog(props: FileDialogProps): JSX.Element {
       <Show when={playing()}>
         <Video
           src={url()}
-          time={props.time}
-          onTime={(seconds, parting) => props.onTime(seconds, parting)}
-          onError={() => {
+          time={broken() ?? props.time}
+          onTime={(seconds, parting) => {
+            // Gone on since. A film taken off at the break parts too, and that place is still needed.
+            if (!parting) {
+              setBroken(undefined);
+            }
+            props.onTime(seconds, parting);
+          }}
+          onError={(seconds) => {
+            // Begun again while the server is still away, it gets no further.
+            setBroken((before) => seconds ?? before);
             setPlaying(false);
             setFailed(true);
+            // The film had the focus.
+            flush();
+            focusIfLost(actions);
           }}
           onBelow={() => actions && focusable(actions)[0]?.focus()}
         />
@@ -189,7 +204,7 @@ export function FileDialog(props: FileDialogProps): JSX.Element {
           <p class="note">{t().codecs}</p>
         </Show>
       </Show>
-      <ErrorNote text={troubleOf(props.torrent) || (failed() ? t().failed : "")} />
+      <ErrorNote text={troubleOf(props.torrent) || (!failed() ? "" : broken() === undefined ? t().failed : t().broken)} />
       <ErrorNote text={answer() ?? ""} />
       <Show when={media() && !here()}>
         <p>{t().unplayable(extension(props.file.path).toUpperCase())}</p>

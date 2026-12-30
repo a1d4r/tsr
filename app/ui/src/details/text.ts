@@ -41,6 +41,7 @@ export const t = dictionary(
     unplayable: (type: string) => `Браузер не показывает ${type || "такие файлы"}. Откройте файл в плеере: ссылкой или плейлистом.`,
     failed:
       "Браузер не смог показать файл.\nНе знает формат или кодек — откройте файл в плеере: ссылкой или плейлистом.\nСервер не получил данных — проверьте, есть ли у раздачи пиры.",
+    broken: "Сервер перестал отдавать фильм. Нажмите «Смотреть здесь», чтобы продолжить с того же места.",
     codecs: "Нет звука или картинки? Браузер не знает кодек: откройте файл в плеере.",
     cache: "Буфер",
     filled: (filled: string, capacity: string) => `${filled} из ${capacity}`,
@@ -92,6 +93,7 @@ export const t = dictionary(
     unplayable: (type: string) => `The browser cannot show ${type || "such files"}. Open it in a player, by link or playlist.`,
     failed:
       "The browser could not show the file.\nIf it does not know the format or codec, open the file in a player, by link or playlist.\nIf the server got no data, check that the torrent has peers.",
+    broken: "The server has stopped sending the film. Press “Watch here” to go on from the same place.",
     codecs: "No sound or picture? The browser lacks the codec: open the file in a player.",
     cache: "Buffer",
     filled: (filled: string, capacity: string) => `${filled} of ${capacity}`,
