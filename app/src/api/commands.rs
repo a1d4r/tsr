@@ -229,12 +229,7 @@ pub async fn upload(app: &App, to: &mut Connection, request: &Request) -> io::Re
         let field = fields.find(|part| part.name == name)?;
         Some(String::from_utf8_lossy(field.data).into_owned())
     };
-    let details = Details {
-        title: field("title").unwrap_or_default(),
-        category: field("category").unwrap_or_default(),
-        poster: field("poster").unwrap_or_default(),
-        data: field("data").unwrap_or_default(),
-    };
+    let details = Details::read(|name| field(name).unwrap_or_default());
     let save = field("save").is_some();
     let place = field("storage").unwrap_or_default();
     if !place.is_empty() && access::is_foreign(request) {
@@ -275,12 +270,7 @@ pub fn is_brief(body: &Value) -> bool {
 }
 
 fn details(body: &Value) -> Details {
-    Details {
-        title: text(body, "title"),
-        category: text(body, "category"),
-        poster: text(body, "poster"),
-        data: text(body, "data"),
-    }
+    Details::read(|name| text(body, name))
 }
 
 /// The torrent a command is about.

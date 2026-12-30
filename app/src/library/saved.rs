@@ -100,11 +100,10 @@ pub fn load(path: &Path, account: &Rc<Account>) -> Result<(InfoHash, Entry), Str
         return Err("its name is not its hash".to_string());
     }
     let description = file.and_then(|file| file.get("tsr")?.dict());
-    let text_of = |dict: Option<bencode::Dict<'_>>, name| {
+    let text_of = |dict: Option<bencode::Dict<'_>>, name: &str| {
         let text = dict.and_then(|dict| dict.get(name)?.bytes());
         String::from_utf8_lossy(text.unwrap_or_default()).into_owned()
     };
-    let text = |name| text_of(description, name);
     let place = description.and_then(|description| description.get("storage")?.dict());
     let place = place.map(|place| match place.get("folder") {
         Some(_) => Place::Folder(text_of(Some(place), "folder").into()),
@@ -122,12 +121,7 @@ pub fn load(path: &Path, account: &Rc<Account>) -> Result<(InfoHash, Entry), Str
     let storage = storage.transpose().map_err(|error| error.to_string())?;
     let added = description.and_then(|description| description.get("added")?.int());
     let entry = Entry {
-        details: Details {
-            title: text("title"),
-            category: text("category"),
-            poster: text("poster"),
-            data: text("data"),
-        },
+        details: Details::read(|name| text_of(description, name)),
         added: added.and_then(|added| added.try_into().ok()).unwrap_or(0),
         name,
         length,

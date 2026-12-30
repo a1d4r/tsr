@@ -60,6 +60,16 @@ pub struct Details {
 }
 
 impl Details {
+    /// Takes each from where it is found by its name.
+    pub fn read(text: impl Fn(&str) -> String) -> Details {
+        Details {
+            title: text("title"),
+            category: text("category"),
+            poster: text("poster"),
+            data: text("data"),
+        }
+    }
+
     fn len(&self) -> usize {
         let texts = [&self.title, &self.category, &self.poster, &self.data];
         texts.iter().map(|text| text.len()).sum()
