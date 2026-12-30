@@ -900,7 +900,11 @@ impl Storage {
                     id
                 }
             };
-            self.save_uploads(file).await?;
+            // What the parts name is written down before the first of them is sent.
+            let begun = self.record.borrow().saved[units.clone()].contains(&true);
+            if !begun {
+                self.save_record(false).await?;
+            }
             part = Some(((unit - units.start + 1) as u32, id));
         }
         let mut hash = None;
@@ -938,22 +942,6 @@ impl Storage {
             self.block(move || add_note(&notes, file | FILE)).await?;
         }
         Ok(true)
-    }
-
-    /// Writes down what the parts of a file name, before the first of them is sent.
-    async fn save_uploads(&self, file: u32) -> io::Result<()> {
-        let new = {
-            let record = self.record.borrow();
-            let layout = self.layout();
-            layout.is_some_and(|layout| {
-                let units = layout.units_in(&layout.file(file));
-                !record.saved[units].iter().any(|it| *it)
-            })
-        };
-        match new {
-            true => self.save_record(false).await,
-            false => Ok(()),
-        }
     }
 
     /// Makes the files with nothing in them, once the others are there.
@@ -1069,25 +1057,21 @@ impl Storage {
             let whole = layout.file(file);
             let part = within(&part, &whole);
             let path = &layout.paths[file as usize];
-            let gone = match &self.place {
+            match &self.place {
                 Place::Folder(root) => {
                     let known = self.record.borrow().stamps.get(&file).copied();
-                    self.pump_file(root, path, known, part, to, spare).await?
+                    self.pump_file(root, path, known, part, to, spare).await?;
                 }
                 Place::S3(bucket) => {
                     let length = whole.end - whole.start;
                     self.pump_object(bucket, path, length, part, to, spare)
-                        .await?
+                        .await?;
                 }
-            };
-            if gone {
-                break;
             }
         }
         Ok(())
     }
 
-    /// Says whether nobody takes it any more.
     async fn pump_file(
         &self,
         root: &Path,
@@ -1096,7 +1080,7 @@ impl Storage {
         part: Range<u64>,
         to: &mpsc::Sender<io::Result<Vec<u8>>>,
         spare: &Cell<Vec<u8>>,
-    ) -> io::Result<bool> {
+    ) -> io::Result<()> {
         let (root, path) = (root.to_path_buf(), path.to_string());
         let mut file = self.block(move || folder::open(&root, &path)).await?;
         for bytes in cut(part, READ) {
@@ -1108,11 +1092,9 @@ impl Storage {
             };
             let out;
             (file, out) = self.block(read).await?;
-            if to.send(Ok(out)).await.is_err() {
-                return Ok(true);
-            }
+            to.send(Ok(out)).await.map_err(io::Error::other)?;
         }
-        Ok(false)
+        Ok(())
     }
 
     async fn pump_object(
@@ -1123,7 +1105,7 @@ impl Storage {
         part: Range<u64>,
         to: &mpsc::Sender<io::Result<Vec<u8>>>,
         spare: &Cell<Vec<u8>>,
-    ) -> io::Result<bool> {
+    ) -> io::Result<()> {
         let mut body = None;
         let mut failed = 0;
         for bytes in cut(part, READ) {
@@ -1163,11 +1145,9 @@ impl Storage {
                     }
                 }
             }
-            if to.send(Ok(out)).await.is_err() {
-                return Ok(true);
-            }
+            to.send(Ok(out)).await.map_err(io::Error::other)?;
         }
-        Ok(false)
+        Ok(())
     }
 
     /// Whether an error of reading means that the files are not what they were, so that they are
