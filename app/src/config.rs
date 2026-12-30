@@ -175,10 +175,12 @@ impl Config {
         for name in reset {
             before.remove(known(name, &Value::Null)?.0);
         }
-        // `no_auth` left in the file by a password taken off for now would open the server later.
+        // `no_auth` left in the file by a password taken off for now would open the server later, and
+        // with `auth` next to a `no_auth` given at the start there would be no next start.
+        let is_open = matches!(self.fixed.get("no_auth"), Some((_, Value::Bool(true))));
         let is_kept = |name: &str| {
-            let opens = name == "no_auth" && self.is_fixed("auth");
-            writable.is_ok() && !self.is_fixed(name) && !opens
+            let clashes = name == "no_auth" && self.is_fixed("auth") || name == "auth" && is_open;
+            writable.is_ok() && !self.is_fixed(name) && !clashes
         };
         // What is not in the file, though it could be, is for now as well.
         let with = |file: Values, is_written: bool| {
@@ -615,7 +617,7 @@ mod tests {
     }
 
     #[test]
-    fn a_password_taken_off_for_now_leaves_no_trace() {
+    fn a_password_changed_for_now_leaves_no_trace() {
         crate::stand::run(async {
             let directory = crate::stand::Directory::new();
             let path = directory.0.join("config.json");
@@ -628,6 +630,17 @@ mod tests {
             assert!(file.contains("connections") && !file.contains("no_auth"));
             // Without the variable the server is not to open up either.
             assert!(try_open(&path, &[]).is_err());
+
+            // One set for now does not keep the rest out of the file.
+            let config = open(&path, &[("no_auth", "env", Value::Bool(true))]);
+            let closed = r#"{"auth":"me:x","no_auth":false,"connections":70}"#;
+            change(&config, closed, &[]).await.unwrap();
+            assert_eq!(about(&config, "auth"), "*** session/default");
+            assert_eq!(about(&config, "connections"), "70 file");
+            let local = ("listen", "env", "127.0.0.1:80".into());
+            let config = open(&path, &[local, ("no_auth", "env", Value::Bool(false))]);
+            change(&config, r#"{"auth":"me:x"}"#, &[]).await.unwrap();
+            assert_eq!(about(&config, "auth"), "*** file");
         });
     }
 
