@@ -17,7 +17,8 @@ export type ApiError = Error & {
 
 export const isApiError = (error: unknown): error is ApiError => error instanceof Error && "status" in error;
 
-export const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+export const errorMessage = (error: unknown): string =>
+  (error instanceof Error ? error.message : String(error)).replace(/^\p{Ll}/u, (first) => first.toUpperCase());
 
 /** Whether the last request got an answer. */
 export const [online, setOnline] = createSignal(true);
