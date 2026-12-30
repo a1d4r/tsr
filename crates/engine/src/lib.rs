@@ -10,6 +10,7 @@ mod clock;
 mod connect;
 mod dht;
 pub mod fetch;
+pub mod file;
 mod http1;
 mod incoming;
 mod keeper;

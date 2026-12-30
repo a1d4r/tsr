@@ -13,8 +13,6 @@ use std::fmt::Arguments;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::ops::Range;
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -33,6 +31,7 @@ pub use s3::{Bucket, Keys};
 
 use crate::InfoHash;
 use crate::cache::pieces_of;
+use crate::file::replace;
 use crate::task::Task;
 use folder::Stamp;
 
@@ -226,34 +225,6 @@ impl Record {
         let stored = int("stored").and_then(|stored| stored.try_into().ok());
         Ok((record, stored.unwrap_or(0), int("whole") == Some(1)))
     }
-}
-
-/// Puts `bytes` in the place of a file, all or none of them. Nobody else may read it.
-fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let written = (|| {
-        let mut file = options.open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written?;
-    // Else a power cut may leave a torrent's files and no note of whose they are.
-    #[cfg(unix)]
-    if let Some(folder) = path.parent() {
-        // It is empty if the path is only a name.
-        fs::File::open(Path::new(".").join(folder))?.sync_all()?;
-    }
-    Ok(())
 }
 
 fn add_note(path: &Path, note: u32) -> io::Result<()> {
