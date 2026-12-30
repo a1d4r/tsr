@@ -1920,3 +1920,30 @@ fn a_wait_for_files_keeps_the_torrent_open() {
         assert!(engine.list()[0].open);
     });
 }
+
+#[test]
+fn peers_met_before_giving_was_turned_on_get_their_share() {
+    run(async {
+        let film = film();
+        let limits = |upload| Limits {
+            cache: 8 * PIECE,
+            upload,
+            ..Limits::default()
+        };
+        let engine = engine(8 * PIECE);
+        engine.configure(limits(Some(0)));
+        let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+        engine.add_peers(&hash, [seed(&film, Manner::default()).await.0]);
+        let mut leech = Leech::meet(&engine, hash, None, 1 << 20).await;
+        leech.say(&[Message::Interested]);
+        let mut reader = open(&engine, &hash, 0..PIECE).await;
+        read(&mut reader, &film, 0, PIECE).await.unwrap();
+        assert_eq!(leech.told(&film).await, Told::Nothing);
+        engine.configure(limits(None));
+        assert_eq!(leech.told(&film).await, Told::Have(0));
+        assert_eq!(leech.told(&film).await, Told::Unchoke);
+        engine.configure(limits(Some(0)));
+        let told = [leech.told(&film).await, leech.told(&film).await];
+        assert!(told.contains(&Told::Choke) && told.contains(&Told::Lost(0)));
+    });
+}

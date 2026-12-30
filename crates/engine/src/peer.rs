@@ -529,8 +529,8 @@ impl Connection {
             Message::Extended { id, payload } => {
                 return self.extended(shared, state, id, payload, now);
             }
-            Message::Interested if state.quota.is_open() => {
-                torrent.interested(self.peer);
+            Message::Interested => {
+                torrent.interested(self.peer, state.quota.is_open());
                 return Ok(());
             }
             Message::NotInterested | Message::Request(_) | Message::Cancel(_) => {

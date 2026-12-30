@@ -50,8 +50,16 @@ impl Default for Upload {
 impl State {
     /// Changes how many bytes per second are given, to the peers connected too.
     pub fn limit_upload(&mut self, limit: Option<u64>) {
+        let was_open = self.quota.is_open();
         self.quota = Quota::new(limit);
-        for torrent in self.torrents.values_mut() {
+        for (&id, torrent) in &mut self.torrents {
+            for piece in self.cache.whole(id) {
+                match (was_open, self.quota.is_open()) {
+                    (false, true) => torrent.has(piece),
+                    (true, false) => torrent.lost(piece),
+                    _ => {}
+                }
+            }
             for link in torrent.links.values_mut() {
                 if !self.quota.is_open() {
                     link.choke(true);
@@ -149,12 +157,12 @@ impl Torrent {
     }
 
     /// A peer wants pieces. It need not wait for the next term if a slot is free.
-    pub fn interested(&mut self, peer: PeerId) {
+    pub fn interested(&mut self, peer: PeerId, open: bool) {
         let links = self.links.values();
         let taken = links.filter(|link| !link.upload.choked).count();
         if let Some(link) = self.links.get_mut(&peer) {
             link.upload.interested = true;
-            if taken < SLOTS {
+            if open && taken < SLOTS {
                 link.choke(false);
             }
         }
@@ -362,7 +370,7 @@ mod tests {
             open.map(|(&id, _)| id).collect()
         };
         for &peer in &ids[1..] {
-            torrent.interested(peer);
+            torrent.interested(peer, true);
         }
         assert_eq!(
             let_in(torrent),
@@ -401,7 +409,7 @@ mod tests {
         let peer = join(&shared, id, 1).await[0];
         let mut state = shared.state.borrow_mut();
         let torrent = state.torrents.get_mut(&id).unwrap();
-        torrent.interested(peer);
+        torrent.interested(peer, true);
         let link = torrent.links.get_mut(&peer).unwrap();
         link.upload.fast = true;
         let blocks = [0, 1].map(|index| Block {
@@ -438,7 +446,7 @@ mod tests {
         let torrent = torrents.get_mut(&id).unwrap();
         let now = Instant::now();
         torrent.swarm(id, cache, now).tick();
-        torrent.interested(ids[1]);
+        torrent.interested(ids[1], true);
         let later = now + std::time::Duration::from_secs(100);
         assert_eq!(torrent.useless(50, later), [ids[0]]);
     }
