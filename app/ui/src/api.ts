@@ -132,6 +132,8 @@ export async function signIn(name: string, password: string, remember: boolean):
   }
   if (remember) {
     keep(KEY, authorization);
+  } else {
+    forget(KEY);
   }
   setLocked(false);
 }
