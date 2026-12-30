@@ -6,7 +6,7 @@ import { lang } from "./i18n.ts";
 import { Login } from "./login.tsx";
 import { isHandingOver, parse, route, setRoute, torrentHref, TORRENTS } from "./nav.ts";
 import { Preferences } from "./preferences.tsx";
-import { edits } from "./settings/form.ts";
+import { unsaved } from "./settings/form.ts";
 import { Settings } from "./settings/settings.tsx";
 import { t } from "./text.ts";
 import { AddHost, drafted } from "./torrents/add.tsx";
@@ -21,8 +21,6 @@ const openHash = (): string | undefined => {
   const now = route();
   return now.page === "torrent" ? now.hash : undefined;
 };
-
-const unsaved = (): boolean => Object.keys(edits()).length > 0;
 
 function leaving(event: BeforeUnloadEvent): void {
   if (!isHandingOver() && (unsaved() || drafted())) {

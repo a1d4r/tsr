@@ -23,6 +23,7 @@ export type Form = {
 const [edits, setEdits] = createSignal<SettingsChange>({});
 export const [errors, setErrors] = createSignal<Mistakes>({});
 export { edits };
+export const unsaved = (): boolean => Object.keys(edits()).length > 0;
 
 export function discard(): void {
   setEdits({});

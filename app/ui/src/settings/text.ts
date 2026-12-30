@@ -158,6 +158,8 @@ export const t = dictionary(
     addressLocal: "Этот адрес годится только на этом компьютере. Телевизору нужен IP-адрес сервера в домашней сети.",
     copy: "Скопировать",
     signOut: "Выйти",
+    leaveEdits: "Выйти без сохранения?",
+    editsLost: "Изменённые настройки не сохранены и пропадут.",
   },
   {
     title: "Settings",
@@ -317,5 +319,7 @@ export const t = dictionary(
     addressLocal: "This address works on this computer only. A TV needs the server's IP address in the home network.",
     copy: "Copy",
     signOut: "Sign out",
+    leaveEdits: "Sign out without saving?",
+    editsLost: "The settings you changed are not saved and will be lost.",
   },
 );
