@@ -167,7 +167,7 @@ export function Details(props: { hash: string }): JSX.Element {
                   {(file) => (
                     <Button kind="primary" icon="play" onClick={() => setOpened({ file: file(), play: true })}>
                       <span class="cut">
-                        {file() === watchable()[0] ? t().watch : t().watchNext}
+                        {file() === watchable()[0] && !viewed().get(file().id) ? t().watch : t().watchNext}
                         <Show when={watchable().length > 1}>: {baseName(file().path)}</Show>
                       </span>
                     </Button>
