@@ -124,3 +124,18 @@ void test("a password taken off until a restart can be given back", () => {
   flush();
   assert.ok(form.isPassing("no_auth"));
 });
+
+void test("a password over a start without one lasts until a restart", () => {
+  const document = given(true);
+  document.settings.auth = plain(null);
+  document.settings.no_auth = { value: true, default: false, source: "env" };
+  const form = createForm(() => document);
+  form.change("auth", "me:x");
+  form.change("no_auth", false);
+  flush();
+  assert.deepEqual([form.isPassing("auth"), form.configOf("auth")], [true, null]);
+  document.settings.no_auth = { value: true, default: false, source: "file" };
+  assert.ok(!form.isPassing("auth"));
+  document.settings.no_auth = { value: false, default: false, source: "env" };
+  assert.ok(!form.isPassing("auth"));
+});

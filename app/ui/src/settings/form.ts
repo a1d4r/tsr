@@ -106,11 +106,13 @@ export function createForm(document: () => SettingsDocument): Form {
     const all = lowered();
     return key in all ? (all[key] === undefined ? configOf(key) : (all[key] ?? defaultOf(key))) : saved(key);
   };
+  /** Whether a flag or a variable says that no password is needed: with one in the file the server would not start. */
+  const isOpenAtStart = (): boolean => isFixed(of("no_auth")) && configOf("no_auth");
   const isPassing: Form["isPassing"] = (key) => {
     const all = edits();
     if (key in all) {
       // The server never writes that no password is needed over one given at the start.
-      const fixed = isFixed(of(key)) || (key === "no_auth" && isFixed(of("auth")));
+      const fixed = isFixed(of(key)) || (key === "no_auth" && isFixed(of("auth"))) || (key === "auth" && isOpenAtStart());
       return all[key] !== undefined && (!document().writable || fixed);
     }
     return of(key).source === "session";
