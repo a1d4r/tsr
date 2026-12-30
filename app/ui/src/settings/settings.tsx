@@ -13,7 +13,7 @@ import { ErrorNote, Loaded } from "../ui/status.tsx";
 import { About } from "./about.tsx";
 import { Buffer } from "./buffer.tsx";
 import { createForm, discard, edits, setErrors, settle } from "./form.ts";
-import { HiddenRow, HostsRow, Line, ModeRow, NumberRow, SwitchRow, TextRow, TrackersRow } from "./rows.tsx";
+import { ChoiceRow, HiddenRow, HostsRow, Line, NumberRow, TextRow, TrackersRow } from "./rows.tsx";
 import { dangers, mistakes } from "./rules.ts";
 import "./settings.css";
 import { t } from "./text.ts";
@@ -201,11 +201,11 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
             <NumberRow form={form} name="download_limit" />
             <NumberRow form={form} name="upload_limit" />
             <NumberRow form={form} name="connections" />
-            <SwitchRow form={form} name="dht" />
-            <SwitchRow form={form} name="pex" />
-            <SwitchRow form={form} name="utp" />
-            <ModeRow form={form} name="ipv6" />
-            <ModeRow form={form} name="encryption" />
+            <ChoiceRow form={form} name="dht" />
+            <ChoiceRow form={form} name="pex" />
+            <ChoiceRow form={form} name="utp" />
+            <ChoiceRow form={form} name="ipv6" />
+            <ChoiceRow form={form} name="encryption" />
             <TrackersRow form={form} />
           </Match>
           <Match when={tab() === "downloading" && !inside()}>
@@ -233,7 +233,7 @@ function Editor(props: { document: SettingsDocument; refresh: () => Promise<void
             <p class="note warn">{t().accessNote}</p>
             <TextRow form={form} name="listen" />
             <HiddenRow form={form} name="auth" />
-            <SwitchRow form={form} name="no_auth" />
+            <ChoiceRow form={form} name="no_auth" />
             <HostsRow form={form} />
             <TextRow form={form} name="listen_tls" />
             <TextRow form={form} name="cert" />

@@ -56,32 +56,32 @@ type SideProps = {
 
 const nameOf = (side: SideProps): string => (side.back ? t().keepBehind : t().keepAhead);
 
-function Amount(props: SideProps): JSX.Element {
+function Amount(props: { side: SideProps }): JSX.Element {
   const id = createUniqueId();
   // As typed, until the field is left.
   const [typed, setTyped] = createSignal<string | null>(null);
   return (
-    <div class={["amount", { next: !props.back }]}>
+    <div class={["amount", { next: !props.side.back }]}>
       <input
         id={id}
-        value={typed() ?? props.text(props.value)}
-        aria-label={nameOf(props)}
+        value={typed() ?? props.side.text(props.side.value)}
+        aria-label={nameOf(props.side)}
         autocomplete="off"
         spellcheck={false}
-        disabled={props.disabled}
+        disabled={props.side.disabled}
         onInput={(event) => {
           const text = event.currentTarget.value;
           setTyped(text);
-          const value = props.read(text);
+          const value = props.side.read(text);
           if (value !== null) {
-            props.onValue(value);
+            props.side.onValue(value);
           }
         }}
         onBlur={() => setTyped(null)}
       />
       <label for={id}>
         <Show
-          when={props.back}
+          when={props.side.back}
           fallback={
             <>
               {t().ahead}
@@ -97,27 +97,30 @@ function Amount(props: SideProps): JSX.Element {
   );
 }
 
-function Track(props: SideProps): JSX.Element {
+function Track(props: { side: SideProps }): JSX.Element {
   return (
     <Slider
-      back={props.back}
-      label={nameOf(props)}
-      last={props.all.length - 1}
-      value={placeOf(props.value, props.all)}
-      text={props.text(props.value)}
-      disabled={props.disabled}
-      onValue={(at) => props.onValue(props.all[at] ?? 0)}
+      back={props.side.back}
+      label={nameOf(props.side)}
+      last={props.side.all.length - 1}
+      value={placeOf(props.side.value, props.side.all)}
+      text={props.side.text(props.side.value)}
+      disabled={props.side.disabled}
+      onValue={(at) => props.side.onValue(props.side.all[at] ?? 0)}
     />
   );
 }
 
-function Marks(props: SideProps): JSX.Element {
+function Marks(props: { side: SideProps }): JSX.Element {
   return (
-    <div class={["marks", { leftward: props.back }]} aria-hidden="true">
-      <For each={props.marks}>
+    <div class={["marks", { leftward: props.side.back }]} aria-hidden="true">
+      <For each={props.side.marks}>
         {(mark) => (
-          <span class={{ minor: props.minor.includes(mark) }} style={{ "--at": String(placeOf(mark, props.all) / (props.all.length - 1)) }}>
-            {props.bare && mark !== props.marks.at(-1) ? mark : props.text(mark)}
+          <span
+            class={{ minor: props.side.minor.includes(mark) }}
+            style={{ "--at": String(placeOf(mark, props.side.all) / (props.side.all.length - 1)) }}
+          >
+            {props.side.bare && mark !== props.side.marks.at(-1) ? mark : props.side.text(mark)}
           </span>
         )}
       </For>
@@ -129,16 +132,16 @@ function Marks(props: SideProps): JSX.Element {
 function Tape(props: { behind: SideProps; ahead: SideProps }): JSX.Element {
   return (
     <div class="tape">
-      <Amount {...props.behind} back />
-      <Amount {...props.ahead} />
-      <Track {...props.behind} back />
+      <Amount side={props.behind} />
+      <Amount side={props.ahead} />
+      <Track side={props.behind} />
       <div class="now" aria-hidden="true" />
-      <Track {...props.ahead} />
-      <Marks {...props.behind} back />
+      <Track side={props.ahead} />
+      <Marks side={props.behind} />
       <span class="here" aria-hidden="true">
         {t().now}
       </span>
-      <Marks {...props.ahead} />
+      <Marks side={props.ahead} />
     </div>
   );
 }
@@ -183,6 +186,7 @@ function ByTime(props: { form: Form }): JSX.Element {
     <>
       <Tape
         behind={{
+          back: true,
           value: behind(),
           text: inTime,
           read: readSeconds,
@@ -245,6 +249,7 @@ function BySize(props: { form: Form }): JSX.Element {
       </div>
       <Tape
         behind={{
+          back: true,
           value: behind(),
           text: inMib,
           read: readMib,

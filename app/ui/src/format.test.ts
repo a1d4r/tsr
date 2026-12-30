@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { flush } from "solid-js";
-import { duration, size, speed } from "./format.ts";
+import { size, speed } from "./format.ts";
 import { plural, setLang } from "./i18n.ts";
 
 void test("numbers read as people write them", () => {
@@ -16,7 +16,6 @@ void test("numbers read as people write them", () => {
     "150 MB",
     "3,072 TB",
   ]);
-  assert.deepEqual([0, 59.4, 60, 3600, 3661, 86_399].map(duration), ["0 s", "59 s", "1 min", "1 h", "1 h 1 min", "23 h 59 min"]);
   setLang("ru");
   flush();
   assert.equal(speed(2.5 * 1024 ** 2), "2,5 МБ/с");

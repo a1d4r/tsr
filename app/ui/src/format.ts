@@ -1,7 +1,7 @@
 import { lang } from "./i18n.ts";
 
 const UNITS = { ru: ["Б", "КБ", "МБ", "ГБ", "ТБ"], en: ["B", "KB", "MB", "GB", "TB"] };
-const TIMES = { ru: ["ч", "мин", "с"], en: ["h", "min", "s"] };
+const SECOND = { ru: "с", en: "s" };
 
 const number = (value: number, digits: number): string => value.toLocaleString(lang(), { maximumFractionDigits: digits });
 
@@ -18,22 +18,7 @@ export function size(bytes: number): string {
 }
 
 /** Bytes per second. */
-export const speed = (bytes: number): string => `${size(bytes)}/${TIMES[lang()][2]}`;
-
-/** Seconds, in the two largest units. */
-export function duration(seconds: number): string {
-  const whole = Math.max(0, Math.round(seconds));
-  const parts = [Math.floor(whole / 3600), Math.floor((whole % 3600) / 60), whole % 60];
-  const first = Math.max(
-    0,
-    parts.findIndex((part) => part > 0),
-  );
-  const shown = parts
-    .map((part, at) => (part > 0 ? `${part} ${TIMES[lang()][at]}` : ""))
-    .slice(whole > 0 ? first : 2, first + 2)
-    .filter(Boolean);
-  return shown.join(" ") || `0 ${TIMES[lang()][2]}`;
-}
+export const speed = (bytes: number): string => `${size(bytes)}/${SECOND[lang()]}`;
 
 /** A place in a film, as players show it. */
 export function clock(seconds: number): string {

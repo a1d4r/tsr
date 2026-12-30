@@ -53,9 +53,12 @@ export function App(): JSX.Element {
     document.documentElement.lang = now;
   });
   createEffect(
-    () => t().torrents,
+    // On its own page a torrent names the tab.
+    () => (openHash() ? undefined : t().torrents),
     (title) => {
-      document.title = `${title} · TSR`;
+      if (title) {
+        document.title = `${title} · TSR`;
+      }
     },
   );
   // The link that was followed is gone with its page. Back in the list, it is there again.

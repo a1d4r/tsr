@@ -8,6 +8,8 @@ type FieldProps = {
   bare?: boolean;
   hint?: string;
   error?: string;
+  /** What says elsewhere that the value is wrong, by its id. */
+  describedby?: string;
   disabled?: boolean;
   placeholder?: string;
   autofocus?: boolean;
@@ -31,7 +33,8 @@ function Frame(props: FrameProps): JSX.Element {
   );
 }
 
-const noteOf = (id: string, props: FieldProps): string | undefined => (props.error || props.hint ? `${id}-note` : undefined);
+const noteOf = (id: string, props: FieldProps): string | undefined =>
+  props.describedby ?? (props.error || props.hint ? `${id}-note` : undefined);
 
 type TextFieldProps = FieldProps & {
   value: string;
@@ -55,7 +58,7 @@ export function TextField(props: TextFieldProps): JSX.Element {
         autofocus={props.autofocus}
         autocomplete={props.autocomplete ?? "off"}
         spellcheck={false}
-        aria-invalid={props.error ? "true" : undefined}
+        aria-invalid={props.error || props.describedby ? "true" : undefined}
         aria-describedby={noteOf(id, props)}
         onInput={(event) => props.onValue(event.currentTarget.value)}
       />
@@ -90,7 +93,7 @@ export function NumberField(props: NumberFieldProps): JSX.Element {
           disabled={props.disabled}
           autofocus={props.autofocus}
           autocomplete="off"
-          aria-invalid={props.error ? "true" : undefined}
+          aria-invalid={props.error || props.describedby ? "true" : undefined}
           aria-describedby={noteOf(id, props)}
           onInput={(event) => {
             const digits = event.currentTarget.value.replaceAll(/\D/g, "");
@@ -151,7 +154,7 @@ export function TextArea(props: TextAreaProps): JSX.Element {
         disabled={props.disabled}
         autofocus={props.autofocus}
         spellcheck={false}
-        aria-invalid={props.error ? "true" : undefined}
+        aria-invalid={props.error || props.describedby ? "true" : undefined}
         aria-describedby={noteOf(id, props)}
         onInput={(event) => props.onValue(event.currentTarget.value)}
       />
@@ -196,6 +199,8 @@ type ChoicesProps<T> = {
   value: T;
   options: ReadonlyArray<{ value: T; label: string }>;
   disabled?: boolean;
+  /** What says elsewhere that the choice is wrong, by its id. */
+  describedby?: string;
   /** All of them say what they are. */
   worded?: boolean;
   onValue: (value: T) => void;
@@ -204,7 +209,13 @@ type ChoicesProps<T> = {
 /** One of a few, all in sight. Otherwise only the chosen one says what it is. */
 export function Choices<T extends string | boolean>(props: ChoicesProps<T>): JSX.Element {
   return (
-    <div class={["choices", { worded: props.worded }]} role="radiogroup" aria-label={props.label}>
+    <div
+      class={["choices", { worded: props.worded }]}
+      role="radiogroup"
+      aria-label={props.label}
+      aria-invalid={props.describedby ? "true" : undefined}
+      aria-describedby={props.describedby}
+    >
       <For each={props.options} keyed={(option) => option.value}>
         {(option) => (
           <button

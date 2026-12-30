@@ -79,7 +79,14 @@ export function canReset(form: Form, name: SettingKey): boolean {
   return !isLocked(form, name) && (edit === undefined ? form.document().settings[name].source === "file" : edit !== null);
 }
 
+const idOf = (name: SettingKey): string => `wrong-${name}`;
+
+/** The id of what is said to be wrong with a setting, if anything is. */
+const wrongId = (name: SettingKey): string | undefined => (errors()[name] ? idOf(name) : undefined);
+
 type LineProps = {
+  /** Of the error, for the field to refer to. */
+  errorId?: string;
   label: string;
   /** Shown when asked for. */
   hint?: string;
@@ -137,7 +144,7 @@ export function Line(props: LineProps): JSX.Element {
         {props.hint}
       </p>
       <Show when={props.error}>
-        <p class="wrong note bad" role="alert">
+        <p id={props.errorId} class="wrong note bad" role="alert">
           {props.error}
         </p>
       </Show>
@@ -160,6 +167,7 @@ function Row(props: {
       label={props.label}
       hint={isFixed(props.form, props.name) ? `${originOf(props.form, props.name)} ${props.hint}` : props.hint}
       error={errors()[props.name]}
+      errorId={idOf(props.name)}
       fixed={isFixed(props.form, props.name)}
       edited={props.form.edits()[props.name] !== undefined}
       long={props.long}
@@ -192,6 +200,7 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
         bare
         label={t()[props.name]}
         disabled={isLocked(props.form, props.name)}
+        describedby={wrongId(props.name)}
         unit={unitOf(props.name)}
         placeholder={props.form.defaultOf(props.name)?.toString() ?? "∞"}
         value={value()}
@@ -201,31 +210,18 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
   );
 }
 
-export function SwitchRow(props: { form: Form; name: SwitchKey }): JSX.Element {
+export function ChoiceRow(props: { form: Form; name: SwitchKey | ModeKey }): JSX.Element {
+  const options = (): ReadonlyArray<{ value: boolean | Mode; label: string }> =>
+    typeof props.form.defaultOf(props.name) === "boolean" ? switches() : modes();
   return (
     <Row form={props.form} name={props.name} label={t()[props.name]} hint={t()[`${props.name}Hint`]}>
       <div class="field">
         <Choices
           label={t()[props.name]}
-          options={switches()}
+          options={options()}
           value={props.form.now(props.name)}
           disabled={isLocked(props.form, props.name)}
-          onValue={(value) => props.form.change(props.name, value)}
-        />
-      </div>
-    </Row>
-  );
-}
-
-export function ModeRow(props: { form: Form; name: ModeKey }): JSX.Element {
-  return (
-    <Row form={props.form} name={props.name} label={t()[props.name]} hint={t()[`${props.name}Hint`]}>
-      <div class="field">
-        <Choices
-          label={t()[props.name]}
-          options={modes()}
-          value={props.form.now(props.name)}
-          disabled={isLocked(props.form, props.name)}
+          describedby={wrongId(props.name)}
           onValue={(value) => props.form.change(props.name, value)}
         />
       </div>
@@ -251,6 +247,7 @@ export function TextRow(props: { form: Form; name: TextKey }): JSX.Element {
         bare
         label={t()[props.name]}
         disabled={isLocked(props.form, props.name)}
+        describedby={wrongId(props.name)}
         placeholder={props.form.defaultOf(props.name) ?? EXAMPLES[props.name]}
         value={value()}
         onValue={(next) => {
@@ -274,6 +271,7 @@ export function HiddenRow(props: { form: Form; name: HiddenKey }): JSX.Element {
         bare
         label={t()[props.name]}
         disabled={isLocked(props.form, props.name)}
+        describedby={wrongId(props.name)}
         placeholder={isHidden() ? kept() : t()[`${props.name}Example`]}
         value={isHidden() ? "" : (props.form.now(props.name) ?? "")}
         onValue={(next) => {
@@ -314,6 +312,7 @@ export function HostsRow(props: { form: Form }): JSX.Element {
         label={t().hosts}
         placeholder="tsr.example.com"
         disabled={isLocked(props.form, "hosts")}
+        describedby={wrongId("hosts")}
         value={list.value()}
         onValue={list.change}
       />
