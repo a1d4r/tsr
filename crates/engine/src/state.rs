@@ -485,7 +485,7 @@ impl Shared {
                 let lonely =
                     torrent.peers.is_empty() && Some(state.cache.whole(id).count()) != pieces;
                 let wanted = torrent.info.is_none() || lonely || state.cache.hungry(id);
-                torrent.listen(wanted);
+                torrent.watch(wanted);
             }
             if state.ticks.is_multiple_of(TERM) && state.quota.is_open() {
                 torrent.review();
@@ -776,9 +776,7 @@ impl Shared {
             self.start(torrent, peer, |member| peer::run(member, way));
         }
     }
-}
 
-impl Shared {
     /// Calls a peer that is about to call us: only so do both get through their routers.
     pub fn call(self: &Rc<Shared>, id: TorrentId, peer: SocketAddr) {
         self.found(id, &[peer], Source::Pex, false);
@@ -1102,8 +1100,8 @@ impl Tracker {
 }
 
 impl Torrent {
-    /// Runs once a second.
-    fn listen(&mut self, wanted: bool) {
+    /// Counts the seconds without wanted data and logs once why there is none.
+    fn watch(&mut self, wanted: bool) {
         self.silent = match self.joined && wanted && self.rate == 0 {
             true => self.silent.saturating_add(1),
             false => 0,
