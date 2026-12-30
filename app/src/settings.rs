@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
-use std::path::{self, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::time::Duration;
 
 use tsr_engine::{Bucket, Keys, Limits, Mode, Time};
@@ -116,6 +116,16 @@ pub const KEYS: [Key; 30] = [
     key("s3_secret_key", Kind::Secret),
 ];
 
+/// Where a program downloads to when nobody has said.
+fn downloads_of(program: &Path) -> PathBuf {
+    let folder = program.with_file_name("downloads");
+    // The image has the program in its root, which is read-only, and works in /data.
+    if folder == Path::new("/downloads") {
+        return path::absolute("downloads").unwrap_or(folder);
+    }
+    folder
+}
+
 /// Why a setting cannot be what it was to be. The name is empty when it is not about one.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Invalid {
@@ -163,8 +173,7 @@ impl Key {
             "dht" | "pex" | "utp" => Value::Bool(true),
             "downloads" => {
                 let program = std::env::current_exe().unwrap_or_default();
-                let folder = program.with_file_name("downloads");
-                folder.to_string_lossy().as_ref().into()
+                downloads_of(&program).to_string_lossy().as_ref().into()
             }
             _ => Value::Null,
         }
@@ -636,4 +645,17 @@ pub fn from_torrserver(
         change("ipv6", value.into());
     }
     Ok(changes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_image_does_not_download_into_its_root() {
+        let here = std::env::current_dir().unwrap().join("downloads");
+        assert_eq!(downloads_of(Path::new("/tsr")), here);
+        let there = Path::new("/opt/downloads");
+        assert_eq!(downloads_of(Path::new("/opt/tsr")), there);
+    }
 }
