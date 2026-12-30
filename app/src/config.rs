@@ -55,17 +55,19 @@ impl Draft {
     }
 }
 
-/// Why settings were not changed.
-pub enum Failure {
-    Invalid(Invalid),
-    /// The password is not the one there is by now.
-    Unauthorized,
-    Io(String),
-}
+/// Why settings were not changed: the status to answer with, and what is to blame.
+pub struct Failure(pub u16, pub Invalid);
 
 impl From<Invalid> for Failure {
     fn from(invalid: Invalid) -> Failure {
-        Failure::Invalid(invalid)
+        Failure(400, invalid)
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Failure {
+        let text = format!("cannot save the settings: {error}");
+        Failure(500, Invalid::new("", text))
     }
 }
 
@@ -203,7 +205,7 @@ impl Config {
         };
         if changes.iter().any(|(name, _)| is_kept(name)) {
             // Somebody may have edited the file meanwhile: that is not to be lost.
-            let old = read(&self.path).map_err(|error| Failure::Io(error.to_string()))?;
+            let old = read(&self.path)?;
             let mut new = parse(&old)
                 .map_err(|error| Invalid::new("", format!("{}: {error}", self.path.display())))?;
             for (name, value) in changes.iter().filter(|(name, _)| is_kept(name)) {
@@ -242,8 +244,7 @@ impl Config {
         if let Some((old, new)) = draft.write {
             let path = self.path.clone();
             let written = spawn_blocking(move || write(&path, &old, &new)).await;
-            let written = written.map_err(io::Error::from).flatten();
-            written.map_err(|error| Failure::Io(format!("cannot save the settings: {error}")))?;
+            written.map_err(io::Error::from).flatten()?;
         }
         self.state.replace(draft.state);
         Ok(changed)
@@ -481,11 +482,7 @@ mod tests {
             panic!("{changes}");
         };
         let reset: Vec<_> = reset.iter().map(ToString::to_string).collect();
-        let shown = |failure| match failure {
-            Failure::Invalid(invalid) => invalid.to_string(),
-            Failure::Unauthorized => "unauthorized".to_string(),
-            Failure::Io(text) => text,
-        };
+        let shown = |Failure(_, invalid)| invalid.to_string();
         let draft = config.draft(&changes, &reset).map_err(shown)?;
         config.adopt(draft).await.map(drop).map_err(shown)
     }

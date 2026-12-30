@@ -10,9 +10,8 @@ use tsr_wire::link::Link;
 use tsr_wire::magnet::parse_hash;
 use tsr_wire::{multipart, torrent};
 
-use super::{
-    App, MAX_JSON, Outcome, Refusal, error, explain, json, refuse, torrserver, unauthorized,
-};
+use super::{App, MAX_JSON, Outcome, Refusal, error, json, refuse, torrserver, unauthorized};
+use crate::config::Failure;
 use crate::http::Connection;
 use crate::library::{Details, Library};
 use crate::{access, memory, status, viewed};
@@ -110,44 +109,35 @@ pub async fn settings(
     body: &Value,
 ) -> Outcome<Option<Value>> {
     let now = torrserver::settings(&app.config.settings());
-    let action = text(body, "action");
-    if action == "get" {
-        return Ok(Some(now));
-    }
-    // Any page can send such a request, and a browser that knows the password adds it by itself.
-    if matches!(action.as_str(), "set" | "def") && access::is_foreign(request) {
-        return refuse(403, "a page of another site may not change settings");
-    }
-    let changes = match action.as_str() {
-        "set" => match body.get("sets") {
-            Some(sets @ Value::Object(_)) => {
-                let chosen = matches!(app.config.origin("preload"), "file" | "session");
-                torrserver::changes(sets, &now, chosen, memory::most_cache() >> 20)
-            }
-            _ => return refuse(400, "sets is empty"),
-        },
+    let (changes, reset) = match text(body, "action").as_str() {
+        "get" => return Ok(Some(now)),
+        // Any page can send such a request, and a browser that knows the password adds it by
+        // itself.
+        "set" | "def" if access::is_foreign(request) => {
+            return refuse(403, "a page of another site may not change settings");
+        }
+        "set" => {
+            let Some(sets @ Value::Object(_)) = body.get("sets") else {
+                return refuse(400, "sets is empty");
+            };
+            let chosen = matches!(app.config.origin("preload"), "file" | "session");
+            let most = memory::most_cache() >> 20;
+            (torrserver::changes(sets, &now, chosen, most), Vec::new())
+        }
         "def" => {
-            let names = torrserver::SETTINGS.into_iter();
-            let names = names.filter(|name| !app.config.is_fixed(name));
-            Ok(names.map(|name| (name.to_string(), Value::Null)).collect())
+            let names = torrserver::SETTINGS.map(str::to_string);
+            let free = names.iter().filter(|name| !app.config.is_fixed(name));
+            let changes = free.map(|name| (name.clone(), Value::Null)).collect();
+            (Ok(changes), names.to_vec())
         }
         _ => return refuse(400, "action is empty"),
-    };
-    let reset = match action.as_str() {
-        "def" => torrserver::SETTINGS.map(str::to_string).to_vec(),
-        _ => Vec::new(),
     };
     let done = match changes {
         Ok(changes) => app.configure(to, request, &changes, &reset).await,
         Err(invalid) => Err(invalid.into()),
     };
-    match done {
-        Ok(()) => Ok(None),
-        Err(failure) => {
-            let (status, invalid) = explain(failure);
-            refuse(status, invalid.to_string())
-        }
-    }
+    done.map(|()| None)
+        .map_err(|Failure(status, invalid)| Refusal(status, invalid.to_string()))
 }
 
 pub fn cache(app: &App, body: &Value) -> Outcome<Option<Value>> {

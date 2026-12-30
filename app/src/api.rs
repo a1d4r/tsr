@@ -116,7 +116,7 @@ impl App {
         // Until all is done: another change is to come upon all of this one or nothing.
         let _turn = self.config.settle().await;
         if !self.still_admits(to, request) {
-            return Err(Failure::Unauthorized);
+            return Err(Failure(401, Invalid::new("", "")));
         }
         let draft = self.config.draft(changes, reset)?;
         let asked = |names: &[&str]| {
@@ -345,15 +345,6 @@ async fn unauthorized(to: &mut Connection) -> io::Result<()> {
     to.respond(head, b"").await
 }
 
-/// A status, and which setting is to blame for what.
-fn explain(failure: Failure) -> (u16, Invalid) {
-    match failure {
-        Failure::Invalid(invalid) => (400, invalid),
-        Failure::Unauthorized => (401, Invalid::new("", "")),
-        Failure::Io(text) => (500, Invalid::new("", text)),
-    }
-}
-
 /// `/api/settings`, for our own page alone.
 async fn interface_settings(
     app: &Rc<App>,
@@ -389,19 +380,19 @@ async fn interface_settings(
         };
         let mut reset = Vec::new();
         if let Some(at) = changes.iter().position(|(name, _)| name == "reset") {
-            let names = match changes.remove(at).1 {
-                Value::Array(names) => names,
-                _ => return error(to, 400, "reset is not a list of settings").await,
+            let text = "reset is not a list of settings";
+            let (_, Value::Array(names)) = changes.remove(at) else {
+                return error(to, 400, text).await;
             };
             for name in names {
-                match name {
-                    Value::String(name) => reset.push(name),
-                    _ => return error(to, 400, "reset is not a list of settings").await,
-                }
+                let Value::String(name) = name else {
+                    return error(to, 400, text).await;
+                };
+                reset.push(name);
             }
         }
-        if let Err(failure) = app.configure(to, request, &changes, &reset).await {
-            let (status, Invalid { key, text }) = explain(failure);
+        let done = app.configure(to, request, &changes, &reset).await;
+        if let Err(Failure(status, Invalid { key, text })) = done {
             if status == 401 {
                 return unauthorized(to).await;
             }
