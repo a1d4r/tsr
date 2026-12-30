@@ -29,6 +29,7 @@ cargo fmt --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo deny check
+python3 dist/synology/test_build.py
 # тесты для ARM64
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64-static
 cargo test --workspace --locked --target aarch64-unknown-linux-musl
