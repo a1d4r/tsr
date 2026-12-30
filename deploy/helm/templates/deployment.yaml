@@ -1,5 +1,10 @@
 {{- $config := .Values.config | default dict }}
 {{- $cache := $config.cache | default 64 | int }}
+{{- range .Values.env }}
+{{- if eq .name "TSR_CACHE" }}
+{{- $cache = .value | default $cache | int | default 64 }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

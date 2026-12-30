@@ -19,7 +19,8 @@ config:
 # More variables of the container, such as TSR_S3_SECRET_KEY from a Secret.
 env: []
 
-# Empty: memory follows config.cache, plus 32 MiB requested and plus 128 MiB at most.
+# Empty: memory follows config.cache, or the value of TSR_CACHE in "env", plus 32 MiB requested and
+# plus 128 MiB at most. The chart cannot see TSR_CACHE given by valueFrom: set resources then.
 resources: {}
 
 persistence:
