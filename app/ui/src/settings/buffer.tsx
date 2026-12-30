@@ -27,7 +27,7 @@ const FILMS = [
   { name: "4K remux", mbit: 80 },
 ];
 
-const inMib = (mib: number): string => `${mib} ${t().mib}`;
+const inMib = (mib: number): string => `${mib}\u00a0${t().mib}`;
 
 function inTime(seconds: number): string {
   const all = Math.round(seconds);
