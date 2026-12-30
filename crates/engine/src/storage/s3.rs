@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind};
 use std::time::Duration;
 
 use ring::{digest, hmac};
+use rustls::CertificateError;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::timeout;
 use tsr_wire::head::Response;
@@ -48,7 +49,8 @@ pub struct Keys {
 type Reader = BufReader<Box<dyn Stream>>;
 
 /// A part of a file, or a whole one, on its way.
-pub struct Upload {
+pub struct Upload<'a> {
+    bucket: &'a Bucket,
     stream: Box<dyn Stream>,
 }
 
@@ -141,14 +143,6 @@ fn query(pairs: &[(&str, &str)]) -> String {
     pairs.collect::<Vec<_>>().join("&")
 }
 
-pub async fn within<T>(
-    patience: Duration,
-    work: impl Future<Output = io::Result<T>>,
-) -> io::Result<T> {
-    let late = |_| io::Error::new(ErrorKind::TimedOut, "S3 does not answer");
-    timeout(patience, work).await.map_err(late)?
-}
-
 /// All of the body of an answer.
 async fn body(reader: Reader, head: &Response) -> io::Result<String> {
     let mut bytes = Vec::new();
@@ -186,6 +180,30 @@ impl Bucket {
     /// The name of an object as people have it.
     pub fn shown(&self, key: &str) -> String {
         format!("s3://{}/{}", self.name, self.key(key))
+    }
+
+    /// An error on the way to the server, not of what that says.
+    pub fn at(&self, error: &io::Error) -> io::Error {
+        let host = self.endpoint.split_once("//").map_or("", |(_, host)| host);
+        let tls = error.get_ref().and_then(|error| error.downcast_ref());
+        let text = match tls {
+            Some(rustls::Error::InvalidCertificate(
+                CertificateError::UnknownIssuer | CertificateError::Other(_),
+            )) => "its certificate is not trusted".to_string(),
+            _ => error.to_string(),
+        };
+        io::Error::new(error.kind(), format!("S3 at {host}: {text}"))
+    }
+
+    /// Does something with the server in this time. What that says is no error of `work`.
+    pub async fn within<T>(
+        &self,
+        patience: Duration,
+        work: impl Future<Output = io::Result<T>>,
+    ) -> io::Result<T> {
+        let late = |_| Err(io::Error::new(ErrorKind::TimedOut, "no answer"));
+        let done = timeout(patience, work).await.unwrap_or_else(late);
+        done.map_err(|error| self.at(&error))
     }
 
     fn key(&self, name: &str) -> String {
@@ -240,15 +258,13 @@ impl Bucket {
             loopback: true,
             v4_only: false,
         };
-        let unreachable =
-            |error: io::Error| io::Error::new(error.kind(), format!("S3 at {host}: {error}"));
         let work = async {
             let mut stream = connect(&url, rules, tls()).await?;
             stream.write_all(head.as_bytes()).await?;
             stream.flush().await?;
             Ok(stream)
         };
-        within(STEP, work).await.map_err(unreachable)
+        self.within(STEP, work).await
     }
 
     /// Asks for something with a small body or none. The answer may be an error.
@@ -266,7 +282,7 @@ impl Bucket {
         let sized = content.zip(hash.as_deref());
         let sized = sized.map(|(content, hash)| (content.len() as u64, hash));
         let mut stream = self.start(keys, method, path, query, "", sized).await?;
-        within(patience, async {
+        self.within(patience, async {
             stream
                 .write_all(content.unwrap_or_default().as_bytes())
                 .await?;
@@ -305,16 +321,22 @@ impl Bucket {
         }
     }
 
-    /// Whether there are objects whose names begin so.
-    pub async fn has_any(&self, keys: &Keys, start: &str) -> io::Result<bool> {
+    /// Whether there is an object of this name, or any in this folder if it ends with a slash. This
+    /// takes a list: an answer to `HEAD` does not say what is wrong.
+    pub async fn is_taken(&self, keys: &Keys, name: &str) -> io::Result<bool> {
         let query = query(&[
             ("list-type", "2"),
             ("max-keys", "1"),
-            ("prefix", &self.key(start)),
+            ("prefix", &self.key(name)),
         ]);
         let (head, answer) = self.ask(keys, "GET", "", &query, None, STEP).await?;
         match head.status {
-            200 => Ok(xml::elements(&answer, "Contents").next().is_some()),
+            // The name itself comes before those it begins.
+            200 => Ok(xml::elements(&answer, "Contents")
+                .next()
+                .is_some_and(|first| {
+                    name.ends_with('/') || xml::text(first, "Key") == Some(self.key(name))
+                })),
             status => Err(failure(status, &answer)),
         }
     }
@@ -421,7 +443,7 @@ impl Bucket {
         part: Option<(u32, &str)>,
         length: u64,
         hash: Option<digest::Digest>,
-    ) -> io::Result<Upload> {
+    ) -> io::Result<Upload<'_>> {
         let query = match part {
             Some((number, id)) => query(&[("partNumber", &number.to_string()), ("uploadId", id)]),
             None => String::new(),
@@ -431,7 +453,10 @@ impl Bucket {
         let path = self.path(name);
         let start = self.start(keys, "PUT", &path, &query, "", content);
         let stream = start.await?;
-        Ok(Upload { stream })
+        Ok(Upload {
+            bucket: self,
+            stream,
+        })
     }
 
     /// Opens an object from a place in it on.
@@ -445,48 +470,44 @@ impl Bucket {
         let range = format!("Range: bytes={from}-{}\r\n", length - 1);
         let path = self.path(name);
         let stream = self.start(keys, "GET", &path, "", &range, None).await?;
-        within(STEP, async {
+        self.within(STEP, async {
             let mut reader = BufReader::new(stream);
             let head = read_head(&mut reader).await?;
             let whole = format!("bytes {from}-{}/{length}", length - 1);
             if head.status == 206 && head.header("content-range") == Some(whole.as_bytes()) {
-                return Body::new(reader, &head, u64::MAX);
+                return Ok(Ok(Body::new(reader, &head, u64::MAX)?));
             }
-            match head.status {
+            Ok(Err(match head.status {
                 // It is not the file that was stored there.
-                200 | 206 | 416 => Err(ErrorKind::NotFound.into()),
-                status => Err(failure(status, &body(reader, &head).await?)),
-            }
+                200 | 206 | 416 => ErrorKind::NotFound.into(),
+                status => failure(status, &body(reader, &head).await?),
+            }))
         })
-        .await
+        .await?
     }
 }
 
-impl Upload {
+impl Upload<'_> {
     /// Sends more. If the server takes no more, it has said why.
     pub async fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        within(STEP, self.stream.write_all(bytes)).await
+        let written = self.stream.write_all(bytes);
+        self.bucket.within(STEP, written).await
     }
 
     /// Waits until the server has all of it.
     pub async fn finish(mut self) -> io::Result<()> {
-        within(STEP, async {
+        let answered = async {
             // An error shows in what the server says, if it was sent.
             let _ = self.stream.flush().await;
             let mut reader = BufReader::new(self.stream);
             let head = read_head(&mut reader).await?;
-            match head.status {
+            Ok(match head.status {
                 200 => Ok(()),
                 status => Err(failure(status, &body(reader, &head).await?)),
-            }
-        })
-        .await
+            })
+        };
+        self.bucket.within(STEP, answered).await?
     }
-}
-
-/// Reads more of a file into `out`.
-pub async fn read(body: &mut Body<Box<dyn Stream>>, out: &mut [u8]) -> io::Result<()> {
-    within(STEP, body.read_exact(out)).await.map(drop)
 }
 
 #[cfg(test)]
@@ -521,6 +542,20 @@ mod tests {
             let actual = signed.sign("us-east-1", &keys);
             assert!(actual.ends_with(signature), "{query}: {actual}");
         }
+    }
+
+    #[test]
+    fn a_certificate_nobody_vouches_for_is_told_of_in_words() {
+        let bucket = Bucket {
+            endpoint: "https://minio:9000".to_string(),
+            region: String::new(),
+            name: String::new(),
+            prefix: String::new(),
+        };
+        let tls = rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer);
+        let error = bucket.at(&io::Error::new(ErrorKind::InvalidData, tls));
+        let expected = "S3 at minio:9000: its certificate is not trusted";
+        assert_eq!(error.to_string(), expected);
     }
 
     #[test]

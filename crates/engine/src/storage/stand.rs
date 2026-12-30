@@ -11,6 +11,7 @@ use std::rc::Rc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{LocalSet, spawn_local, yield_now};
+use tokio::time::Instant;
 use tsr_wire::link::decode;
 use tsr_wire::torrent::{File, Info};
 use tsr_wire::xml;
@@ -245,6 +246,10 @@ async fn a_torrent_is_stored_in_s3_goes_on_after_a_crash_and_is_read() {
         let notes = notes("s3");
         {
             let (account, storage) = open(&place, &notes);
+            account.keys.replace(keys("wrong"));
+            let refused = storage.prepare(&info, &[0; 20]).await.err().unwrap();
+            assert_eq!(refused.to_string(), "S3: InvalidAccessKeyId: No.");
+            account.keys.replace(keys("right"));
             let (layout, saved, _) = storage.prepare(&info, &[0; 20]).await.unwrap();
             assert_eq!(saved, [false; 4]);
             for unit in 0..2 {
@@ -389,6 +394,31 @@ async fn uploads_that_are_not_whole_go_without_the_files_that_are() {
             storage.delete(&info, what).await.unwrap();
             assert_eq!(stand.asked.take(), wanted, "{what:?}");
         }
+        fs::remove_file(notes).unwrap();
+    };
+    LocalSet::new().run_until(test).await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn an_s3_that_says_nothing_is_an_error_after_a_minute() {
+    let test = async {
+        let (stand, place) = Stand::listen().await;
+        let (info, film) = torrent(32 << 20, &[("a", 32 * MIB)]);
+        let source =
+            |bytes: Range<u64>| Some(film[bytes.start as usize..bytes.end as usize].to_vec());
+        let notes = notes("s3-silent");
+        let (_, storage) = open(&place, &notes);
+        stand.silent.set(Some("GET"));
+        let start = Instant::now();
+        let error = storage.prepare(&info, &[0; 20]).await.err().unwrap();
+        assert!(error.to_string().ends_with(": no answer"), "{error}");
+        assert_eq!(start.elapsed().as_secs(), 60);
+        stand.silent.set(Some("PUT"));
+        let (layout, ..) = storage.prepare(&info, &[0; 20]).await.unwrap();
+        let start = Instant::now();
+        let error = storage.write(&layout, 0, source).await.unwrap_err();
+        assert!(error.to_string().ends_with(": no answer"), "{error}");
+        assert_eq!(start.elapsed().as_secs(), 60);
         fs::remove_file(notes).unwrap();
     };
     LocalSet::new().run_until(test).await;

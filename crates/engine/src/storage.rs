@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use ring::digest;
 use sha1::{Digest, Sha1};
+use tokio::io::AsyncReadExt;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::{AbortHandle, spawn_blocking, spawn_local, yield_now};
 use tokio::time::{Instant, sleep};
@@ -492,12 +493,10 @@ impl Storage {
                         continue;
                     }
                     let keys = self.account.keys.borrow().clone();
-                    let taken = match single {
-                        true => bucket.length(&keys, &name).await.map(|it| it.is_some()),
-                        false => bucket.has_any(&keys, &format!("{name}/")).await,
-                    };
+                    let slash = if single { "" } else { "/" };
+                    let taken = bucket.is_taken(&keys, &format!("{name}{slash}")).await?;
                     // Another torrent may have taken it meanwhile.
-                    if !taken? && self.account.names.borrow_mut().insert(given) {
+                    if !taken && self.account.names.borrow_mut().insert(given) {
                         free = Some(name);
                         break;
                     }
@@ -893,8 +892,12 @@ impl Storage {
                 return Ok(false);
             };
             if let Err(error) = upload.write(&data).await {
-                // The server has hung up, and said why before that.
-                return Err(upload.finish().await.err().unwrap_or(error));
+                // If the server has hung up, it has said why before that.
+                let said = match error.kind() {
+                    ErrorKind::TimedOut => None,
+                    _ => upload.finish().await.err(),
+                };
+                return Err(said.unwrap_or(error));
             }
         }
         upload.finish().await?;
@@ -1105,10 +1108,12 @@ impl Storage {
                             bucket.get(&keys, name, bytes.start, length).await?
                         }
                     };
-                    s3::read(&mut open, &mut out).await?;
+                    let read = open.read_exact(&mut out).await;
+                    read.map_err(|error| bucket.at(&error))?;
                     io::Result::Ok(open)
                 };
-                match s3::within(ANSWER, read).await {
+                let read = async { Ok(read.await) };
+                match bucket.within(ANSWER, read).await.flatten() {
                     Ok(open) => {
                         (body, failed) = (Some(open), 0);
                         break;
