@@ -139,7 +139,7 @@ export const t = dictionary(
     adding: (done: number, all: number) => `Adding: ${done} of ${all}`,
     addedCount: (count: number) => `${count} ${plural(count, "torrent", "torrents")} added`,
     already: "This torrent is already in the list",
-    lost: (names: string) => `Gone from the list, as no file list came: ${names}`,
+    lost: (names: string) => `Removed from the list, no file list received: ${names}`,
     failedCount: (count: number) => `Not added: ${count}`,
 
     edit: "Edit",

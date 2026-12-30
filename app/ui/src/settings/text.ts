@@ -11,7 +11,7 @@ export const t = dictionary(
     byTime: "По времени",
     bySize: "По размеру",
     bufferHint:
-      "По времени — хранить заданные секунды; если фильм замрёт, запас удвоится.\nПо размеру — занимать всю память, от 16 МБ.\nЧисла можно ввести: 1:30, 2 мин, 1,5 ГБ.",
+      "По времени — хранить заданные секунды; если фильм замрёт, запас удвоится.\nПо размеру — занимать всю память под видео, от 16 МБ.\nЧисла можно ввести: 1:30, 2 мин, 1,5 ГБ.",
     behind: "назад",
     ahead: "вперёд",
     keepBehind: "Запас назад",
@@ -35,11 +35,11 @@ export const t = dictionary(
     download_limit: "Предел загрузки",
     download_limitHint: "Общий на все раздачи. Для 1080p нужно от 1000 КБ/с, для 4K — от 3000.\nПусто — без ограничения.",
     dht: "Поиск пиров (DHT)",
-    dhtHint: "Нет — только трекеры: редкие раздачи могут не открыться.\nДа — искать и без них.",
+    dhtHint: "Нет — только трекеры: редкие раздачи могут не открыться.\nДа — искать и без трекеров.",
     pex: "Обмен пирами (PEX)",
     pexHint: "Нет — пиров дают только трекеры и DHT.\nДа — и сами пиры: скорость растёт быстрее.",
     utp: "Протокол uTP",
-    utpHint: "Нет — только TCP.\nДа — ещё и uTP: больше пиров, если порт на роутере закрыт.",
+    utpHint: "Нет — только TCP.\nДа — ещё и uTP: так доступно больше пиров.",
     ipv6: "IPv6",
     ipv6Hint: "Нет — только IPv4.\nАвто — если IPv6 есть у сервера.\nДа — пробовать всегда.",
     encryption: "Шифрование",
@@ -52,7 +52,8 @@ export const t = dictionary(
     upload_limit: "Предел отдачи",
     upload_limitHint: "Общий на все раздачи.\n0 — не отдавать; пиры могут замедлить загрузку.\nПусто — без ограничения.",
     disconnect_timeout: "Отключать без зрителей",
-    disconnect_timeoutHint: "Пока раздача открыта, к фильму можно вернуться сразу, но память занята. От 5 до 3600 с.",
+    disconnect_timeoutHint:
+      "Через сколько секунд после просмотра закрыть раздачу. От 5 до 3600.\nБольше — к фильму можно вернуться сразу, но дольше занята память.",
     downloading: "Загрузки",
     s3: "Хранилище S3",
     s3Hint: "Amazon S3 или свой MinIO. Куда скачивать, выбирают при добавлении раздачи.",
@@ -109,7 +110,7 @@ export const t = dictionary(
     on: "Да",
     off: "Нет",
     auto: "Авто",
-    fixed: (origin: string) => `Задано при запуске: ${origin}. Правка — до перезапуска.`,
+    fixed: (origin: string) => `Задано при запуске: ${origin}. Правки действуют до перезапуска.`,
     untilRestart: (back: string) => `До перезапуска, потом: ${back}`,
 
     changed: (count: number) => `Правок: ${count}`,
@@ -139,7 +140,7 @@ export const t = dictionary(
 
     risky: "Сохранить такие настройки?",
     muchMemory: (size: number) => `Сервер займёт до ${size} МБ памяти. Если столько свободной нет, система его остановит.`,
-    moved: (place: string) => `Сервер перейдёт на ${place}: поменяйте адрес здесь, в Lampa и TorrServe.`,
+    moved: (place: string) => `Сервер переедет на ${place}. Этот адрес введите в Lampa и TorrServe.`,
     serverIp: "IP-сервера",
     movedTitle: "Сервер переехал",
     movedNow: (place: string) => `Теперь он здесь: ${place}`,
@@ -147,7 +148,7 @@ export const t = dictionary(
     gone: "Применено. Сервер теперь отвечает только своему компьютеру.",
     hidden:
       "Сервер станет отвечать только своему компьютеру: телевизор и телефон его не увидят, а в контейнере не откроется и эта страница.",
-    newPassword: "Понадобится другой пароль, посмотреть его здесь нельзя. Введите его и в Lampa и TorrServe.",
+    newPassword: "Понадобится новый пароль: здесь, в Lampa и в TorrServe. Страница его потом не покажет.",
     open: "Без пароля менять раздачи и настройки сможет любой, кто достанет до сервера.",
     unnamed: (name: string) => `Без пароля сервер не ответит по имени ${name}. Добавьте его в «Имена сервера» или открывайте по IP-адресу.`,
 
@@ -171,7 +172,7 @@ export const t = dictionary(
     byTime: "By time",
     bySize: "By size",
     bufferHint:
-      "By time: keep the seconds set here; if a film stalls, twice as much.\nBy size: fill all the memory, from 16 MB.\nNumbers can be typed: 1:30, 2 min, 1.5 GB.",
+      "By time: keep the seconds set here; if a film stalls, twice as much.\nBy size: fill all the memory for video, from 16 MB.\nNumbers can be typed: 1:30, 2 min, 1.5 GB.",
     behind: "behind",
     ahead: "ahead",
     keepBehind: "Keep behind",
@@ -199,7 +200,7 @@ export const t = dictionary(
     pex: "Peer exchange (PEX)",
     pexHint: "Off: only trackers and DHT name peers.\nOn: peers do too, so the speed grows sooner.",
     utp: "uTP protocol",
-    utpHint: "Off: TCP only.\nOn: uTP too, for more peers when no port is open on the router.",
+    utpHint: "Off: TCP only.\nOn: uTP too, which reaches more peers.",
     ipv6: "IPv6",
     ipv6Hint: "Off: IPv4 only.\nAuto: if the server has IPv6.\nOn: always try it.",
     encryption: "Encryption",
@@ -212,7 +213,8 @@ export const t = dictionary(
     upload_limit: "Upload limit",
     upload_limitHint: "For all torrents together.\n0: give nothing; peers may slow you down.\nEmpty: no limit.",
     disconnect_timeout: "Disconnect without viewers",
-    disconnect_timeoutHint: "While a torrent is open, a film goes on at once, but memory stays taken. From 5 to 3600 s.",
+    disconnect_timeoutHint:
+      "Seconds from the end of watching until the torrent is closed. From 5 to 3600.\nMore: a film can be resumed at once, but memory stays taken longer.",
     downloading: "Downloads",
     s3: "S3 storage",
     s3Hint: "Amazon S3 or your own MinIO. Where to download is chosen when a torrent is added.",
@@ -228,7 +230,7 @@ export const t = dictionary(
     s3_bucket: "S3 bucket",
     s3_bucketHint: "Create it first: the server does not.",
     s3_region: "S3 region",
-    s3_regionHint: "Empty: us-east-1. Your own MinIO seldom cares.",
+    s3_regionHint: "Empty: us-east-1. MinIO usually ignores it.",
     s3_prefix: "S3 prefix",
     s3_prefixHint: "A folder inside the bucket, such as video/tsr. Optional.",
     s3_access_key: "S3 access key",
@@ -250,7 +252,7 @@ export const t = dictionary(
     hostsHint:
       "Needed without a password: the server then ignores unknown names.\nIP addresses and names like nas.local work anyway. Separated by commas.",
     listen_tls: "HTTPS address",
-    listen_tlsHint: "A port other than the server address has. Needs the certificate and the key too.",
+    listen_tlsHint: "Needs a port other than that of the server address, and also a certificate and a key.",
     cert: "Certificate",
     certHint: "A PEM file on the server, with intermediate certificates.",
     key: "Certificate key",
@@ -300,7 +302,7 @@ export const t = dictionary(
 
     risky: "Save these settings?",
     muchMemory: (size: number) => `The server will take up to ${size} MB of memory. If less is free, the system will stop it.`,
-    moved: (place: string) => `The server will move to ${place}: change the address here, in Lampa and in TorrServe.`,
+    moved: (place: string) => `The server will move to ${place}. Enter this address in Lampa and TorrServe.`,
     serverIp: "SERVER-IP",
     movedTitle: "The server has moved",
     movedNow: (place: string) => `It is here now: ${place}`,
@@ -308,7 +310,7 @@ export const t = dictionary(
     gone: "Applied. The server now answers only its own computer.",
     hidden:
       "The server will answer only its own computer: TVs and phones will not see it, and in a container this page will not open either.",
-    newPassword: "Another password will be needed, and it cannot be looked up here. Enter it in Lampa and TorrServe too.",
+    newPassword: "The new password will be needed here, in Lampa and in TorrServe. This page will not show it later.",
     open: "Without a password anyone who can reach the server may change torrents and settings.",
     unnamed: (name: string) => `Without a password the server does not answer to ${name}. Add it to Server names, or use the IP address.`,
 
