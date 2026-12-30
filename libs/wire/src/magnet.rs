@@ -29,7 +29,7 @@ impl Magnet {
             let key = key.trim_end_matches(|c: char| c == '.' || c.is_ascii_digit());
             match key.to_ascii_lowercase().as_str() {
                 "xt" if info_hash.is_none() => {
-                    let topic = String::from_utf8_lossy(&decode(value)).into_owned();
+                    let topic = String::from_utf8_lossy(&percent(value)).into_owned();
                     if let Some(hash) = strip_prefix(&topic, "urn:btih:") {
                         info_hash = parse_hash(hash);
                         missing = "malformed info hash in the magnet link";
@@ -38,14 +38,14 @@ impl Magnet {
                     }
                 }
                 "dn" if name.is_none() && !value.is_empty() => {
-                    name = Some(component(&decode(&value.replace('+', " "))));
+                    name = Some(component(&percent(&value.replace('+', " "))));
                 }
                 "tr" if trackers.len() < MAX_TRACKERS => {
-                    let url = tracker_url(&decode(value));
+                    let url = tracker_url(&percent(value));
                     trackers.extend(url.filter(|url| !trackers.contains(url)));
                 }
                 "x.pe" if peers.len() < MAX_PEERS => {
-                    let peer = String::from_utf8(decode(value)).ok();
+                    let peer = String::from_utf8(percent(value)).ok();
                     let peer = peer.and_then(|peer| peer.parse::<SocketAddr>().ok());
                     peers.extend(peer.filter(|peer| peer.port() != 0));
                 }
@@ -96,7 +96,7 @@ fn strip_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 /// Replaces `%XX`. A percent sign without two digits stands for itself, as people paste it.
-fn decode(text: &str) -> Vec<u8> {
+pub(crate) fn percent(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
     while let Some((&first, after)) = rest.split_first() {

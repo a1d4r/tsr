@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use crate::magnet::{Magnet, parse_hash};
+use crate::magnet::{Magnet, parse_hash, percent};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Link {
@@ -42,24 +42,8 @@ pub fn decode(text: &str) -> Cow<'_, str> {
     if !text.contains(['%', '+']) {
         return Cow::Borrowed(text);
     }
-    let mut rest = text.as_bytes();
-    let mut out = Vec::with_capacity(rest.len());
-    let digit = |byte: u8| char::from(byte).to_digit(16);
-    while let Some((&byte, after)) = rest.split_first() {
-        rest = after;
-        match (byte, after) {
-            (b'+', _) => out.push(b' '),
-            (b'%', &[high, low, ..]) => match (digit(high), digit(low)) {
-                (Some(high), Some(low)) => {
-                    out.push((high << 4 | low) as u8);
-                    rest = &after[2..];
-                }
-                _ => out.push(byte),
-            },
-            _ => out.push(byte),
-        }
-    }
-    Cow::Owned(String::from_utf8_lossy(&out).into_owned())
+    let bytes = percent(&text.replace('+', " "));
+    Cow::Owned(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(test)]
