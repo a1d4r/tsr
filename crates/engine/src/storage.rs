@@ -499,8 +499,8 @@ impl Storage {
             }
             Place::S3(bucket) => {
                 let mut free = None;
-                for name in names {
-                    let given = format!("{} {}", bucket.endpoint, bucket.shown(&name));
+                for name in &names {
+                    let given = format!("{} {}", bucket.endpoint, bucket.shown(name));
                     if self.account.names.borrow().contains(&given) {
                         continue;
                     }
@@ -509,11 +509,15 @@ impl Storage {
                     let taken = bucket.is_taken(&keys, &format!("{name}{slash}")).await?;
                     // Another torrent may have taken it meanwhile.
                     if !taken && self.account.names.borrow_mut().insert(given) {
-                        free = Some(name);
+                        free = Some(name.clone());
                         break;
                     }
                 }
-                let free = free.ok_or_else(|| io::Error::other("S3: the name is taken"))?;
+                let free = free.ok_or_else(|| {
+                    let name = bucket.shown(&names[1]);
+                    let text = format!("{name} is taken: delete or move the copy that is there");
+                    io::Error::other(text)
+                })?;
                 let piece = u64::from(info.piece_length);
                 (free, MIN_PART.next_multiple_of(piece))
             }

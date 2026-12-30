@@ -349,6 +349,13 @@ async fn names_taken_in_s3_are_left_alone() {
             assert_eq!(storage.location(), wanted);
             fs::remove_file(notes).unwrap();
         }
+        let second = ("a & b [00000000]".to_string(), Vec::new());
+        stand.objects.borrow_mut().extend([second]);
+        let (info, _) = torrent(1 << 20, film);
+        let (_, storage) = open(&place, &notes("s3-names"));
+        let taken = storage.prepare(&info, &[0; 20]).await.err().unwrap();
+        let expected = "s3://films/a & b [00000000] is taken: delete";
+        assert!(taken.to_string().starts_with(expected), "{taken}");
     };
     LocalSet::new().run_until(test).await;
 }

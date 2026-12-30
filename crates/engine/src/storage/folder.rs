@@ -81,7 +81,11 @@ pub fn claim(root: &Path, names: &[String; 2], single: bool) -> io::Result<Strin
             Err(error) => return Err(named(&path, &error)),
         }
     }
-    let text = format!("{} is taken", root.join(&names[1]).display());
+    let path = root.join(&names[1]);
+    let text = format!(
+        "{} is taken: delete or move the copy that is there",
+        path.display()
+    );
     Err(io::Error::other(text))
 }
 
@@ -206,7 +210,8 @@ mod tests {
         let names = ["Show".to_string(), "Show [1]".to_string()];
         assert_eq!(claim(&inside, &names, false).unwrap(), "Show");
         assert_eq!(claim(&inside, &names, false).unwrap(), "Show [1]");
-        assert!(claim(&inside, &names, false).is_err());
+        let taken = claim(&inside, &names, false).unwrap_err().to_string();
+        assert!(taken.contains("Show [1] is taken: delete"), "{taken}");
         assert_eq!(fs::read_dir(&inside).unwrap().count(), 2);
 
         symlink(&outside, inside.join("Show/link")).unwrap();
