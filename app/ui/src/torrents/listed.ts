@@ -36,7 +36,7 @@ export const isListed = (hash: string): boolean => last?.some((torrent) => torre
 
 export const dismiss = (hash: string): void => void dismissed.add(hash);
 
-/** The list opens with what it had, and that is not there any more. */
+/** The list opens with its last contents: takes a deleted torrent out of them. */
 export const forget = (hash: string): void => void (last = last?.filter((torrent) => torrent.hash !== hash));
 
 /** It may be the one that was dismissed before. */

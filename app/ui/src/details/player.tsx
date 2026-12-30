@@ -88,7 +88,7 @@ function Video(props: VideoProps): JSX.Element {
         onEnded={() => keep()}
         onError={() => {
           if (video?.hasAttribute("src")) {
-            // What was shown for a while is not of an unknown format, unless it could not be decoded.
+            // If it has played, the format is known, and the server is to blame unless decoding failed.
             props.onError(kept !== undefined && video.error?.code !== MediaError.MEDIA_ERR_DECODE ? video.currentTime : undefined);
           }
         }}
@@ -185,14 +185,14 @@ export function FileDialog(props: FileDialogProps): JSX.Element {
           src={url()}
           time={broken() ?? props.time}
           onTime={(seconds, parting) => {
-            // Gone on since. A film taken off at the break parts too, and that place is still needed.
+            // `parting` also comes from a video removed after an error, and then the place is still needed.
             if (!parting) {
               setBroken(undefined);
             }
             props.onTime(seconds, parting);
           }}
           onError={(seconds) => {
-            // Begun again while the server is still away, it gets no further.
+            // A retry that fails at once has no time of its own: keep the one before.
             setBroken((before) => seconds ?? before);
             setPlaying(false);
             setFailed(true);

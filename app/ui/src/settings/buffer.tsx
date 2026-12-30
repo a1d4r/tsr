@@ -297,7 +297,7 @@ export function Buffer(props: { form: Form }): JSX.Element {
     const origins = new Set(passing().map((name) => originOf(props.form, name)));
     return backText(configOf("by_time") === byTime() ? sides(configOf) : kind, [...origins].filter(Boolean).join(", "));
   };
-  // How it is kept is not taken back with the numbers, unless that was changed until a restart.
+  // Resetting the numbers leaves `by_time` alone, unless it is temporary.
   const resettable = (): Array<SettingKey> =>
     (props.form.isPassing("by_time") ? all() : keys()).filter((name) => canReset(props.form, name));
   return (

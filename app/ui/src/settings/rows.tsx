@@ -69,7 +69,7 @@ const isSecret = (name: SettingKey): boolean => name === "auth" || name === "s3_
 export function originOf(form: Form, name: SettingKey): string {
   const { settings } = form.document();
   const source = sourceAtStart(settings[name]);
-  // A password from there is what turns the work without one off.
+  // A password from the same source is what turned `no_auth` off.
   const setter = name === "no_auth" && sourceAtStart(settings.auth) === source ? "auth" : name;
   switch (source) {
     case "flag":
@@ -110,7 +110,7 @@ export function canReset(form: Form, name: SettingKey): boolean {
     return all[name] !== null && all[name] !== undefined;
   }
   const { source } = form.document().settings[name];
-  // The field of a secret looks empty as it is: nothing else takes one off.
+  // The field of a secret always looks empty, so only this button can remove one.
   return source !== "default" && (isSecret(name) || (form.document().writable && source === "file"));
 }
 

@@ -15,7 +15,7 @@ export function parse(address: string): Route {
 
 export const [route, setRoute] = createSignal<Route>(parse(globalThis.location?.hash ?? ""));
 
-/** Goes on by itself: `hashchange` is left for the reader, who closes the settings by it. */
+/** Fires no `hashchange`: that one means the user went back, and closes the settings. */
 export function go(href: string): void {
   history.pushState(null, "", href);
   setRoute(parse(href));
@@ -23,8 +23,8 @@ export function go(href: string): void {
 
 let handedOver = -Infinity;
 
-/** To a player of this device: to the browser it looks like leaving, but the page stays. */
+/** Called before a link to a player: the browser fires `beforeunload`, though the page stays. */
 export const handOver = (): void => void (handedOver = performance.now());
 
-// Firefox tells of leaving a little after the click.
+// Firefox fires `beforeunload` a little after the click.
 export const isHandingOver = (): boolean => performance.now() - handedOver < 1000;

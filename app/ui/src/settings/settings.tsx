@@ -95,11 +95,11 @@ function Tabs(props: {
   );
 }
 
-/** Leads to where the server is now, if it is here no more. */
+/** Shows the new address of the server, unless it still answers here. */
 async function follow(place: string | undefined): Promise<void> {
   const isHere = await getSettings().then(
     () => true,
-    // It is here all the same, and asks for a password.
+    // It answers here, but asks for a password.
     (error: unknown) => isApiError(error) && error.status === 401,
   );
   if (isHere) {
@@ -169,10 +169,9 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
       refuse(found);
       return;
     }
-    // One may have been mended in another setting.
     setErrors({});
     const warnings = dangers(form.saved, form.now, location, props.document.memory);
-    // The one of the start is hidden as well, and looks the same.
+    // Both passwords are hidden, so they look equal even if they differ.
     if ("auth" in sent && sent.auth === undefined && form.now("auth") === form.saved("auth")) {
       warnings.push(t().newPassword);
     }

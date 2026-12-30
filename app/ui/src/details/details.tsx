@@ -120,7 +120,7 @@ export function Details(props: { hash: string }): JSX.Element {
     }
   };
 
-  /** Asked about again, a closed torrent would open, so the page is left with it. */
+  /** Leaves the page: its requests would open the torrent again. */
   const gone = (): void => {
     const now = route();
     // It took a while, and another page may be open by now.
