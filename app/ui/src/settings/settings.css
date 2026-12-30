@@ -373,7 +373,7 @@
     flex-direction: row;
     overflow-x: auto;
     scroll-behavior: smooth;
-    scroll-padding: 0 2.5rem;
+    scroll-padding: 0 72px;
     border-right: 0;
     scrollbar-width: none;
     --left: #000;
