@@ -1,5 +1,5 @@
-//! The settings, by where each comes from: a flag, a variable, the file or nowhere. The file can
-//! be changed while the server runs.
+//! The settings, by where each comes from: a flag, a variable, the file or nowhere. They can be
+//! changed while the server runs: in the file, or until the next start where that has no say.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -32,6 +32,8 @@ pub struct Config {
 }
 
 struct State {
+    /// Changed, but with no place to be kept. `Null` is as if nobody had set it.
+    session: Values,
     file: Values,
     /// All of them, with the defaults.
     values: Values,
@@ -56,9 +58,6 @@ impl Draft {
 /// Why settings were not changed.
 pub enum Failure {
     Invalid(Invalid),
-    /// This one was given at the start.
-    Fixed(String),
-    ReadOnly,
     /// The password is not the one there is by now.
     Unauthorized,
     Io(String),
@@ -80,12 +79,13 @@ impl Config {
             tsr_engine::warning!("{} is not there: no settings are read", path.display());
         }
         let file = parse(&bytes).map_err(|error| shown(&error))?;
-        let values = merge(&options.fixed, &file);
+        let values = Sources::saved(&options.fixed, &file).merge();
         let settings = Settings::new(&values).map_err(|error| error.text)?;
         Ok(Config {
             allow_loopback: options.allow_loopback,
             fixed: options.fixed,
             state: RefCell::new(State {
+                session: Values::new(),
                 file,
                 values,
                 settings: Rc::new(settings),
@@ -100,7 +100,20 @@ impl Config {
         Rc::clone(&self.state.borrow().settings)
     }
 
-    /// Whether the file has no say in this setting.
+    fn sources<'a>(&'a self, state: &'a State) -> Sources<'a> {
+        Sources {
+            session: Some(&state.session),
+            ..Sources::saved(&self.fixed, &state.file)
+        }
+    }
+
+    /// Where a setting comes from now.
+    pub fn origin(&self, name: &str) -> &'static str {
+        let state = self.state.borrow();
+        self.sources(&state).origin(name)
+    }
+
+    /// Whether a flag or a variable sets it.
     pub fn is_fixed(&self, name: &str) -> bool {
         self.fixed.contains_key(name)
     }
@@ -109,22 +122,29 @@ impl Config {
     pub fn document(&self) -> Value {
         let state = self.state.borrow();
         let member = |name: &str, value: Value| (name.to_string(), value);
+        let now = self.sources(&state);
+        let next = Sources::saved(&self.fixed, &state.file);
+        let after = next.merge();
         let settings = KEYS.iter().map(|key| {
             let secret = matches!(key.name, "auth" | "s3_secret_key");
             let value = match &state.values[key.name] {
                 Value::String(text) if secret && !text.starts_with('@') => HIDDEN.into(),
                 value => value.clone(),
             };
-            let source = match self.fixed.get(key.name) {
-                Some((source, _)) => source,
-                None if state.file.contains_key(key.name) => "file",
-                None => "default",
-            };
-            let about = vec![
+            let source = now.origin(key.name);
+            let mut about = vec![
                 member("value", value),
                 member("default", key.default(&state.values)),
                 member("source", source.into()),
             ];
+            if source == "session" {
+                let mut config = vec![member("source", next.origin(key.name).into())];
+                // Not even hidden: whoever has no password now would learn that there is one.
+                if !secret {
+                    config.push(member("value", after[key.name].clone()));
+                }
+                about.push(member("config", Value::Object(config)));
+            }
             member(key.name, Value::Object(about))
         });
         let mut members = vec![
@@ -142,33 +162,68 @@ impl Config {
         Value::Object(members)
     }
 
-    /// What the settings become with these changes. With `null` one goes back to its default.
-    pub fn draft(&self, changes: &[(String, Value)]) -> Result<Draft, Failure> {
+    /// What the settings become once those of `reset` are again what the next start would make them
+    /// and `changes` are made, a `null` being as if nobody had set it.
+    pub fn draft(&self, changes: &[(String, Value)], reset: &[String]) -> Result<Draft, Failure> {
         let changes = changes.iter().map(|(name, value)| known(name, value));
         let changes = changes.collect::<Result<Vec<_>, _>>()?;
-        if let Some((name, _)) = changes.iter().find(|(name, _)| self.is_fixed(name)) {
-            return Err(Failure::Fixed((*name).to_string()));
-        }
+        let now = self.state.borrow();
         let writable = writable(&self.path);
-        let mut file = self.state.borrow().file.clone();
+        let (mut session, mut file) = (now.session.clone(), now.file.clone());
+        for name in reset {
+            let (name, _) = known(name, &Value::Null)?;
+            session.remove(name);
+        }
+        // `no_auth` left in the file by a password taken off for now would open the server later.
+        let is_kept = |name: &str| {
+            let opens = name == "no_auth" && self.is_fixed("auth");
+            writable.is_ok() && !self.is_fixed(name) && !opens
+        };
+        let remember = |session: &mut Values, file: &Values, is_written: bool| {
+            for (name, value) in &changes {
+                let is_set = self.is_fixed(name) || file.contains_key(name);
+                if is_written && is_kept(name) || *value == Value::Null && !is_set {
+                    session.remove(name);
+                } else {
+                    session.insert(name, value.clone());
+                }
+            }
+        };
+        let merge = |session: &Values, file: &Values| {
+            let session = Some(session);
+            let saved = Sources::saved(&self.fixed, file);
+            Sources { session, ..saved }.merge()
+        };
         let mut write = None;
-        if !changes.is_empty() {
-            writable.map_err(|_| Failure::ReadOnly)?;
+        if changes.iter().any(|(name, _)| is_kept(name)) {
             // Somebody may have edited the file meanwhile: that is not to be lost.
             let old = read(&self.path).map_err(|error| Failure::Io(error.to_string()))?;
-            file = parse(&old)
+            let mut new = parse(&old)
                 .map_err(|error| Invalid::new("", format!("{}: {error}", self.path.display())))?;
-            for (name, value) in changes {
+            for (name, value) in changes.iter().filter(|(name, _)| is_kept(name)) {
                 match value {
-                    Value::Null => file.remove(name),
-                    value => file.insert(name, value),
+                    Value::Null => new.remove(name),
+                    value => new.insert(name, value.clone()),
                 };
             }
-            write = Some((old, encode(&file)));
+            // Each change where it belongs is to make sense. Else a password next to a `no_auth`
+            // of the file would pass, but only until the next start opens the server again.
+            let mut passing = session.clone();
+            remember(&mut passing, &new, true);
+            Settings::new(&merge(&passing, &new))?;
+            // What is changed here for now may be all that lets the rest pass. A file with which
+            // the next start fails is not written: then all of it is for now.
+            let next = Sources::saved(&self.fixed, &new).merge();
+            if Settings::new(&next).is_ok() {
+                write = Some((old, encode(&new)));
+                file = new;
+            }
         }
-        let values = merge(&self.fixed, &file);
+        remember(&mut session, &file, write.is_some());
+        let values = merge(&session, &file);
         let settings = Rc::new(Settings::new(&values)?);
         let state = State {
+            session,
             file,
             values,
             settings,
@@ -203,16 +258,67 @@ impl Config {
     }
 }
 
-fn merge(fixed: &Fixed, file: &Values) -> Values {
-    let mut values = Values::new();
-    for key in &KEYS {
-        let given = fixed.get(key.name).map(|(_, value)| value);
-        let value = given.or_else(|| file.get(key.name)).cloned();
-        let value = value.filter(|value| *value != Value::Null);
-        let value = value.unwrap_or_else(|| key.default(&values));
-        values.insert(key.name, value);
+/// Where settings come from, what goes before comes first.
+struct Sources<'a> {
+    session: Option<&'a Values>,
+    fixed: &'a Fixed,
+    file: &'a Values,
+}
+
+impl<'a> Sources<'a> {
+    /// Those that are there at a start.
+    fn saved(fixed: &'a Fixed, file: &'a Values) -> Sources<'a> {
+        let session = None;
+        Sources {
+            session,
+            fixed,
+            file,
+        }
     }
-    values
+
+    /// How early a source comes, its name, and what it says, if anything.
+    fn find(&self, name: &str) -> (u8, &'static str, Option<&Value>) {
+        if let Some(value) = self.session.and_then(|session| session.get(name)) {
+            return (0, "session", Some(value));
+        }
+        match self.fixed.get(name) {
+            Some((source, value)) => (if *source == "flag" { 1 } else { 2 }, source, Some(value)),
+            None => match self.file.get(name) {
+                Some(value) => (3, "file", Some(value)),
+                None => (4, "default", None),
+            },
+        }
+    }
+
+    /// Whether a password takes the place of what a later source says of having none. The other way
+    /// round the server refuses: it is not to open up unnoticed.
+    fn has_password(&self) -> bool {
+        let (rank, _, account) = self.find("auth");
+        rank < self.find("no_auth").0 && account.is_some_and(|account| *account != Value::Null)
+    }
+
+    /// The source that decides.
+    fn origin(&self, name: &str) -> &'static str {
+        match name {
+            "no_auth" if self.find(name).2.is_some() && self.has_password() => self.find("auth").1,
+            name => self.find(name).1,
+        }
+    }
+
+    fn merge(&self) -> Values {
+        let mut values = Values::new();
+        for key in &KEYS {
+            let value = match self.find(key.name).2 {
+                Some(value) if *value != Value::Null => value.clone(),
+                _ => key.default(&values),
+            };
+            values.insert(key.name, value);
+        }
+        if self.has_password() {
+            values.insert("no_auth", Value::Bool(false));
+        }
+        values
+    }
 }
 
 /// A setting by the name it has now, and a value that is good for it. `Null` is good for all.
@@ -354,6 +460,61 @@ mod tests {
         assert_eq!(parse(both), Ok([(ENCRYPTION, "off".into())].into()));
     }
 
+    fn try_open(
+        file: &Path,
+        fixed: &[(&'static str, &'static str, Value)],
+    ) -> Result<Config, String> {
+        let given = fixed.iter().cloned();
+        Config::open(Options {
+            directory: "none".into(),
+            config: Some(file.to_path_buf()),
+            allow_loopback: false,
+            fixed: given
+                .map(|(name, source, value)| (name, (source, value)))
+                .collect(),
+        })
+    }
+
+    fn open(file: &Path, fixed: &[(&'static str, &'static str, Value)]) -> Config {
+        try_open(file, fixed).unwrap()
+    }
+
+    async fn change(config: &Config, changes: &str, reset: &[&str]) -> Result<(), String> {
+        let Ok(Value::Object(changes)) = json::parse(changes.as_bytes()) else {
+            panic!("{changes}");
+        };
+        let reset: Vec<_> = reset.iter().map(ToString::to_string).collect();
+        let shown = |failure| match failure {
+            Failure::Invalid(invalid) => invalid.to_string(),
+            Failure::Unauthorized => "unauthorized".to_string(),
+            Failure::Io(text) => text,
+        };
+        let mut draft = config.draft(&changes, &reset).map_err(shown)?;
+        config.save(&mut draft).await.map_err(shown)?;
+        config.adopt(draft);
+        Ok(())
+    }
+
+    /// The value, the source, and after a `/` the source from the next start on.
+    fn about(config: &Config, name: &str) -> String {
+        let document = config.document();
+        let about = document.get("settings").unwrap().get(name).unwrap();
+        let text = |value: &Value| match value {
+            Value::String(text) => text.clone(),
+            value => {
+                let mut out = String::new();
+                value.write(&mut out);
+                out
+            }
+        };
+        let mut out = text(about.get("value").unwrap());
+        for part in [Some(about), about.get("config")].into_iter().flatten() {
+            out.push(if out.contains(' ') { '/' } else { ' ' });
+            out.push_str(&text(part.get("source").unwrap()));
+        }
+        out
+    }
+
     #[test]
     fn the_file_of_0_4_0_is_read_and_written_alike() {
         let bytes = include_bytes!("../tests/0.4.0/config.json");
@@ -363,17 +524,159 @@ mod tests {
     }
 
     #[test]
-    fn a_flag_stands_against_the_old_name_too() {
-        let directory = crate::stand::Directory::new();
-        let config = Config::open(Options {
-            directory: directory.0.clone(),
-            config: None,
-            allow_loopback: false,
-            fixed: [(ENCRYPTION, ("flag", "on".into()))].into(),
+    fn what_has_no_place_to_be_kept_lasts_until_the_next_start() {
+        crate::stand::run(async {
+            // There is no directory for this one, which not even root can write to then.
+            let config = open(Path::new("/nowhere/config.json"), &[]);
+            let document = config.document();
+            assert_eq!(document.get("writable"), Some(&Value::Bool(false)));
+            assert_eq!(document.get("reason"), Some(&"denied".into()));
+            assert_eq!(about(&config, "preload"), "32 default");
+            change(&config, r#"{"cache":256}"#, &[]).await.unwrap();
+            assert_eq!(about(&config, "cache"), "256 session/default");
+            assert_eq!(about(&config, "preload"), "128 default");
+            // As much as the file would make it, and yet not the same.
+            change(&config, r#"{"preload":32}"#, &[]).await.unwrap();
+            assert_eq!(about(&config, "preload"), "32 session/default");
+            change(&config, "{}", &["preload"]).await.unwrap();
+            assert_eq!(about(&config, "preload"), "128 default");
+            change(&config, r#"{"force_encryption":true}"#, &[])
+                .await
+                .unwrap();
+            assert_eq!(about(&config, "encryption"), "on session/default");
+            change(&config, "{}", &["force_encryption", "cache"])
+                .await
+                .unwrap();
+            assert_eq!(about(&config, "encryption"), "auto default");
+            // Nobody has set it, so there is nothing to go back to.
+            change(&config, r#"{"cache":256,"dht":null}"#, &[])
+                .await
+                .unwrap();
+            change(&config, r#"{"cache":null}"#, &[]).await.unwrap();
+            assert_eq!(about(&config, "cache"), "64 default");
+            assert_eq!(about(&config, "dht"), "true default");
         });
-        let changes = [("force_encryption".to_string(), Value::Bool(false))];
-        let draft = config.unwrap().draft(&changes);
-        assert!(matches!(draft, Err(Failure::Fixed(_))));
+    }
+
+    #[test]
+    fn each_change_goes_where_it_can_be_kept() {
+        crate::stand::run(async {
+            let directory = crate::stand::Directory::new();
+            fs::create_dir(&directory.0).unwrap();
+            let path = directory.0.join("config.json");
+            let file = || fs::read_to_string(&path).unwrap();
+            fs::write(&path, r#"{"download_limit":500,"cache":100}"#).unwrap();
+            let fixed = [
+                ("cache", "env", 32.into()),
+                ("upload_limit", "flag", 7.into()),
+                ("s3_secret_key", "env", "hush".into()),
+            ];
+            let config = open(&path, &fixed);
+            assert_eq!(about(&config, "cache"), "32 env");
+            assert_eq!(about(&config, "s3_secret_key"), "*** env");
+            // Somebody edits it meanwhile.
+            fs::write(&path, r#"{"download_limit":500,"cache":100,"dht":false}"#).unwrap();
+            let both = r#"{"cache":64,"connections":60,"upload_limit":null,"s3_secret_key":"mum"}"#;
+            change(&config, both, &[]).await.unwrap();
+            assert_eq!(about(&config, "cache"), "64 session/env");
+            assert_eq!(about(&config, "connections"), "60 file");
+            assert_eq!(about(&config, "dht"), "false file");
+            assert_eq!(about(&config, "upload_limit"), "null session/flag");
+            assert_eq!(about(&config, "s3_secret_key"), "*** session/env");
+            let kept = "{\n  \"cache\": 100,\n  \"connections\": 60,\n  \"dht\": false,\n  \
+                        \"download_limit\": 500\n}\n";
+            assert_eq!(file(), kept);
+            let mut shown = String::new();
+            config.document().write(&mut shown);
+            assert!(!shown.contains("hush") && !shown.contains("mum"), "{shown}");
+
+            // A mistake in the file is told as one, and is in the way only of what goes there.
+            fs::write(&path, r#"{"cahce":5}"#).unwrap();
+            let error = change(&config, r#"{"connections":70}"#, &[]).await;
+            let error = error.unwrap_err();
+            assert!(error.contains("config.json: cahce: "), "{error}");
+            change(&config, r#"{"cache":65}"#, &["upload_limit"])
+                .await
+                .unwrap();
+            assert_eq!(about(&config, "upload_limit"), "7 flag");
+        });
+    }
+
+    #[test]
+    fn a_file_the_next_start_would_fail_with_is_not_written() {
+        crate::stand::run(async {
+            let directory = crate::stand::Directory::new();
+            fs::create_dir(&directory.0).unwrap();
+            let path = directory.0.join("config.json");
+            let before = r#"{"auth":"me:x"}"#;
+            fs::write(&path, before).unwrap();
+            let fixed = [("listen", "env", "0.0.0.0:80".into())];
+            let config = open(&path, &fixed);
+            let home = r#"{"listen":"127.0.0.1:80","auth":null}"#;
+            change(&config, home, &[]).await.unwrap();
+            assert_eq!(about(&config, "auth"), "null session/file");
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            open(&path, &fixed);
+            // Nor does going back halfway open the server to all.
+            assert!(change(&config, "{}", &["listen"]).await.is_err());
+            change(&config, "{}", &["listen", "auth"]).await.unwrap();
+            assert_eq!(about(&config, "auth"), "*** file");
+        });
+    }
+
+    #[test]
+    fn a_password_taken_off_for_now_leaves_no_trace() {
+        crate::stand::run(async {
+            let directory = crate::stand::Directory::new();
+            fs::create_dir(&directory.0).unwrap();
+            let path = directory.0.join("config.json");
+            fs::write(&path, r#"{"listen":"0.0.0.0:80"}"#).unwrap();
+            let config = open(&path, &[("auth", "env", "me:x".into())]);
+            let open_to_all = r#"{"auth":null,"no_auth":true,"connections":60}"#;
+            change(&config, open_to_all, &[]).await.unwrap();
+            assert_eq!(about(&config, "no_auth"), "true session/default");
+            let file = fs::read_to_string(&path).unwrap();
+            assert!(file.contains("connections") && !file.contains("no_auth"));
+            // Without the variable the server is not to open up either.
+            assert!(try_open(&path, &[]).is_err());
+        });
+    }
+
+    #[test]
+    fn a_password_the_next_start_would_forget_is_refused() {
+        crate::stand::run(async {
+            let directory = crate::stand::Directory::new();
+            fs::create_dir(&directory.0).unwrap();
+            let path = directory.0.join("config.json");
+            fs::write(&path, r#"{"listen":"0.0.0.0:80","no_auth":true}"#).unwrap();
+            let config = open(&path, &[]);
+            let error = change(&config, r#"{"auth":"me:x"}"#, &[]).await;
+            assert!(error.unwrap_err().starts_with("no_auth: "));
+            let both = r#"{"auth":"me:x","no_auth":null}"#;
+            change(&config, both, &[]).await.unwrap();
+            assert_eq!(about(&config, "auth"), "*** file");
+            assert_eq!(about(&open(&path, &[]), "auth"), "*** file");
+        });
+    }
+
+    #[test]
+    fn a_password_goes_before_having_none() {
+        let auth = |source| ("auth", source, "me:x".into());
+        let open_to_all = |source| ("no_auth", source, Value::Bool(true));
+        let directory = crate::stand::Directory::new();
+        fs::create_dir(&directory.0).unwrap();
+        let path = directory.0.join("config.json");
+        fs::write(&path, r#"{"no_auth":true}"#).unwrap();
+        let config = open(&path, &[auth("env")]);
+        assert_eq!(about(&config, "no_auth"), "false env");
+        fs::write(&path, "{}").unwrap();
+        let config = open(&path, &[auth("flag"), open_to_all("env")]);
+        assert_eq!(about(&config, "no_auth"), "false flag");
+        // The other way round, and when both are as important, somebody is mistaken.
+        for (a, b) in [("env", "flag"), ("env", "env"), ("flag", "flag")] {
+            let both = try_open(&path, &[auth(a), open_to_all(b)]);
+            assert!(both.is_err(), "{a} {b}");
+        }
     }
 
     // To Windows a directory in the way is a denied file, which is written in place at once.

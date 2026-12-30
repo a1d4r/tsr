@@ -198,14 +198,15 @@ mod running {
         let samples = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/0.4.0");
         fs::copy(Path::new(samples).join(link), directory.0.join(link)).unwrap();
         let (first, second) = (free(), free());
-        directory.write("config.json", &format!(r#"{{"listen":"{first}"}}"#));
-        let mut server = Running::start(&directory.0, &[], &[]);
+        let listen = first.to_string();
+        let variables = [("TSR_LISTEN", listen.as_str())];
+        let mut server = Running::start(&directory.0, &[], &variables);
         let version = env!("CARGO_PKG_VERSION");
         server.says(&format!("tsr {version} serves http://{first}"));
         let body = format!(r#"{{"listen":"{second}","connections":60}}"#);
         let answer = ask(first, "PUT /api/settings", &body);
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
-        server.says("settings changed: listen, connections");
+        server.says("settings changed: listen until a restart, connections");
         server.says(&format!("tsr {version} serves http://{second}"));
         assert!(ask(second, "GET /echo", "").contains("MatriX"));
         assert!(TcpStream::connect(first).is_err());
@@ -220,11 +221,12 @@ mod running {
         server.says("stopping");
         assert_eq!(server.0.wait().unwrap().code(), Some(0));
 
-        // No tracker is to be told of the end this time.
+        // The address was for a time, the number of peers is for good. No tracker is to be told of
+        // the end this time.
         fs::remove_file(directory.0.join(link)).unwrap();
-        let mut server = Running::start(&directory.0, &[], &[]);
-        server.says(&format!("tsr {version} serves http://{second}"));
-        let answer = ask(second, "GET /api/settings", "");
+        let mut server = Running::start(&directory.0, &[], &variables);
+        server.says(&format!("tsr {version} serves http://{first}"));
+        let answer = ask(first, "GET /api/settings", "");
         assert!(answer.contains(r#""connections":{"value":60,"#), "{answer}");
         server.signal("INT");
         let asked = Instant::now();

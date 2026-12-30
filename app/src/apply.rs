@@ -186,7 +186,7 @@ pub fn apply(app: &Rc<App>, settings: &Settings, ready: Ready) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stand::{Client, Directory, PEM, Server, form, length, post, put, run, show};
+    use crate::stand::{Client, Directory, PEM, Server, form, length, post, put, run, show, start};
     use std::fs;
     use std::sync::Arc;
 
@@ -442,6 +442,60 @@ mod tests {
             let settings = server.app.config.settings();
             assert_eq!(settings.upload_limit, Some(5 << 10));
             assert_eq!(settings.download_limit, Some(6 << 10));
+        });
+    }
+
+    #[test]
+    fn defaults_come_back_though_the_file_stays() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            change(&server, r#"{"connections":60}"#, 200).await;
+            // Not even root can write to this one.
+            let file = server.directory.0.join("config.json");
+            fs::remove_file(&file).unwrap();
+            fs::create_dir(&file).unwrap();
+            let def = post("/settings", r#"{"action":"def"}"#);
+            assert!(server.ask(def).await.0.starts_with("HTTP/1.1 200"));
+            let config = &server.app.config;
+            assert_eq!(config.settings().connections, 50);
+            assert_eq!(config.origin("connections"), "session");
+            assert_eq!(config.origin("dht"), "default");
+            change(&server, r#"{"reset":["connections"]}"#, 200).await;
+            assert_eq!(config.settings().connections, 60);
+        });
+    }
+
+    #[test]
+    fn a_flag_gives_way_until_the_next_start() {
+        run(async {
+            let (server, _) = start().await;
+            let file = server.directory.0.join("config.json");
+            let capacity = || {
+                let hash = server.engine.list()[0].hash;
+                server.engine.cache(&hash).unwrap().capacity >> 20
+            };
+            assert_eq!(capacity(), 16);
+            let answer = change(&server, r#"{"cache":32}"#, 200).await;
+            let session = r#""cache":{"value":32,"default":64,"source":"session","config":{"source":"flag","value":16}}"#;
+            assert!(answer.contains(session), "{answer}");
+            assert_eq!(capacity(), 32);
+            let set = r#"{"action":"set","sets":{"CacheSize":50331648}}"#;
+            assert!(
+                server
+                    .ask(post("/settings", set))
+                    .await
+                    .0
+                    .starts_with("HTTP/1.1 200")
+            );
+            assert_eq!(capacity(), 48);
+            let def = post("/settings", r#"{"action":"def"}"#);
+            assert!(server.ask(&def).await.0.starts_with("HTTP/1.1 200"));
+            assert_eq!(capacity(), 16);
+            change(&server, r#"{"cache":32}"#, 200).await;
+            assert!(!fs::read_to_string(&file).unwrap().contains("cache"));
+            let answer = change(&server, r#"{"reset":["cache"]}"#, 200).await;
+            assert!(answer.contains(r#""cache":{"value":16,"default":64,"source":"flag"}"#));
+            assert_eq!(capacity(), 16);
         });
     }
 }

@@ -100,19 +100,21 @@ impl App {
         to.is_welcome() && self.accounts.borrow().admit(request)
     }
 
-    /// Changes settings, for good and in what runs.
+    /// Changes settings in what runs, and in the file where that has a say. `null` is as if nobody
+    /// had set one; those of `reset` are again what the flags, the variables and the file say.
     async fn configure(
         self: &Rc<App>,
         to: &Connection,
         request: &Request,
         changes: &[(String, Value)],
+        reset: &[String],
     ) -> Result<(), Failure> {
         // Until all is done: another change is to come upon all of this one or nothing.
         let _turn = self.config.settle().await;
         if !self.still_admits(to, request) {
             return Err(Failure::Unauthorized);
         }
-        let mut draft = self.config.draft(changes)?;
+        let mut draft = self.config.draft(changes, reset)?;
         let asked = |names: &[&str]| {
             names.iter().any(|name| {
                 changes.iter().any(|(changed, _)| changed == name)
@@ -127,8 +129,13 @@ impl App {
             .filter(|name| self.config.is_changed(&draft, name))
             .collect();
         self.config.adopt(draft);
-        if !changed.is_empty() {
-            tsr_engine::info!("settings changed: {}", changed.join(", "));
+        let named = changed.iter().map(|name| match self.config.origin(name) {
+            "session" => format!("{name} until a restart"),
+            _ => (*name).to_string(),
+        });
+        let named = named.collect::<Vec<_>>().join(", ");
+        if !named.is_empty() {
+            tsr_engine::info!("settings changed: {named}");
         }
         apply::apply(self, &self.config.settings(), ready);
         Ok(())
@@ -464,8 +471,12 @@ async fn settings(
         }
         _ => return refuse(400, "action is empty"),
     };
+    let reset = match action.as_str() {
+        "def" => settings::TORRSERVER.map(str::to_string).to_vec(),
+        _ => Vec::new(),
+    };
     let done = match changes {
-        Ok(changes) => app.configure(to, request, &changes).await,
+        Ok(changes) => app.configure(to, request, &changes, &reset).await,
         Err(invalid) => Err(invalid.into()),
     };
     match done {
@@ -488,14 +499,6 @@ async fn settings(
 fn explain(failure: Failure) -> (u16, Invalid) {
     match failure {
         Failure::Invalid(invalid) => (400, invalid),
-        Failure::Fixed(key) => {
-            let text = "it is set by a flag or a variable".to_string();
-            (409, Invalid { key, text })
-        }
-        Failure::ReadOnly => (
-            403,
-            Invalid::new("", "the file of the settings is read-only"),
-        ),
         Failure::Unauthorized => (401, Invalid::new("", "")),
         Failure::Io(text) => (500, Invalid::new("", text)),
     }
@@ -532,12 +535,25 @@ async fn interface_settings(
         let Some(body) = to.body(request, MAX_JSON).await? else {
             return Ok(());
         };
-        let changes = match json::parse(&body) {
+        let mut changes = match json::parse(&body) {
             Ok(Value::Object(changes)) => changes,
             Ok(_) => return error(to, 400, "not a JSON object").await,
             Err(text) => return error(to, 400, text).await,
         };
-        if let Err(failure) = app.configure(to, request, &changes).await {
+        let mut reset = Vec::new();
+        if let Some(at) = changes.iter().position(|(name, _)| name == "reset") {
+            let names = match changes.remove(at).1 {
+                Value::Array(names) => names,
+                _ => return error(to, 400, "reset is not a list of settings").await,
+            };
+            for name in names {
+                match name {
+                    Value::String(name) => reset.push(name),
+                    _ => return error(to, 400, "reset is not a list of settings").await,
+                }
+            }
+        }
+        if let Err(failure) = app.configure(to, request, &changes, &reset).await {
             let (status, Invalid { key, text }) = explain(failure);
             if status == 401 {
                 return unauthorized(to).await;
@@ -1649,6 +1665,7 @@ mod tests {
             for (change, key) in [
                 (r#"{"connections":4}"#, "connections"),
                 (r#"{"upload_limit":6,"cahce":1}"#, "cahce"),
+                (r#"{"reset":["cahce"]}"#, "cahce"),
                 (r#"{"listen":"0.0.0.0:1","auth":null}"#, "auth"),
                 (
                     r#"{"listen_tls":"[::1]:1","cert":"/dev/zero","key":"no"}"#,
@@ -1669,8 +1686,6 @@ mod tests {
                 assert!(head.starts_with("HTTP/1.1 400 "), "{change}: {head}");
                 assert_eq!(field(&json::parse(&body).unwrap(), "key"), key);
             }
-            let fixed = server.ask(put(r#"{"cache":32}"#)).await;
-            assert!(fixed.0.starts_with("HTTP/1.1 409"), "{}", fixed.0);
             let plain = put("{}").replace("application/json", "text/plain");
             assert!(server.ask(plain).await.0.starts_with("HTTP/1.1 415"));
             assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
