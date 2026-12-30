@@ -464,7 +464,7 @@ impl Settings {
             && auth.is_none()
         {
             let text = format!(
-                "at {open} anyone who can reach it may add torrents: \
+                "at {open} anyone who can reach it may change torrents and settings: \
                  set a password with --auth or TSR_AUTH, or confirm with --no-auth or \
                  TSR_NO_AUTH=true"
             );
