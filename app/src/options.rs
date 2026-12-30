@@ -380,6 +380,24 @@ mod tests {
     }
 
     #[test]
+    fn every_setting_is_told_of() {
+        let settings = include_str!("../../docs/settings.md");
+        let compose = include_str!("../../deploy/compose.yaml");
+        // These need "ports" and "volumes" to go with them.
+        let apart = ["listen", "listen_tls", "downloads", "cert", "key"];
+        for key in &KEYS {
+            let variable = format!("TSR_{}", key.name.to_ascii_uppercase());
+            assert!(
+                USAGE.contains(&format!("\n  --{} ", key.flag())),
+                "{variable}"
+            );
+            assert!(settings.contains(&format!("`{variable}`")), "{variable}");
+            let in_compose = compose.contains(&format!("\n      {variable}:"));
+            assert_eq!(in_compose, !apart.contains(&key.name), "{variable}");
+        }
+    }
+
+    #[test]
     fn misspelt_variables_are_noticed() {
         let names = [
             "TSR_CAHCE",
