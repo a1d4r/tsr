@@ -73,7 +73,8 @@ export const t = dictionary(
     s3_prefix: "Префикс в S3",
     s3_prefixHint: "Папка внутри корзины, например video/tsr. Необязательно.",
     s3_access_key: "Ключ доступа S3",
-    s3_access_keyHint: "Нужны права читать, писать и удалять в корзине.",
+    s3_access_keyHint:
+      "Нужны права читать, писать и удалять в корзине:\nGetObject, PutObject, DeleteObject, ListBucket, ListMultipartUploadParts, AbortMultipartUpload.\nНовый ключ действует и на раздачи в прежнем S3: без доступа туда они не откроются.",
     s3_secret_key: "Секретный ключ S3",
     s3_secret_keyHint: "После сохранения не показывается. Можно файл на сервере: @/путь.",
     s3_secret_keyKept: "Задан. Для замены введите новый",
@@ -224,7 +225,8 @@ export const t = dictionary(
     s3_prefix: "S3 prefix",
     s3_prefixHint: "A folder inside the bucket, such as video/tsr. Optional.",
     s3_access_key: "S3 access key",
-    s3_access_keyHint: "Has to be allowed to read, write and delete in the bucket.",
+    s3_access_keyHint:
+      "Has to be allowed to read, write and delete in the bucket:\nGetObject, PutObject, DeleteObject, ListBucket, ListMultipartUploadParts, AbortMultipartUpload.\nA new key is used for torrents in the former S3 too: without access there they do not open.",
     s3_secret_key: "S3 secret key",
     s3_secret_keyHint: "Not shown once saved. May be a file on the server: @/path.",
     s3_secret_keyKept: "Set. Enter a new one to replace it",
