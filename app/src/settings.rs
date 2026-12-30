@@ -21,8 +21,6 @@ pub const MAX_CACHE: u64 = (usize::MAX >> 20) as u64;
 pub const MAX_KIB: u64 = u64::MAX >> 10;
 /// As in TorrServer.
 pub const AHEAD: (u64, u64) = (5, 100);
-const SECONDS_AHEAD: (u64, u64) = (1, 3600);
-const SECONDS_BEHIND: (u64, u64) = (0, 3600);
 pub const CONNECTIONS: (u64, u64) = (5, 200);
 pub const DISCONNECT: (u64, u64) = (5, 3600);
 
@@ -88,14 +86,8 @@ pub const KEYS: [Key; 31] = [
     key("cache", Kind::Number(MIN_CACHE, MAX_CACHE)),
     key("read_ahead", Kind::Number(AHEAD.0, AHEAD.1)),
     key("by_time", Kind::Switch),
-    key(
-        "seconds_ahead",
-        Kind::Number(SECONDS_AHEAD.0, SECONDS_AHEAD.1),
-    ),
-    key(
-        "seconds_behind",
-        Kind::Number(SECONDS_BEHIND.0, SECONDS_BEHIND.1),
-    ),
+    key("seconds_ahead", Kind::Number(1, 3600)),
+    key("seconds_behind", Kind::Number(0, 3600)),
     key("preload", Kind::Number(0, MAX_CACHE)),
     key("connections", Kind::Number(CONNECTIONS.0, CONNECTIONS.1)),
     key(
@@ -216,16 +208,7 @@ impl Key {
                 let list = parse_list(&list);
                 Value::Array(list.iter().map(|url| url.as_str().into()).collect())
             }
-            Kind::Mode
-            | Kind::Level
-            | Kind::Address
-            | Kind::File
-            | Kind::Account
-            | Kind::Folder
-            | Kind::Endpoint
-            | Kind::Bucket
-            | Kind::Text
-            | Kind::Secret => text.into(),
+            _ => text.into(),
         };
         self.check(&value)?;
         Ok(value)
