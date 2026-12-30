@@ -117,8 +117,8 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
         };
         tokio::select! {
             () = sleep(Duration::from_secs(wait.into())) => {}
-            // The DHT has shown at which port others see us.
-            () = shared.udp.moved(false, announce.port), if shared.port().is_some() => {}
+            // The DHT has shown at which port others see us, or uTP is on again.
+            () = shared.udp.moved(announce.port, || shared.port()) => {}
         }
     }
 }

@@ -350,7 +350,7 @@ mod tests {
                 let own = socket.socket().local_addr().unwrap().port();
                 let _incoming = socket.listen();
                 let mut search = dht.search(hash).unwrap();
-                let moved = dht.0.udp.moved(false, own);
+                let moved = dht.0.udp.moved(own, || dht.0.udp.port(false));
                 tokio::join!(all(&mut search), moved);
                 stopped(&dht).await;
                 assert_eq!(dht.0.udp.port(false), Some(SEEN.port()));

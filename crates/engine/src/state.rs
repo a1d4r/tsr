@@ -320,6 +320,10 @@ impl Shared {
         if limits.utp && state.torrents.values().any(|torrent| torrent.swarm) {
             self.listen();
         }
+        if limits.utp && !old.utp {
+            // Trackers were told that there is no port, or the one of a socket since closed.
+            self.udp.changed.notify_waiters();
+        }
         for (&id, torrent) in &mut state.torrents {
             if !v6 {
                 torrent.forget(id, &mut state.cache, now, SocketAddr::is_ipv6);
@@ -333,6 +337,9 @@ impl Shared {
             }
             if !limits.utp {
                 torrent.leave_utp(id, &mut state.cache, now);
+            } else if !old.utp {
+                // The DHT was not told of us either: the new search does that at once.
+                torrent.search.take().inspect(AbortHandle::abort);
             }
             torrent.leave_unlike(id, limits.encryption, &mut state.cache, now);
             torrent.shed(id, limits.connections, &mut state.cache, now);
@@ -1528,6 +1535,50 @@ mod tests {
             assert!(!incoming.is_listening());
             drop(incoming);
             assert_eq!(shared.udp.port(false), None);
+        };
+        LocalSet::new().run_until(test).await;
+    }
+
+    #[tokio::test]
+    async fn trackers_are_told_the_port_and_not_all_the_time() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let test = async {
+            let (shared, id) = torrent();
+            let on = Limits::default();
+            let off = Limits { utp: false, ..on };
+            let site = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/a", site.local_addr().unwrap());
+            let ports = Rc::new(RefCell::new(Vec::<u16>::new()));
+            let told = Rc::clone(&ports);
+            spawn_local(async move {
+                loop {
+                    let (mut stream, _) = site.accept().await.unwrap();
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        stream.read_buf(&mut request).await.unwrap();
+                    }
+                    let request = String::from_utf8(request).unwrap();
+                    let port = request.split("&port=").nth(1).unwrap();
+                    told.borrow_mut()
+                        .push(port.split('&').next().unwrap().parse().unwrap());
+                    let answer =
+                        "HTTP/1.1 200 OK\r\nContent-Length: 27\r\n\r\nd8:intervali1800e5:peers0:e";
+                    stream.write_all(answer.as_bytes()).await.unwrap();
+                }
+            });
+            // As the DHT would hold it.
+            let dht = shared.udp.open(false).unwrap();
+            let own = shared.udp.port(false).unwrap();
+            shared.configure(off);
+            shared.set_trackers(vec![url]);
+            shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            let without = ports.take();
+            shared.configure(on);
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let with = ports.take();
+            assert_eq!((without, with), (vec![1], vec![own]));
+            drop(dht);
         };
         LocalSet::new().run_until(test).await;
     }

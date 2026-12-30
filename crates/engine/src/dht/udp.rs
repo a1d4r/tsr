@@ -22,7 +22,7 @@ const LEAD: (u8, u8) = (3, 8);
 pub struct Udp {
     sockets: RefCell<[Weak<Endpoint>; 2]>,
     votes: [Cell<Vote>; 2],
-    changed: Notify,
+    pub changed: Notify,
     /// Whether to use IPv6.
     pub ipv6: Cell<Mode>,
 }
@@ -99,10 +99,10 @@ impl Udp {
     }
 
     /// Waits until the port to tell others is not `told`.
-    pub async fn moved(&self, v6: bool, told: u16) {
+    pub async fn moved(&self, told: u16, port: impl Fn() -> Option<u16>) {
         loop {
             let changed = self.changed.notified();
-            if self.port(v6).is_some_and(|port| port != told) {
+            if port().is_some_and(|port| port != told) {
                 return;
             }
             changed.await;
@@ -142,7 +142,7 @@ mod tests {
                     tokio::task::yield_now().await;
                 }
             };
-            tokio::join!(udp.moved(false, own), votes);
+            tokio::join!(udp.moved(own, || udp.port(false)), votes);
             for _ in 0..100 {
                 udp.seen(false, 7);
             }

@@ -1947,3 +1947,25 @@ fn peers_met_before_giving_was_turned_on_get_their_share() {
         assert!(told.contains(&Told::Choke) && told.contains(&Told::Lost(0)));
     });
 }
+
+#[test]
+fn trackers_learn_that_peers_can_connect_now() {
+    run(async {
+        let limits = |utp| Limits {
+            cache: 8 * PIECE,
+            utp,
+            ..Limits::default()
+        };
+        let (url, told) = udp_tracker("127.0.0.1:9".parse().unwrap()).await;
+        let engine = engine(8 * PIECE);
+        engine.configure(limits(false));
+        engine.add(Source::File(&torrent(&film(), &url))).unwrap();
+        while told.borrow().is_empty() {
+            sleep(Duration::from_millis(50)).await;
+        }
+        engine.configure(limits(true));
+        while told.borrow().len() < 2 {
+            sleep(Duration::from_millis(50)).await;
+        }
+    });
+}
