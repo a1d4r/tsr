@@ -187,44 +187,27 @@ fn send(stream: &TcpStream, parts: &[IoSlice<'_>]) -> io::Result<usize> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-    use std::sync::Arc;
     use std::time::Duration;
 
-    use rustls::pki_types::pem::PemObject;
-    use rustls::pki_types::{CertificateDer, ServerName};
-    use rustls::{ClientConfig, RootCertStore};
+    use rustls::pki_types::ServerName;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
     use tokio::time::timeout;
-    use tokio_rustls::TlsConnector;
-    use tsr_engine::fetch::cryptography;
 
     use super::*;
     use crate::listen::acceptor;
-    use crate::stand::run;
+    use crate::stand::{PEM, connector, run};
 
     /// Peers may give nothing for a while, and a player needs all there is until then.
     #[test]
     fn nothing_is_held_back_while_there_is_no_more() {
         run(async {
-            let pem = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/localhost.pem");
-            let pem = Path::new(pem);
-            let mut roots = RootCertStore::empty();
-            roots
-                .add(CertificateDer::from_pem_file(pem).unwrap())
-                .unwrap();
-            let config = ClientConfig::builder_with_provider(cryptography())
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            let connector = TlsConnector::from(Arc::new(config));
+            let connector = connector();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let client = TcpStream::connect(listener.local_addr().unwrap()).await;
             let (server, _) = listener.accept().await.unwrap();
             let name = ServerName::try_from("localhost").unwrap();
-            let acceptor = acceptor(pem, pem).unwrap();
+            let acceptor = acceptor(PEM.as_ref(), PEM.as_ref()).unwrap();
             let (server, client) = tokio::join!(
                 acceptor.accept(server),
                 connector.connect(name, client.unwrap())

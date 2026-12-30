@@ -4,17 +4,22 @@ use std::cell::Cell;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Once};
 use std::time::Duration;
 use std::{fs, io, panic};
 
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
+use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
 use tsr_engine::Engine;
+use tsr_engine::fetch::cryptography;
 use tsr_wire::extension::{self, UT_METADATA};
 use tsr_wire::json::{self, Value};
 use tsr_wire::link::hex;
@@ -33,6 +38,19 @@ pub const CACHE: usize = 16 << 20;
 
 /// A certificate for `localhost` and its key.
 pub const PEM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/localhost.pem");
+
+/// Trusts that certificate alone.
+pub fn connector() -> TlsConnector {
+    let mut roots = RootCertStore::empty();
+    let own = CertificateDer::from_pem_file(PEM).unwrap();
+    roots.add(own).unwrap();
+    let config = ClientConfig::builder_with_provider(cryptography())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    TlsConnector::from(Arc::new(config))
+}
 
 thread_local! {
     static PANICKED: Cell<bool> = const { Cell::new(false) };
@@ -187,7 +205,9 @@ impl Directory {
         static LAST: AtomicU32 = AtomicU32::new(0);
         let number = LAST.fetch_add(1, Ordering::Relaxed);
         let name = format!("tsr-test-{}-{number}", std::process::id());
-        Directory(std::env::temp_dir().join(name))
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir_all(&path).unwrap();
+        Directory(path)
     }
 }
 
@@ -207,7 +227,6 @@ pub struct Server {
 impl Server {
     /// A server without torrents that asks for this account, if any.
     pub fn new(directory: Directory, account: Option<&str>) -> Server {
-        fs::create_dir_all(&directory.0).unwrap();
         let config = directory.0.join("config.json");
         // A port nobody has, which may be changed.
         fs::write(&config, r#"{"listen":"127.0.0.1:0"}"#).unwrap();

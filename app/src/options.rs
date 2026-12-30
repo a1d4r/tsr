@@ -334,7 +334,6 @@ mod tests {
     #[test]
     fn trackers_are_named_or_in_a_file() {
         let directory = crate::stand::Directory::new();
-        std::fs::create_dir(&directory.0).unwrap();
         let file = directory.0.join("trackers");
         std::fs::write(&file, "# mine\nudp://a.example:1/x\nwss://b.example\n").unwrap();
         let trackers = |text: &str| {
@@ -361,7 +360,6 @@ mod tests {
     #[test]
     fn the_file_can_be_undone() {
         let directory = crate::stand::Directory::new();
-        std::fs::create_dir(&directory.0).unwrap();
         let file = r#"{"auth": "a:b", "download_limit": 5, "trackers": [], "hosts": ["a"],
             "s3_endpoint": "https://a", "s3_bucket": "default", "cache": 20}"#;
         std::fs::write(directory.0.join("config.json"), file).unwrap();

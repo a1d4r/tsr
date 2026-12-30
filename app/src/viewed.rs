@@ -181,7 +181,6 @@ mod tests {
     #[test]
     fn a_broken_file_is_set_aside() {
         let directory = Directory::new();
-        fs::create_dir(&directory.0).unwrap();
         let path = directory.0.join("viewed.json");
         for junk in ["", "[]", r#"{"a":[1]}"#, r#"{"a":1}"#, WRONG] {
             fs::write(&path, junk).unwrap();

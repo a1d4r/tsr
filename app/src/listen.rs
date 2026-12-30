@@ -225,11 +225,9 @@ impl Drop for Place {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stand::{Client, LENGTH, PEM, film, length, put, run, start};
+    use crate::stand::{Client, LENGTH, PEM, connector, film, length, put, run, start};
     use rustls::pki_types::ServerName;
-    use rustls::{ClientConfig, RootCertStore};
     use tokio::net::TcpStream;
-    use tokio_rustls::TlsConnector;
 
     #[test]
     fn silent_connections_do_not_keep_a_client_out() {
@@ -270,16 +268,7 @@ mod tests {
             assert!(head.starts_with("HTTP/1.1 200"), "{head}");
             let address = server.app.doors.borrow().address(true).unwrap();
 
-            let mut roots = RootCertStore::empty();
-            roots
-                .add(CertificateDer::from_pem_file(file).unwrap())
-                .unwrap();
-            let config = ClientConfig::builder_with_provider(cryptography())
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            let connector = TlsConnector::from(Arc::new(config));
+            let connector = connector();
             // One that says nothing does not keep the others waiting.
             let _silent = TcpStream::connect(address).await.unwrap();
             let stream = TcpStream::connect(address).await.unwrap();

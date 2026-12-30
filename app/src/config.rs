@@ -554,7 +554,6 @@ mod tests {
     fn each_change_goes_where_it_can_be_kept() {
         crate::stand::run(async {
             let directory = crate::stand::Directory::new();
-            fs::create_dir(&directory.0).unwrap();
             let path = directory.0.join("config.json");
             let file = || fs::read_to_string(&path).unwrap();
             fs::write(&path, r#"{"download_limit":500,"cache":100}"#).unwrap();
@@ -598,7 +597,6 @@ mod tests {
     fn a_file_the_next_start_would_fail_with_is_not_written() {
         crate::stand::run(async {
             let directory = crate::stand::Directory::new();
-            fs::create_dir(&directory.0).unwrap();
             let path = directory.0.join("config.json");
             let before = r#"{"auth":"me:x"}"#;
             fs::write(&path, before).unwrap();
@@ -620,7 +618,6 @@ mod tests {
     fn a_password_taken_off_for_now_leaves_no_trace() {
         crate::stand::run(async {
             let directory = crate::stand::Directory::new();
-            fs::create_dir(&directory.0).unwrap();
             let path = directory.0.join("config.json");
             fs::write(&path, r#"{"listen":"0.0.0.0:80"}"#).unwrap();
             let config = open(&path, &[("auth", "env", "me:x".into())]);
@@ -638,7 +635,6 @@ mod tests {
     fn a_password_the_next_start_would_forget_is_refused() {
         crate::stand::run(async {
             let directory = crate::stand::Directory::new();
-            fs::create_dir(&directory.0).unwrap();
             let path = directory.0.join("config.json");
             fs::write(&path, r#"{"listen":"0.0.0.0:80","no_auth":true}"#).unwrap();
             let config = open(&path, &[]);
@@ -656,7 +652,6 @@ mod tests {
         let auth = |source| ("auth", source, "me:x".into());
         let open_to_all = |source| ("no_auth", source, Value::Bool(true));
         let directory = crate::stand::Directory::new();
-        fs::create_dir(&directory.0).unwrap();
         let path = directory.0.join("config.json");
         fs::write(&path, r#"{"no_auth":true}"#).unwrap();
         let config = open(&path, &[auth("env")]);
@@ -676,7 +671,6 @@ mod tests {
     #[test]
     fn a_file_that_cannot_be_replaced_is_written_in_place() {
         let directory = crate::stand::Directory::new();
-        fs::create_dir(&directory.0).unwrap();
         let path = directory.0.join("config.json");
         fs::write(&path, "the old one, which is longer").unwrap();
         // What a file has in the way of a rename when it is mounted by itself.
