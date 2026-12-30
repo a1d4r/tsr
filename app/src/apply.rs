@@ -279,8 +279,21 @@ mod tests {
             let body = format!(r#"{{"listen":"{busy}","auth":"me:x"}}"#);
             let answer = change(&server, &body, 400).await;
             assert!(answer.contains(r#""key":"listen""#), "{answer}");
-            let bad = r#"{"listen_tls":"127.0.0.1:0","cert":"/dev/null","key":"/dev/null"}"#;
-            assert!(change(&server, bad, 400).await.contains(r#""key":"cert""#));
+            let bad = format!(r#"{{"listen_tls":"127.0.0.1:0","cert":{file:?},"key":{file:?}}}"#);
+            let refused = change(&server, &bad, 400).await;
+            assert!(refused.contains(r#""key":"cert""#), "{refused}");
+            assert!(refused.contains("no certificate"), "{refused}");
+            let key = server.directory.0.join("key.pem");
+            let bad = format!(r#"{{"listen_tls":"127.0.0.1:0","cert":{PEM:?},"key":{key:?}}}"#);
+            for (kind, headers) in [
+                ("ENCRYPTED PRIVATE KEY", ""),
+                ("RSA PRIVATE KEY", "Proc-Type: 4,ENCRYPTED\n\n"),
+            ] {
+                let pem = format!("-----BEGIN {kind}-----\n{headers}AAAA\n-----END {kind}-----\n");
+                fs::write(&key, pem).unwrap();
+                let refused = change(&server, &bad, 400).await;
+                assert!(refused.contains("no valid unencrypted key"), "{refused}");
+            }
             assert!(!server.app.accounts.borrow().required());
             assert_eq!(fs::read(&file).unwrap(), before);
             assert!(echo(server.address).await);

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::ServerConfig;
-use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use socket2::{SockRef, TcpKeepalive};
 use tokio::net::{TcpListener, TcpSocket};
@@ -90,9 +90,18 @@ pub fn acceptor(certificate: &Path, key: &Path) -> Result<TlsAcceptor, String> {
     let shown = |path: &Path, error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let read = |path| file::read(path).map_err(|error| shown(path, &error));
     let chain = CertificateDer::pem_slice_iter(&read(certificate)?)
-        .collect::<Result<_, _>>()
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|error| shown(certificate, &error))?;
-    let private = PrivateKeyDer::from_pem_slice(&read(key)?).map_err(|error| shown(key, &error))?;
+    if chain.is_empty() {
+        return Err(shown(certificate, &"no certificate in PEM"));
+    }
+    let private = PrivateKeyDer::from_pem_slice(&read(key)?).map_err(|error| match error {
+        // The headers of an old encrypted key are not base64.
+        pem::Error::NoItemsFound | pem::Error::Base64Decode(_) => {
+            shown(key, &"no valid unencrypted key in PEM")
+        }
+        error => shown(key, &error),
+    })?;
     let mut config = ServerConfig::builder_with_provider(cryptography())
         .with_safe_default_protocol_versions()
         .and_then(|config| {
