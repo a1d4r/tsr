@@ -94,10 +94,24 @@ impl App {
         Ok(app)
     }
 
+    /// Asked once more after a pause: there may be another password since the request began, or its
+    /// address may be closed.
+    fn still_admits(&self, to: &Connection, request: &Request) -> bool {
+        to.is_welcome() && self.accounts.borrow().admit(request)
+    }
+
     /// Changes settings, for good and in what runs.
-    async fn configure(self: &Rc<App>, changes: &[(String, Value)]) -> Result<(), Failure> {
+    async fn configure(
+        self: &Rc<App>,
+        to: &Connection,
+        request: &Request,
+        changes: &[(String, Value)],
+    ) -> Result<(), Failure> {
         // Until all is done: another change is to come upon all of this one or nothing.
         let _turn = self.config.settle().await;
+        if !self.still_admits(to, request) {
+            return Err(Failure::Unauthorized);
+        }
         let mut draft = self.config.draft(changes)?;
         let asked = |names: &[&str]| {
             names.iter().any(|name| {
@@ -218,6 +232,9 @@ pub async fn answer(app: &Rc<App>, to: &mut Connection, request: &Request) -> io
         let Some(body) = to.body(request, MAX_JSON).await? else {
             return Ok(());
         };
+        if !app.still_admits(to, request) {
+            return unauthorized(to).await;
+        }
         // Lampa sends JSON without saying so: the type is not looked at.
         let outcome = match json::parse(&body) {
             Ok(body) => match path {
@@ -226,7 +243,7 @@ pub async fn answer(app: &Rc<App>, to: &mut Connection, request: &Request) -> io
                     return raw(to, Head::new(200), &list).await;
                 }
                 "/torrents" => torrents(app, request, &body).await,
-                "/settings" => settings(app, request, &body).await,
+                "/settings" => settings(app, to, request, &body).await,
                 "/cache" => cache(app, &body),
                 _ => viewed(app, &body).await,
             },
@@ -420,7 +437,12 @@ async fn torrents(app: &App, request: &Request, body: &Value) -> Outcome<Option<
 }
 
 /// The settings as TorrServer has them.
-async fn settings(app: &Rc<App>, request: &Request, body: &Value) -> Outcome<Option<Value>> {
+async fn settings(
+    app: &Rc<App>,
+    to: &Connection,
+    request: &Request,
+    body: &Value,
+) -> Outcome<Option<Value>> {
     let now = status::settings(&app.config.settings());
     let action = text(body, "action");
     if action == "get" {
@@ -443,7 +465,7 @@ async fn settings(app: &Rc<App>, request: &Request, body: &Value) -> Outcome<Opt
         _ => return refuse(400, "action is empty"),
     };
     let done = match changes {
-        Ok(changes) => app.configure(&changes).await,
+        Ok(changes) => app.configure(to, request, &changes).await,
         Err(invalid) => Err(invalid.into()),
     };
     match done {
@@ -474,6 +496,7 @@ fn explain(failure: Failure) -> (u16, Invalid) {
             403,
             Invalid::new("", "the file of the settings is read-only"),
         ),
+        Failure::Unauthorized => (401, Invalid::new("", "")),
         Failure::Io(text) => (500, Invalid::new("", text)),
     }
 }
@@ -514,8 +537,11 @@ async fn interface_settings(
             Ok(_) => return error(to, 400, "not a JSON object").await,
             Err(text) => return error(to, 400, text).await,
         };
-        if let Err(failure) = app.configure(&changes).await {
+        if let Err(failure) = app.configure(to, request, &changes).await {
             let (status, Invalid { key, text }) = explain(failure);
+            if status == 401 {
+                return unauthorized(to).await;
+            }
             let mut members = vec![("error".to_string(), text.as_str().into())];
             if !key.is_empty() {
                 members.push(("key".to_string(), key.as_str().into()));
@@ -592,6 +618,9 @@ async fn upload(app: &App, to: &mut Connection, request: &Request) -> io::Result
     let Some(body) = to.body(request, MAX_FORM).await? else {
         return Ok(());
     };
+    if !app.still_admits(to, request) {
+        return unauthorized(to).await;
+    }
     let kind = request.header("content-type").unwrap_or_default();
     let parts = match multipart::parse(kind, &body) {
         Ok(parts) => parts,

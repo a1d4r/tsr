@@ -186,7 +186,7 @@ pub fn apply(app: &Rc<App>, settings: &Settings, ready: Ready) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stand::{Client, Directory, PEM, Server, form, length, put, run, show};
+    use crate::stand::{Client, Directory, PEM, Server, form, length, post, put, run, show};
     use std::fs;
     use std::sync::Arc;
 
@@ -239,9 +239,17 @@ mod tests {
                 stranger.send(ECHO).await;
                 let head = stranger.head().await;
                 stranger.body(self::length(&head)).await;
+                let late = put(r#"{"upload_limit":5}"#);
+                let mut held = Client::new(elsewhere).await;
+                held.send(&late[..late.len() - 1]).await;
+                assert!(echo(server.address).await);
                 let close = format!(r#"{{"listen":"127.0.0.1:{port}"}}"#);
                 change(&server, &close, 200).await;
                 assert!(echo(server.address).await && !echo(elsewhere).await);
+                held.send(&late[late.len() - 1..]).await;
+                let head = held.head().await;
+                assert!(head.starts_with("HTTP/1.1 401"), "{head}");
+                assert!(head.contains("Connection: close\r\n"), "{head}");
                 // One that came while the address was open does not stay.
                 stranger.send(ECHO).await;
                 assert!(stranger.is_closed().await);
@@ -296,8 +304,27 @@ mod tests {
     fn a_password_is_asked_for_as_soon_as_it_is_set() {
         run(async {
             let server = Server::new(Directory::new(), None);
+            // They came before the password, but do not end before it.
+            let late = [
+                put(r#"{"auth":"evil:x"}"#),
+                post("/settings", r#"{"action":"def"}"#),
+                post("/torrents", r#"{"action":"wipe"}"#),
+                "POST /torrent/upload HTTP/1.1\r\nContent-Length: 1\r\n\r\n.".to_string(),
+            ];
+            let mut early = Vec::new();
+            for late in &late {
+                let mut client = Client::new(server.address).await;
+                client.send(&late[..late.len() - 1]).await;
+                early.push(client);
+            }
+            assert!(echo(server.address).await);
             change(&server, r#"{"auth":"me:x"}"#, 200).await;
             assert!(server.app.library.is_private());
+            for (late, mut client) in late.iter().zip(early) {
+                client.send(&late[late.len() - 1..]).await;
+                let head = client.head().await;
+                assert!(head.starts_with("HTTP/1.1 401"), "{late}: {head}");
+            }
             change(&server, r#"{"auth":null}"#, 401).await;
             let known = "\r\nAuthorization: Basic bWU6eA==\r\n\r\n";
             let off = put(r#"{"auth":null}"#).replacen("\r\n\r\n", known, 1);

@@ -59,6 +59,8 @@ pub enum Failure {
     /// This one was given at the start.
     Fixed(String),
     ReadOnly,
+    /// The password is not the one there is by now.
+    Unauthorized,
     Io(String),
 }
 

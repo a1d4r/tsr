@@ -392,7 +392,7 @@ impl Connection {
     }
 
     /// Whether the address the client came to is still open.
-    fn is_welcome(&self) -> bool {
+    pub fn is_welcome(&self) -> bool {
         let doors = self.place.app.doors.borrow();
         let local = self.socket.local_addr();
         local.is_ok_and(|local| doors.is_open(local, self.is_secret()))
