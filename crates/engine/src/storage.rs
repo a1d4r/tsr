@@ -46,8 +46,7 @@ const READ: u64 = 256 << 10;
 /// S3 takes no smaller parts of a file, but for the last, and no more of them.
 const MIN_PART: u64 = 5 << 20;
 const MAX_PARTS: u64 = 10_000;
-/// How long S3 may take to give the next part to a reader, and how long to try again for: a player
-/// waits meanwhile.
+/// How long a reader waits for the next part from S3, and for how long it retries: a player waits.
 const ANSWER: Duration = Duration::from_secs(15);
 const GIVE_UP: Duration = Duration::from_secs(30);
 /// Notes about files, not units, have this bit.
@@ -360,7 +359,7 @@ impl Storage {
         self.error.borrow().clone()
     }
 
-    /// Notes why it does not go on, and says so if that is news.
+    /// Remembers why the storage does not work, and logs it if the reason is new.
     pub fn fail(&self, what: Arguments<'_>, error: String) {
         if self.error.borrow().as_ref() != Some(&error) {
             crate::warning!("{what}: {error}");
@@ -368,14 +367,14 @@ impl Storage {
         self.error.replace(Some(error));
     }
 
-    /// Notes that it does.
+    /// Forgets the error, and logs that it is over.
     pub fn goes_on(&self, name: &str) {
         if self.error.take().is_some() {
             crate::info!("{name:?} is stored again");
         }
     }
 
-    /// Waits after an error, no longer than until the settings change.
+    /// Waits after an error. New settings end the wait early.
     pub async fn wait(&self, pause: Duration) {
         let _ = timeout(pause, self.account.changed.notified()).await;
     }
@@ -532,7 +531,7 @@ impl Storage {
             }
             self.record.take();
             if let Place::Folder(root) = &self.place {
-                // After a restart nobody would know it to be ours, and the name would be taken.
+                // Without a note a restart would take it for a file of somebody else.
                 let root = root.clone();
                 let undo = move || match single {
                     true => folder::remove(&root, &[&claimed], None),
@@ -554,7 +553,7 @@ impl Storage {
         };
         let notes = self.notes.clone();
         self.block(move || {
-            // A disk that is full or read-only is no reason not to play what is there.
+            // A full or read-only disk must not keep a stored torrent from being played.
             if fs::read(&notes).is_ok_and(|old| old == bytes) {
                 return Ok(());
             }
@@ -613,7 +612,7 @@ impl Storage {
                 }
             }
         }
-        // An attempt that fails leaves them to the next one.
+        // `fresh` is cleared only at the end, so that a failed attempt is made again.
         let doubtful = self.record.borrow().fresh.clone();
         for unit in doubtful {
             if self.record.borrow().saved[unit as usize] {
@@ -898,7 +897,7 @@ impl Storage {
                 return Ok(false);
             };
             if let Err(error) = upload.write(&data).await {
-                // If the server has hung up, it has said why before that.
+                // A server that hangs up may have sent the reason before.
                 let said = match error.kind() {
                     ErrorKind::TimedOut => None,
                     _ => upload.finish().await.err(),

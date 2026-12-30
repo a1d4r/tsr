@@ -9,11 +9,11 @@ use crate::clock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
-    /// Something does not work, and somebody may have to do something about it.
+    /// Something does not work and may need the user.
     Warn,
     /// What the server does by itself, and seldom.
     Info,
-    /// Why a torrent finds nobody, tracker by tracker.
+    /// Failures of trackers and corrupt pieces.
     Debug,
 }
 
@@ -34,8 +34,8 @@ pub fn write(level: Level, text: Arguments<'_>) {
     let _ = io::stderr().write_all(line.as_bytes());
 }
 
-/// Whether stderr goes to the journal of systemd, which has the time already and takes the level in
-/// a form of its own. The variable alone says that of whoever started us.
+/// Whether stderr is the systemd journal, which adds the time itself and has its own levels.
+/// `JOURNAL_STREAM` alone is not enough: it is inherited, and stderr may be redirected.
 #[cfg(unix)]
 fn is_journal() -> bool {
     use std::os::unix::fs::MetadataExt;

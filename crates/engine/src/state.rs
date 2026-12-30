@@ -63,7 +63,7 @@ const MAX_ANNOUNCES: usize = 64;
 const MAX_OWN_ANNOUNCES: usize = 16;
 /// How the peer ids of this program begin, whatever its version.
 const CLIENT: &[u8] = b"-TS";
-/// The same of this version.
+/// How the peer ids of this version begin.
 const VERSION: &str = concat!(
     "-TS",
     env!("CARGO_PKG_VERSION_MAJOR"),
@@ -78,7 +78,7 @@ const _: () = assert!(
 /// What a buffer of messages keeps when it is empty: most of them have held no block.
 const SPARE: usize = 4 << 10;
 const TICK: Duration = Duration::from_millis(100);
-/// Seconds without anything that is wanted until that is told: most trackers answer in ten.
+/// Seconds without wanted data before it is reported: most trackers answer in ten.
 const PATIENCE: u32 = 15;
 /// Ticks in a second.
 pub const SECOND: u32 = 10;
@@ -156,7 +156,7 @@ pub struct Torrent {
     keeper: Option<Task>,
     used: Instant,
     schedule: Schedule,
-    /// Seconds without what is wanted, and whether that was told since it was opened.
+    /// Seconds without wanted data, and whether that was logged since the torrent was opened.
     silent: u32,
     reported: bool,
 }
@@ -357,7 +357,7 @@ impl Shared {
             self.listen();
         }
         if limits.utp && !old.utp {
-            // Trackers were told that there is no port, or the one of a socket since closed.
+            // Trackers know no port of ours, or that of a socket closed since.
             self.udp.changed.notify_waiters();
         }
         for torrent in state.torrents.values_mut() {
@@ -820,8 +820,8 @@ impl Shared {
         }
     }
 
-    /// Whether a call that has come from a peer is not to be taken: it is connected already, or our
-    /// call to it stands. When calls cross, both sides have to keep the same one.
+    /// Whether to refuse an incoming connection: the peer is connected already, or our own call
+    /// to it wins. When calls cross, both sides have to keep the same one.
     pub fn keeps_own(&self, id: TorrentId, peer: SocketAddr, theirs: &[u8; 20]) -> bool {
         let state = self.state.borrow();
         let Some(torrent) = state.torrents.get(&id) else {
@@ -830,7 +830,7 @@ impl Shared {
         let Some(address) = torrent.addresses.get(&peer) else {
             return false;
         };
-        // For the call we answer the peer may leave the connection there is.
+        // If we answered, the peer might drop the connection we have in favour of the new one.
         if torrent.links.contains_key(&address.id) {
             return true;
         }
@@ -1102,7 +1102,7 @@ impl Tracker {
 }
 
 impl Torrent {
-    /// Another second has passed.
+    /// Runs once a second.
     fn listen(&mut self, wanted: bool) {
         self.silent = match self.joined && wanted && self.rate == 0 {
             true => self.silent.saturating_add(1),

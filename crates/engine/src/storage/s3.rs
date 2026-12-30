@@ -176,7 +176,7 @@ impl Bucket {
         format!("s3://{}/{}", self.name, self.key(key))
     }
 
-    /// An error on the way to the server, not of what that says.
+    /// Names the server in an error of the connection.
     pub fn at(&self, error: &io::Error) -> io::Error {
         let host = self.endpoint.split_once("//").map_or("", |(_, host)| host);
         let tls = error.get_ref().and_then(|error| error.downcast_ref());
@@ -189,7 +189,7 @@ impl Bucket {
         io::Error::new(error.kind(), format!("S3 at {host}: {text}"))
     }
 
-    /// Does something with the server in this time. What that says is no error of `work`.
+    /// Runs `work` with a time limit. Errors S3 answers with are part of its result, not of `Err`.
     pub async fn within<T>(
         &self,
         patience: Duration,
@@ -325,7 +325,7 @@ impl Bucket {
         ]);
         let (head, answer) = self.ask(keys, "GET", "", &query, None, STEP).await?;
         match head.status {
-            // The name itself comes before those it begins.
+            // The list is sorted: the object itself comes before longer names.
             200 => Ok(xml::elements(&answer, "Contents")
                 .next()
                 .is_some_and(|first| {

@@ -17,10 +17,10 @@ fn now() -> u64 {
     since.map_or(0, |since| since.as_secs())
 }
 
-/// Seconds since 1970 as a date, with these between the parts of the day and of the time.
+/// Seconds since 1970 as a date, with these separators.
 fn written(since: u64, dash: &str, colon: &str) -> String {
     let (days, seconds) = (since / 86400, since % 86400);
-    // Years that begin in March end with the day that not all have.
+    // Counted from March, so that a leap day is the last of its year.
     let shifted = days + 719_468;
     let (era, day) = (shifted / 146_097, shifted % 146_097);
     let year = (day - day / 1460 + day / 36524 - day / 146_096) / 365;

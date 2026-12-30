@@ -87,7 +87,7 @@ impl Reader {
         self.doubled += u32::from(stalled && !self.stalled);
         self.stalled = stalled;
         if taken == 0 {
-            // While it waits it is the swarm that is slow.
+            // A reader that waits for data is held up by the swarm, not paused.
             *still = if self.waiting.is_some() {
                 0
             } else {
