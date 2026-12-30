@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::io::{self, IoSlice, IoSliceMut};
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -18,15 +18,33 @@ use tsr_wire::peer::Handshake;
 pub const PLAIN: u8 = 1;
 pub const RC4: u8 = 2;
 
+/// A port of an address in both protocols. The engine calls over both: at one that is not taken
+/// the stand of another test may answer, which has the same film.
+pub async fn port(address: impl Into<IpAddr>) -> (TcpSocket, UdpSocket) {
+    let address = address.into();
+    loop {
+        let tcp = TcpSocket::new_v4().unwrap();
+        tcp.bind((address, 0).into()).unwrap();
+        // Windows keeps some ports from one protocol and not from the other.
+        if let Ok(udp) = UdpSocket::bind(tcp.local_addr().unwrap()).await {
+            return (tcp, udp);
+        }
+    }
+}
+
 /// Takes encrypted handshakes, chooses this method and counts the connections it hung up on.
-pub fn encrypted(peer: SocketAddr, hash: [u8; 20], method: u8) -> (SocketAddr, Rc<Cell<usize>>) {
-    let listener = tight();
-    listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let listener = listener.listen(16).unwrap();
+pub async fn encrypted(
+    peer: SocketAddr,
+    hash: [u8; 20],
+    method: u8,
+) -> (SocketAddr, Rc<Cell<usize>>) {
+    let (socket, taken) = port(Ipv4Addr::LOCALHOST).await;
+    let listener = tight(socket).listen(16).unwrap();
     let address = listener.local_addr().unwrap();
     let refused = Rc::new(Cell::new(0));
     let count = Rc::clone(&refused);
     spawn_local(async move {
+        let _taken = taken;
         loop {
             let (stream, _) = listener.accept().await.unwrap();
             let count = Rc::clone(&count);
@@ -41,8 +59,7 @@ pub fn encrypted(peer: SocketAddr, hash: [u8; 20], method: u8) -> (SocketAddr, R
 }
 
 /// A socket that does not hide it when the other side reads nothing.
-fn tight() -> TcpSocket {
-    let socket = TcpSocket::new_v4().unwrap();
+fn tight(socket: TcpSocket) -> TcpSocket {
     socket.set_recv_buffer_size(1 << 16).unwrap();
     socket.set_send_buffer_size(1 << 16).unwrap();
     socket
@@ -96,7 +113,7 @@ async fn decrypt(
     }
     assert_eq!(input.len(), whole, "more was sent before the choice");
     receive.apply(&mut input[14..]);
-    let mut to = tight().connect(peer).await?;
+    let mut to = tight(TcpSocket::new_v4()?).connect(peer).await?;
     to.write_all(&input[16 + pad..]).await?;
     let mut answer = [&[0; 11][..], &[method, 0, 5], &[9; 5]].concat();
     send.apply(&mut answer);
@@ -128,13 +145,13 @@ async fn pump(
 
 /// Takes connections over uTP, one at a time.
 pub async fn utp(peer: SocketAddr) -> SocketAddr {
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    utp_at(socket, peer)
+    utp_at(port(Ipv4Addr::LOCALHOST).await, peer)
 }
 
-pub fn utp_at(socket: UdpSocket, peer: SocketAddr) -> SocketAddr {
+pub fn utp_at((taken, socket): (TcpSocket, UdpSocket), peer: SocketAddr) -> SocketAddr {
     let address = socket.local_addr().unwrap();
     spawn_local(async move {
+        let _taken = taken;
         let mut datagram = vec![0; 1 << 16];
         let (mut length, mut from) = socket.recv_from(&mut datagram).await.unwrap();
         loop {
@@ -210,10 +227,11 @@ pub async fn calls(us: SocketAddr, peer: SocketAddr, hash: [u8; 20], encrypted: 
     // The seed takes the first word for itself, and what it says then is what we say here.
     to.write_all(&hello.encode()).await.unwrap();
     to.read_exact(&mut [0; Handshake::LEN]).await.unwrap();
-    let socket = UdpSocket::bind((peer.ip(), 0)).await.unwrap();
+    let (taken, socket) = port(peer.ip()).await;
     let endpoint = Endpoint::new(socket, 1 << 20);
     let stream = endpoint.connect(us).await.unwrap();
     spawn_local(async move {
+        let _taken = taken;
         let mut input = Vec::new();
         let mut cipher = None;
         if encrypted {

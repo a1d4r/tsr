@@ -5,7 +5,7 @@ mod fronts;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io::{self, IoSlice, IoSliceMut};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::ops::Range;
 use std::panic;
 use std::pin::pin;
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use sha1::{Digest, Sha1};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::runtime::{Builder, LocalOptions};
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
@@ -140,16 +140,22 @@ struct Manner {
 
 /// Starts a peer that has all of the film. It counts the connections it understands.
 async fn seed(film: &Rc<[u8]>, manner: Manner) -> (SocketAddr, Rc<Cell<usize>>) {
-    seed_at("127.0.0.1:0", film, manner).await
+    seed_at(Ipv4Addr::LOCALHOST, film, manner).await
 }
 
-async fn seed_at(address: &str, film: &Rc<[u8]>, manner: Manner) -> (SocketAddr, Rc<Cell<usize>>) {
-    let listener = TcpListener::bind(address).await.unwrap();
+async fn seed_at(
+    address: Ipv4Addr,
+    film: &Rc<[u8]>,
+    manner: Manner,
+) -> (SocketAddr, Rc<Cell<usize>>) {
+    let (socket, taken) = fronts::port(address).await;
+    let listener = socket.listen(1024).unwrap();
     let address = listener.local_addr().unwrap();
     let film = Rc::clone(film);
     let count = Rc::new(Cell::new(0));
     let connections = Rc::clone(&count);
     spawn_local(async move {
+        let _taken = taken;
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             let (film, connections) = (Rc::clone(&film), Rc::clone(&connections));
@@ -534,10 +540,12 @@ fn hostile_messages_end_only_their_connection() {
         ];
         let still = Rc::new(RefCell::new(vec![true; hostile.len()]));
         for (at, bytes) in hostile.into_iter().enumerate() {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (socket, taken) = fronts::port(Ipv4Addr::LOCALHOST).await;
+            let listener = socket.listen(16).unwrap();
             engine.add_peers(&hash, [listener.local_addr().unwrap()]);
             let still = Rc::clone(&still);
             spawn_local(async move {
+                let _taken = taken;
                 let mut stream = accept(&listener).await;
                 let _ = stream.write_all(&bytes).await;
                 while stream
@@ -750,7 +758,7 @@ fn a_liar_has_no_other_port_to_come_back_from() {
         };
         let mut ports = Vec::new();
         for _ in 0..4 {
-            ports.push(seed_at("127.0.0.2:0", &film, manner).await.0);
+            ports.push(seed_at(Ipv4Addr::new(127, 0, 0, 2), &film, manner).await.0);
         }
         let status = || engine.status(&hash).unwrap().peers;
         engine.add_peers(&hash, ports[..3].to_vec());
@@ -986,7 +994,7 @@ fn peers_are_reached_whatever_they_speak() {
             let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
             let (mut peer, mut refused) = (seed(&film, Manner::default()).await.0, None);
             if let Some(method) = method {
-                let (front, count) = fronts::encrypted(peer, hash, method);
+                let (front, count) = fronts::encrypted(peer, hash, method).await;
                 (peer, refused) = (front, Some(count));
             }
             if utp {
@@ -1012,13 +1020,8 @@ fn a_peer_is_not_greeted_over_two_ways_at_once() {
     run(async {
         let engine = engine(8 * PIECE);
         let hash = engine.add(Source::File(&torrent(&film(), ""))).unwrap();
-        // Windows keeps some ports from one protocol and not from the other.
-        let (listener, socket) = loop {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            if let Ok(socket) = UdpSocket::bind(listener.local_addr().unwrap()).await {
-                break (listener, socket);
-            }
-        };
+        let (listener, socket) = fronts::port(Ipv4Addr::LOCALHOST).await;
+        let listener = listener.listen(16).unwrap();
         let address = listener.local_addr().unwrap();
         let endpoint = Endpoint::new(socket, 1 << 20);
         let mut incoming = endpoint.listen();
@@ -1057,6 +1060,9 @@ fn peers_tell_of_others() {
                 ..Manner::default()
             };
             swarm(&film, &engine, &hash, &[manner]).await;
+            while !private && connections.get() == 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
             assert_eq!(connections.get(), usize::from(!private));
         }
     });
@@ -1094,7 +1100,7 @@ fn a_peer_about_to_call_us_is_offered_encryption() {
             let engine = engine(8 * PIECE);
             let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
             let mut friend = Leech::meet(&engine, hash, None, 1 << 20).await;
-            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let (taken, socket) = fronts::port(Ipv4Addr::LOCALHOST).await;
             let address = socket.local_addr().unwrap();
             engine.add_peers(&hash, [address]);
             while engine.status(&hash).unwrap().peers.connecting > 0 {
@@ -1106,10 +1112,10 @@ fn a_peer_about_to_call_us_is_offered_encryption() {
             let (mut peer, connections) = seed(&film, Manner::default()).await;
             let mut refused = None;
             if secret {
-                let (front, count) = fronts::encrypted(peer, hash, fronts::RC4);
+                let (front, count) = fronts::encrypted(peer, hash, fronts::RC4).await;
                 (peer, refused) = (front, Some(count));
             }
-            fronts::utp_at(socket, peer);
+            fronts::utp_at((taken, socket), peer);
             let port = address.port().to_be_bytes();
             let payload = &[&[1, 0, 127, 0, 0, 1][..], &port].concat();
             let id = UT_HOLEPUNCH;
@@ -1213,11 +1219,16 @@ fn a_peer_waits_for_those_that_say_nothing() {
 /// Two sockets that datagrams between `one` and `other` go through, as behind two routers: at the
 /// first `one` sees the other, at the second `other` sees the first.
 async fn relay(one: SocketAddr, other: SocketAddr, delay: Duration) -> [SocketAddr; 2] {
-    let near = Rc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-    let far = Rc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let (near_taken, near) = fronts::port(Ipv4Addr::LOCALHOST).await;
+    let (far_taken, far) = fronts::port(Ipv4Addr::LOCALHOST).await;
+    let (near, far) = (Rc::new(near), Rc::new(far));
     let addresses = [&near, &far].map(|socket| socket.local_addr().unwrap());
-    for (from, to, at) in [(Rc::clone(&near), Rc::clone(&far), other), (far, near, one)] {
+    for (from, to, at, taken) in [
+        (Rc::clone(&near), Rc::clone(&far), other, near_taken),
+        (far, near, one, far_taken),
+    ] {
         spawn_local(async move {
+            let _taken = taken;
             let mut buffer = vec![0; 65536];
             loop {
                 let (length, _) = from.recv_from(&mut buffer).await.unwrap();
@@ -1427,13 +1438,12 @@ const LOST: u8 = 77;
 impl Leech {
     /// Waits for the engine to connect, over a front if there is one.
     async fn meet(engine: &Engine, hash: InfoHash, method: Option<u8>, buffer: u32) -> Leech {
-        let socket = TcpSocket::new_v4().unwrap();
+        let (socket, _taken) = fronts::port(Ipv4Addr::LOCALHOST).await;
         socket.set_recv_buffer_size(buffer).unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let listener = socket.listen(1).unwrap();
         let mut address = listener.local_addr().unwrap();
         if let Some(method) = method {
-            address = fronts::encrypted(address, hash, method).0;
+            address = fronts::encrypted(address, hash, method).await.0;
         }
         engine.add_peers(&hash, [address]);
         Leech::greet(accept(&listener).await)
@@ -1811,12 +1821,12 @@ fn nothing_is_said_in_the_open_when_all_is_to_be_encrypted() {
         assert_eq!(connected(), 0);
 
         let peer = seed(&film, Manner::default()).await.0;
-        let (half, _) = fronts::encrypted(peer, hash, fronts::PLAIN);
+        let (half, _) = fronts::encrypted(peer, hash, fronts::PLAIN).await;
         engine.add_peers(&hash, [half]);
         sleep(Duration::from_millis(300)).await;
         assert_eq!(connected(), 0, "one takes only the handshake encrypted");
 
-        let (whole, refused) = fronts::encrypted(peer, hash, fronts::RC4);
+        let (whole, refused) = fronts::encrypted(peer, hash, fronts::RC4).await;
         engine.add_peers(&hash, [whole, fronts::utp(whole).await]);
         let mut reader = open(&engine, &hash, 0..LENGTH).await;
         read(&mut reader, &film, 0, LENGTH).await.unwrap();
@@ -1832,7 +1842,7 @@ fn nothing_is_encrypted_when_that_is_turned_off() {
         let (hash, us) = at_tracker(&engine, &film).await;
         let connected = || engine.status(&hash).unwrap().peers.connected;
         let peer = seed(&film, Manner::default()).await.0;
-        let (secret, refused) = fronts::encrypted(peer, hash, fronts::RC4);
+        let (secret, refused) = fronts::encrypted(peer, hash, fronts::RC4).await;
         engine.add_peers(&hash, [secret]);
         while connected() == 0 {
             sleep(Duration::from_millis(10)).await;
@@ -1845,7 +1855,7 @@ fn nothing_is_encrypted_when_that_is_turned_off() {
         assert_eq!(connected(), 0);
 
         fronts::calls(us, peer, hash, true).await;
-        let (secret, tried) = fronts::encrypted(peer, hash, fronts::RC4);
+        let (secret, tried) = fronts::encrypted(peer, hash, fronts::RC4).await;
         engine.add_peers(&hash, [secret]);
         while tried.get() == 0 {
             sleep(Duration::from_millis(10)).await;
@@ -1866,9 +1876,8 @@ fn a_peer_that_does_not_read_is_left() {
         let film = film();
         let engine = engine(8 * PIECE);
         let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
-        let socket = TcpSocket::new_v4().unwrap();
+        let (socket, _taken) = fronts::port(Ipv4Addr::LOCALHOST).await;
         socket.set_recv_buffer_size(4096).unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let listener = socket.listen(1).unwrap();
         engine.add_peers(&hash, [listener.local_addr().unwrap()]);
         let _reader = open(&engine, &hash, 0..LENGTH).await;
