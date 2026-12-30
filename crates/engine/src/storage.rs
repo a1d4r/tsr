@@ -44,8 +44,6 @@ const READ: u64 = 256 << 10;
 /// S3 takes no smaller parts of a file, but for the last, and no more of them.
 const MIN_PART: u64 = 5 << 20;
 const MAX_PARTS: u64 = 10_000;
-/// How often reading goes on where it was cut off, with nothing read in between. The pauses grow.
-const ATTEMPTS: u32 = 5;
 /// How long S3 may take to give the next part to a reader, and how long to try again for: a player
 /// waits meanwhile.
 const ANSWER: Duration = Duration::from_secs(15);
@@ -1133,15 +1131,16 @@ impl Storage {
                         break;
                     }
                     Err(error)
-                        if error.kind() == ErrorKind::NotFound
-                            || failed == ATTEMPTS
-                            || since.elapsed() >= GIVE_UP =>
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::NotFound | ErrorKind::PermissionDenied
+                        ) || since.elapsed() >= GIVE_UP =>
                     {
                         return Err(error);
                     }
                     Err(_) => {
                         sleep(Duration::from_millis(250 << failed)).await;
-                        failed += 1;
+                        failed = (failed + 1).min(4);
                     }
                 }
             }

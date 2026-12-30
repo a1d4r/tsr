@@ -17,7 +17,7 @@ use tsr_wire::link::decode;
 use tsr_wire::torrent::{File, Info};
 use tsr_wire::xml;
 
-use super::{Account, Bucket, Delete, Keys, Layout, Place, Record, Storage};
+use super::{ANSWER, Account, Bucket, Delete, GIVE_UP, Keys, Layout, Place, Record, Storage};
 use crate::{Config, Engine, Limits, Source};
 
 const MIB: u64 = 1 << 20;
@@ -31,6 +31,8 @@ struct Stand {
     cut: Cell<Option<usize>>,
     /// What begins so gets no answer.
     silent: Cell<Option<&'static str>>,
+    /// Hangs up on whoever comes.
+    fails: Cell<bool>,
 }
 
 impl Stand {
@@ -54,6 +56,9 @@ impl Stand {
     }
 
     async fn answer(self: Rc<Self>, stream: TcpStream) {
+        if self.fails.get() {
+            return;
+        }
         let mut stream = BufReader::new(stream);
         let mut lines = Vec::new();
         loop {
@@ -450,6 +455,45 @@ async fn new_settings_end_a_wait() {
         assert_eq!(stand.asked.borrow().len(), 1);
         engine.remove(&hash);
         let _ = fs::remove_file(notes);
+    };
+    LocalSet::new().run_until(test).await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_player_outlasts_a_short_outage_and_does_not_wait_long_for_more() {
+    let test = async {
+        let (stand, place) = Stand::listen().await;
+        let (info, film) = torrent(1 << 20, &[("a", MIB)]);
+        let source =
+            |bytes: Range<u64>| Some(film[bytes.start as usize..bytes.end as usize].to_vec());
+        let notes = notes("s3-player");
+        let (account, storage) = open(&place, &notes);
+        let (layout, ..) = storage.prepare(&info, &[0; 20]).await.unwrap();
+        assert!(storage.write(&layout, 0, source).await.unwrap());
+
+        stand.fails.set(true);
+        let start = Instant::now();
+        let outage = async {
+            sleep(Duration::from_secs(20)).await;
+            stand.fails.set(false);
+        };
+        let (all, ()) = tokio::join!(read(&storage, &layout, 0..MIB), outage);
+        assert!(all.unwrap() == film);
+        assert!(start.elapsed().as_secs() < 25, "{:?}", start.elapsed());
+
+        stand.silent.set(Some("GET"));
+        let start = Instant::now();
+        let error = read(&storage, &layout, 0..MIB).await.unwrap_err();
+        assert!(error.to_string().ends_with(": no answer"), "{error}");
+        let waited = start.elapsed();
+        assert!(waited >= GIVE_UP && waited < GIVE_UP + ANSWER, "{waited:?}");
+
+        stand.silent.set(None);
+        account.set_keys(keys("wrong"));
+        let start = Instant::now();
+        assert!(read(&storage, &layout, 0..MIB).await.is_err());
+        assert_eq!(start.elapsed().as_secs(), 0);
+        fs::remove_file(notes).unwrap();
     };
     LocalSet::new().run_until(test).await;
 }

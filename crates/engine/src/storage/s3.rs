@@ -155,6 +155,7 @@ async fn body(reader: Reader, head: &Response) -> io::Result<String> {
 /// What a server says is wrong.
 fn failure(status: u16, answer: &str) -> io::Error {
     let kind = match status {
+        403 => ErrorKind::PermissionDenied,
         404 => ErrorKind::NotFound,
         _ => ErrorKind::Other,
     };
