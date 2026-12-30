@@ -30,13 +30,14 @@ function leaving(event: BeforeUnloadEvent): void {
   }
 }
 
-function moved(): void {
-  setRoute(parse(location.hash));
-}
-
 export function App(): JSX.Element {
   const [settings, setSettings] = createSignal(false);
   let main: HTMLElement | undefined;
+
+  const moved = (): void => {
+    setRoute(parse(location.hash));
+    setSettings(false);
+  };
 
   onSettled(() => {
     window.addEventListener("hashchange", moved);

@@ -15,6 +15,8 @@ export function parse(address: string): Route {
 
 export const [route, setRoute] = createSignal<Route>(parse(globalThis.location?.hash ?? ""));
 
+/** Goes on by itself: `hashchange` is left for the reader, who closes the settings by it. */
 export function go(href: string): void {
-  location.hash = href;
+  history.pushState(null, "", href);
+  setRoute(parse(href));
 }
