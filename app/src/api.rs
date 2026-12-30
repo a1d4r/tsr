@@ -20,10 +20,10 @@ use crate::access::{self, Accounts};
 use crate::apply::{self, Doors};
 use crate::config::{Config, Failure};
 use crate::files::{self, Files};
+use crate::http::{Connection, Head};
 use crate::library::{Details, Library};
 use crate::listen::Connections;
 use crate::page::Page;
-use crate::server::{Connection, Head};
 use crate::settings::{self, Invalid, KEYS, Settings};
 use crate::{memory, playlist, preload, status, viewed};
 

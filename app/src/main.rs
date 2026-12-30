@@ -6,6 +6,7 @@ mod config;
 mod contract;
 mod file;
 mod files;
+mod http;
 mod library;
 mod listen;
 mod memory;

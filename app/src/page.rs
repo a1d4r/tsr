@@ -6,7 +6,7 @@ use rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256;
 use tsr_wire::head::Request;
 
 use crate::access::base64;
-use crate::server::{Connection, Head};
+use crate::http::{Connection, Head};
 
 const PAGE: &str = include_str!("../ui/dist/index.html");
 

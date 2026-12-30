@@ -21,7 +21,7 @@ use tsr_engine::fetch::cryptography;
 
 use crate::api::App;
 use crate::file;
-use crate::server::{Connection, HEAD};
+use crate::http::{Connection, HEAD};
 use crate::socket::Socket;
 
 /// A player has two or three connections, a page of Lampa a few more.
