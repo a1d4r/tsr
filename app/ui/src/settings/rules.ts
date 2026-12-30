@@ -82,7 +82,7 @@ export function mistakes(now: Read): Mistakes {
 type Page = { protocol: string; hostname: string };
 
 /** Whether the page is open on the computer of the server. */
-const isNear = ({ hostname }: Page): boolean => hostname === "localhost" || isLoopback(`${hostname}:`);
+export const isNear = ({ hostname }: Page): boolean => hostname === "localhost" || isLoopback(`${hostname}:`);
 
 /**
  * Where the page is once the server listens at these addresses; nothing if that is out of its reach.
