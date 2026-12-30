@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind, IoSlice, Write};
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
-use tokio::io::{AsyncRead, AsyncWriteExt, Interest, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, Interest, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::server::TlsStream;
 use tsr_wire::head::MAX_HEAD;
@@ -84,6 +84,12 @@ impl Socket {
     }
 
     fn poll_gone(&mut self, cx: &mut Context<'_>) -> Poll<io::Error> {
+        // What was encrypted ahead goes out while there is nothing more to give.
+        if let Stream::Secret(stream) = &mut self.stream
+            && let Poll::Ready(Err(error)) = Pin::new(stream).poll_flush(cx)
+        {
+            return Poll::Ready(error);
+        }
         while self.buffer.len() < MAX_HEAD {
             match ready!(self.poll_read(cx)) {
                 Ok(0) => return Poll::Ready(ErrorKind::ConnectionAborted.into()),
@@ -169,4 +175,64 @@ fn send(stream: &TcpStream, parts: &[IoSlice<'_>]) -> io::Result<usize> {
         let _ = stream.try_io(Interest::WRITABLE, full);
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, ServerName};
+    use rustls::{ClientConfig, RootCertStore};
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+    use tokio::time::timeout;
+    use tokio_rustls::TlsConnector;
+    use tsr_engine::fetch::cryptography;
+
+    use super::*;
+    use crate::server::acceptor;
+    use crate::stand::run;
+
+    /// Peers may give nothing for a while, and a player needs all there is until then.
+    #[test]
+    fn nothing_is_held_back_while_there_is_no_more() {
+        run(async {
+            let pem = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/localhost.pem");
+            let pem = Path::new(pem);
+            let mut roots = RootCertStore::empty();
+            roots
+                .add(CertificateDer::from_pem_file(pem).unwrap())
+                .unwrap();
+            let config = ClientConfig::builder_with_provider(cryptography())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let connector = TlsConnector::from(Arc::new(config));
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).await;
+            let (server, _) = listener.accept().await.unwrap();
+            let name = ServerName::try_from("localhost").unwrap();
+            let acceptor = acceptor(pem, pem).unwrap();
+            let (server, client) = tokio::join!(
+                acceptor.accept(server),
+                connector.connect(name, client.unwrap())
+            );
+            let (mut server, mut client) = (Socket::secret(server.unwrap()), client.unwrap());
+            let part = vec![1; 64 << 10];
+            let mut given = 0;
+            while let Ok(count) = server.give(&[IoSlice::new(&part)]) {
+                given += count;
+            }
+            let mut got = vec![0; given];
+            let read = timeout(Duration::from_secs(5), client.read_exact(&mut got));
+            tokio::select! {
+                error = server.gone() => panic!("{error}"),
+                read = read => read.expect("the rest is held back").unwrap(),
+            };
+        });
+    }
 }
