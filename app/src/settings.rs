@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::path::{self, Path, PathBuf};
 use std::time::Duration;
 
+use tsr_engine::log::Level;
 use tsr_engine::{Bucket, Keys, Limits, Mode, Time};
 use tsr_wire::authority;
 use tsr_wire::json::Value;
@@ -58,6 +59,8 @@ enum Kind {
     Switch,
     /// `off`, `auto` or `on`.
     Mode,
+    /// `warn`, `info` or `debug`.
+    Level,
     Folder,
     Endpoint,
     Bucket,
@@ -74,7 +77,7 @@ const fn key(name: &'static str, kind: Kind) -> Key {
     Key { name, kind }
 }
 
-pub const KEYS: [Key; 30] = [
+pub const KEYS: [Key; 31] = [
     key("listen", Kind::Address),
     key("listen_tls", Kind::Address),
     key("cert", Kind::File),
@@ -114,6 +117,7 @@ pub const KEYS: [Key; 30] = [
     key("s3_prefix", Kind::Text),
     key("s3_access_key", Kind::Text),
     key("s3_secret_key", Kind::Secret),
+    key("log", Kind::Level),
 ];
 
 /// Where a program downloads to when nobody has said.
@@ -170,6 +174,7 @@ impl Key {
             "disconnect_timeout" => 30.into(),
             "no_auth" | "by_time" => Value::Bool(false),
             "encryption" | "ipv6" => "auto".into(),
+            "log" => "info".into(),
             "dht" | "pex" | "utp" => Value::Bool(true),
             "downloads" => {
                 let program = std::env::current_exe().unwrap_or_default();
@@ -212,6 +217,7 @@ impl Key {
                 Value::Array(list.iter().map(|url| url.as_str().into()).collect())
             }
             Kind::Mode
+            | Kind::Level
             | Kind::Address
             | Kind::File
             | Kind::Account
@@ -266,6 +272,8 @@ impl Key {
             (Kind::Switch, _) => "true or false".to_string(),
             (Kind::Mode, Value::String(text)) if mode(text).is_some() => return Ok(()),
             (Kind::Mode, _) => "off, auto or on".to_string(),
+            (Kind::Level, Value::String(text)) if level(text).is_some() => return Ok(()),
+            (Kind::Level, _) => "warn, info or debug".to_string(),
             (Kind::Number(min, max), Value::Number(text))
                 if text
                     .parse::<u64>()
@@ -296,6 +304,15 @@ fn mode(text: &str) -> Option<Mode> {
         "off" => Some(Mode::Never),
         "auto" => Some(Mode::Auto),
         "on" => Some(Mode::Always),
+        _ => None,
+    }
+}
+
+fn level(text: &str) -> Option<Level> {
+    match text {
+        "warn" => Some(Level::Warn),
+        "info" => Some(Level::Info),
+        "debug" => Some(Level::Debug),
         _ => None,
     }
 }
@@ -375,6 +392,7 @@ pub struct Settings {
     pub s3: Option<Bucket>,
     s3_access_key: String,
     s3_secret_key: String,
+    pub log: Level,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -491,6 +509,7 @@ impl Settings {
             s3,
             s3_access_key: owned("s3_access_key"),
             s3_secret_key: owned("s3_secret_key"),
+            log: text("log").and_then(level).unwrap_or(Level::Info),
         })
     }
 

@@ -57,6 +57,8 @@ Usage: tsr [OPTIONS]
                              processes
   --dir PATH                 where to keep the torrents saved, ./torrents by default
   --config FILE              the settings, config.json in that directory by default
+  --log warn|info|debug      what the log tells: warn is what is amiss; info, the default, also
+                             what the server does; debug also why trackers cannot be asked
   --allow-loopback           peers and trackers may be on this machine, for tests
   --version                  print the version
   --help                     print this help

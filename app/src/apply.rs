@@ -8,7 +8,7 @@ use std::rc::Rc;
 use tokio::net::TcpListener;
 use tokio::task::{AbortHandle, spawn_local};
 use tokio_rustls::TlsAcceptor;
-use tsr_engine::Keys;
+use tsr_engine::{Keys, log};
 
 use crate::access::Accounts;
 use crate::api::App;
@@ -133,6 +133,7 @@ fn unless_kept<T>(read: Result<T, Invalid>, asked: bool) -> Result<Option<T>, In
 
 /// Without a pause in it, so that no request sees some settings changed and others not.
 pub fn apply(app: &Rc<App>, settings: &Settings, ready: Ready) {
+    log::set_level(settings.log);
     if let Some(accounts) = ready.accounts {
         // Whoever has a password may have a server of torrent files at home.
         app.library.set_private(accounts.required());

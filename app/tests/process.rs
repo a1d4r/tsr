@@ -234,6 +234,39 @@ mod running {
         assert!(asked.elapsed() < Duration::from_secs(2), "nothing is open");
     }
 
+    #[test]
+    fn the_log_tells_as_much_as_it_is_asked_to() {
+        let directory = Directory::new("log");
+        let (address, nobody) = (free(), free());
+        let listen = address.to_string();
+        let variables = [("TSR_LISTEN", listen.as_str()), ("TSR_LOG", "warn")];
+        let mut server = Running::start(&directory.0, &[], &variables);
+        let start = Instant::now();
+        while TcpStream::connect(address).is_err() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let level = |level: &str| {
+            let body = format!(r#"{{"log":"{level}"}}"#);
+            ask(address, "PUT /api/settings", &body)
+        };
+        let answer = level("all");
+        assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+        assert!(answer.contains(r#""key":"log""#), "{answer}");
+        assert!(level("debug").starts_with("HTTP/1.1 200"));
+        let hash = "ab".repeat(20);
+        let link = format!("magnet:?xt=urn:btih:{hash}&tr=http://{nobody}/announce");
+        let body = format!(r#"{{"action":"add","link":"{link}"}}"#);
+        ask(address, "POST /torrents", &body);
+        let mut line = String::new();
+        server.1.read_line(&mut line).unwrap();
+        // The first line of all: that it serves was not for this log.
+        assert!(
+            line.contains(&format!(" debug tracker {}: ", nobody.ip())),
+            "{line}"
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_directory_that_nothing_can_be_kept_in_is_named() {
