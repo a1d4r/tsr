@@ -563,8 +563,12 @@ pub const TORRSERVER: [&str; 12] = [
 
 /// What to change for the settings of TorrServer to become `sets`, `now` being what they are.
 /// Clients send all of them back: one that is the same was not touched. Like there, numbers out
-/// of bounds become the nearest good ones.
-pub fn from_torrserver(sets: &Value, now: &Value) -> Result<Vec<(String, Value)>, Invalid> {
+/// of bounds become the nearest good ones, `most` MiB being that of the cache.
+pub fn from_torrserver(
+    sets: &Value,
+    now: &Value,
+    most: u64,
+) -> Result<Vec<(String, Value)>, Invalid> {
     let given = |name: &str| sets.get(name).filter(|value| **value != Value::Null);
     let changed = |name: &str| given(name).is_some_and(|value| Some(value) != now.get(name));
     let either = |name: &str| given(name).or_else(|| now.get(name));
@@ -585,8 +589,9 @@ pub fn from_torrserver(sets: &Value, now: &Value) -> Result<Vec<(String, Value)>
     };
     let mut changes = Vec::new();
     let mut change = |name: &str, value: Value| changes.push((name.to_string(), value));
-    let cache = (number("CacheSize")? >> 20).clamp(MIN_CACHE, MAX_CACHE);
+    let mut cache = number("CacheSize")? >> 20;
     if changed("CacheSize") {
+        cache = cache.clamp(MIN_CACHE, most.clamp(MIN_CACHE, MAX_CACHE));
         change("cache", cache.into());
     }
     if changed("PreloadCache") {

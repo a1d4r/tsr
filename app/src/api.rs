@@ -23,8 +23,8 @@ use crate::files::{self, Files};
 use crate::library::{Details, Library};
 use crate::page::Page;
 use crate::server::{Connection, Connections, Head};
-use crate::settings::{self, Invalid, KEYS};
-use crate::{playlist, preload, status, viewed};
+use crate::settings::{self, Invalid, KEYS, Settings};
+use crate::{memory, playlist, preload, status, viewed};
 
 /// A form with a torrent file of the largest size, and the rest of the form.
 const MAX_FORM: u64 = torrent::MAX_SIZE as u64 + (1 << 20);
@@ -121,6 +121,7 @@ impl App {
                     || self.config.is_changed(&draft, name)
             })
         };
+        self.check(changes, draft.settings())?;
         let ready = apply::prepare(draft.settings(), asked, &self.doors.borrow())?;
         self.config.save(&mut draft).await?;
         // Those of a file edited by hand are among them.
@@ -138,6 +139,20 @@ impl App {
             tsr_engine::info!("settings changed: {named}");
         }
         apply::apply(self, &self.config.settings(), ready);
+        Ok(())
+    }
+
+    /// What a start puts up with, for the sake of servers that run, but no change is to bring about.
+    fn check(&self, changes: &[(String, Value)], new: &Settings) -> Result<(), Invalid> {
+        let mut set = changes.iter().filter(|(_, value)| *value != Value::Null);
+        let most = memory::most_cache();
+        if set.any(|(name, _)| name == "cache")
+            && new.cache > self.config.settings().cache
+            && new.cache > most
+        {
+            let text = format!("there is memory for {} MiB at most", most >> 20);
+            return Err(Invalid::new("cache", text));
+        }
         Ok(())
     }
 
@@ -461,7 +476,9 @@ async fn settings(
     }
     let changes = match action.as_str() {
         "set" => match body.get("sets") {
-            Some(sets @ Value::Object(_)) => settings::from_torrserver(sets, &now),
+            Some(sets @ Value::Object(_)) => {
+                settings::from_torrserver(sets, &now, memory::most_cache() >> 20)
+            }
             _ => return refuse(400, "sets is empty"),
         },
         "def" => {
@@ -1681,6 +1698,7 @@ mod tests {
                 (r#"{"s3_secret_key":"@/dev/zero"}"#, "s3_secret_key"),
                 (r#"{"listen":"192.0.2.1:4001","no_auth":true}"#, "listen"),
                 (r#"{"download_limit":0}"#, "download_limit"),
+                (r#"{"cache":1073741824}"#, "cache"),
             ] {
                 let (head, body) = server.ask(put(change)).await;
                 assert!(head.starts_with("HTTP/1.1 400 "), "{change}: {head}");
@@ -1731,6 +1749,10 @@ mod tests {
             assert_eq!(settings.preload, settings.cache);
             let now = status::settings(&settings);
             assert_eq!(number(&now, "PreloadCache"), 100);
+            let body = r#"{"action":"set","sets":{"CacheSize":1125899906842624}}"#;
+            command(&server, "/settings", body).await;
+            let most = memory::most_cache() >> 20 << 20;
+            assert_eq!(server.app.config.settings().cache, most);
             command(&server, "/settings", r#"{"action":"def"}"#).await;
             assert!(server.app.config.settings().utp);
             let kept = std::fs::read_to_string(&file).unwrap();

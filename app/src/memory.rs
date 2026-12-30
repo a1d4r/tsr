@@ -1,5 +1,13 @@
 //! How much memory there is for the server.
 
+/// For all but the cache: a server that may take less than both together gets killed.
+const REST: u64 = 64 << 20;
+
+/// The most the cache may be made while the server runs, in bytes.
+pub fn most_cache() -> u64 {
+    total().map_or(u64::MAX, |total| total.saturating_sub(REST))
+}
+
 /// In bytes: all of the machine's, or what the server's cgroup may take if that is less.
 #[cfg(target_os = "linux")]
 pub fn total() -> Option<u64> {
