@@ -100,7 +100,11 @@ const CAUSES: ReadonlyArray<[RegExp, string, string]> = [
     " is gone: is its disk mounted? To download it again, remove the torrent and add it anew",
   ],
   [/^status (\d+)$/, "сайт ответил ошибкой $1", "the site answered with error $1"],
-  [/^not a torrent file$/, "это не файл .torrent; возможно, сайт просит войти", "not a .torrent file; the site may want you to sign in"],
+  [
+    /^not a torrent file$/,
+    "это не файл .torrent. Если это ссылка, сайт, возможно, просит войти",
+    "not a .torrent file. If it is a link, the site may want you to sign in",
+  ],
 ];
 
 export const told = (text: string): string =>
