@@ -26,15 +26,20 @@ fn count(members: &mut Members, name: &str, value: u64) {
 }
 
 /// What can be told of a torrent without counting its pieces. `None` if it is not known.
-pub fn torrent(library: &Library, hash: &InfoHash, status: Option<&Status>) -> Option<Value> {
-    describe(library, hash, status, 0).map(Value::Object)
+pub fn torrent(
+    library: &Library,
+    hash: &InfoHash,
+    status: Option<&Status>,
+    brief: bool,
+) -> Option<Value> {
+    describe(library, hash, status, 0, brief).map(Value::Object)
 }
 
-/// Everything about a torrent. Keeps an open torrent open.
-pub fn full(library: &Library, hash: &InfoHash) -> Option<Value> {
+/// Everything about a torrent, or if `brief` all but its files. Keeps an open torrent open.
+pub fn full(library: &Library, hash: &InfoHash, brief: bool) -> Option<Value> {
     let status = library.engine.status(hash);
     let filled = library.engine.cache(hash).map_or(0, |cache| cache.filled);
-    describe(library, hash, status.as_ref(), filled).map(Value::Object)
+    describe(library, hash, status.as_ref(), filled, brief).map(Value::Object)
 }
 
 fn describe(
@@ -42,8 +47,10 @@ fn describe(
     hash: &InfoHash,
     status: Option<&Status>,
     filled: u64,
+    brief: bool,
 ) -> Option<Members> {
     let open = status.filter(|status| status.open);
+    // This is how the length of a magnet link becomes known, so it is not left out.
     let files = open
         .and_then(|status| status.info.as_ref())
         .and_then(|info| library.files(hash, info));
@@ -54,7 +61,7 @@ fn describe(
             member("category", details.category.as_str()),
             member("poster", details.poster.as_str()),
         ];
-        if !details.data.is_empty() {
+        if !brief && !details.data.is_empty() {
             members.push(member("data", details.data.as_str()));
         }
         members.push(member("timestamp", entry.added));
@@ -129,7 +136,7 @@ fn describe(
                 members.push(member("storage_error", error.as_str()));
             }
         }
-        if let Some(files) = files {
+        if let Some(files) = files.filter(|_| !brief) {
             members.push(("file_stats".to_string(), files.list()));
         }
         members
@@ -137,9 +144,9 @@ fn describe(
 }
 
 /// What of a torrent is in the cache. Nothing while it is closed or its files are not known.
-pub fn cache(library: &Library, hash: &InfoHash) -> Value {
-    let info = library.engine.status(hash).filter(|status| status.open);
-    let Some(info) = info.and_then(|status| status.info) else {
+pub fn cache(library: &Library, hash: &InfoHash, brief: bool) -> Value {
+    let status = library.engine.status(hash).filter(|status| status.open);
+    let Some(info) = status.as_ref().and_then(|status| status.info.clone()) else {
         return Value::Object(Vec::new());
     };
     let Some(cache) = library.engine.cache(hash) else {
@@ -168,22 +175,22 @@ pub fn cache(library: &Library, hash: &InfoHash) -> Value {
             member("Reader", at / length),
         ])
     });
-    let mut torrent = full(library, hash);
-    if info.files.len() > MAX_FILES
-        && let Some(Value::Object(members)) = &mut torrent
-    {
-        members.retain(|(name, _)| name != "file_stats" && name != "data");
-    }
-    Value::Object(vec![
+    let mut members = vec![
         member("Hash", hex(hash).as_str()),
         member("Capacity", cache.capacity),
         member("Filled", cache.filled),
         member("PiecesLength", length),
         member("PiecesCount", info.pieces.len() as u64),
-        ("Torrent".to_string(), torrent.unwrap_or(Value::Null)),
         ("Pieces".to_string(), Value::Object(pieces.collect())),
         ("Readers".to_string(), Value::Array(readers.collect())),
-    ])
+    ];
+    if !brief {
+        let many = info.files.len() > MAX_FILES;
+        let torrent = describe(library, hash, status.as_ref(), cache.filled, many);
+        let torrent = torrent.map_or(Value::Null, Value::Object);
+        members.insert(5, ("Torrent".to_string(), torrent));
+    }
+    Value::Object(members)
 }
 
 /// At most so many of the pieces, those closest to the readers.

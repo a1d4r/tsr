@@ -185,7 +185,8 @@ pub async fn answer(app: &App, to: &mut Connection, request: &Request) -> io::Re
         let outcome = match json::parse(&body) {
             Ok(body) => match path {
                 "/torrents" if text(&body, "action") == "list" => {
-                    return raw(to, Head::new(200), &list_torrents(&app.library)).await;
+                    let list = list_torrents(&app.library, is_brief(&body));
+                    return raw(to, Head::new(200), &list).await;
                 }
                 "/torrents" => torrents(app, request, &body).await,
                 "/settings" => settings(app, request, &body).await,
@@ -281,6 +282,11 @@ fn text(body: &Value, name: &str) -> String {
     }
 }
 
+/// Whether only what changes is asked for: our own page asks again and again.
+fn is_brief(body: &Value) -> bool {
+    body.get("brief") == Some(&Value::Bool(true))
+}
+
 fn details(body: &Value) -> Details {
     Details {
         title: text(body, "title"),
@@ -299,10 +305,10 @@ fn named(body: &Value) -> Outcome<Option<InfoHash>> {
 }
 
 /// All torrents as JSON. Together they may be large, so each is written before the next is made.
-fn list_torrents(library: &Library) -> String {
+fn list_torrents(library: &Library, brief: bool) -> String {
     let mut out = "[".to_string();
     for (hash, open) in library.list() {
-        if let Some(torrent) = status::torrent(library, &hash, open.as_ref()) {
+        if let Some(torrent) = status::torrent(library, &hash, open.as_ref(), brief) {
             if out.len() > 1 {
                 out.push(',');
             }
@@ -342,14 +348,14 @@ async fn torrents(app: &App, request: &Request, body: &Value) -> Outcome<Option<
             };
             let place = app.place(&place).map_err(bad)?;
             let added = library.add_link(link, details(body), save, place).await;
-            Ok(status::full(library, &added.map_err(bad)?))
+            Ok(status::full(library, &added.map_err(bad)?, false))
         }
         "get" => {
             let Some(hash) = named(body)? else {
                 return refuse(404, "");
             };
             match library.wake(&hash).await.map_err(failed)? {
-                true => Ok(status::full(library, &hash)),
+                true => Ok(status::full(library, &hash, is_brief(body))),
                 false => refuse(404, ""),
             }
         }
@@ -494,7 +500,7 @@ fn cache(app: &App, body: &Value) -> Outcome<Option<Value>> {
         return refuse(400, "");
     }
     match named(body)?.filter(|hash| app.library.knows(hash)) {
-        Some(hash) => Ok(Some(status::cache(&app.library, &hash))),
+        Some(hash) => Ok(Some(status::cache(&app.library, &hash, is_brief(body)))),
         None => refuse(404, ""),
     }
 }
@@ -586,7 +592,7 @@ async fn upload(app: &App, to: &mut Connection, request: &Request) -> io::Result
         let library = &app.library;
         let hash = library.add_file(part.data, details.clone(), save, place.clone());
         match hash.await {
-            Ok(hash) => added.extend(status::full(&app.library, &hash)),
+            Ok(hash) => added.extend(status::full(&app.library, &hash, false)),
             Err(text) => failed = text,
         }
     }
@@ -716,7 +722,7 @@ async fn stream(
         return error(to, 500, &text).await;
     }
     if has("stat") {
-        return match status::full(&app.library, &hash) {
+        return match status::full(&app.library, &hash, false) {
             Some(value) => json(to, 200, &value).await,
             None => error(to, 404, "torrent not found").await,
         };
@@ -1255,6 +1261,25 @@ mod tests {
             assert!(
                 matches!(status.get("file_stats"), Some(Value::Array(files)) if files.len() == 2)
             );
+            // Our own page asks for less.
+            for (path, action, brief) in [
+                ("/torrents", "get", false),
+                ("/torrents", "get", true),
+                ("/torrents", "list", false),
+                ("/torrents", "list", true),
+                ("/cache", "get", false),
+                ("/cache", "get", true),
+            ] {
+                let body = format!(r#"{{"action":"{action}","hash":"{hash}","brief":{brief}}}"#);
+                let told = match command(&again, path, &body).await {
+                    Value::Array(list) => list[0].clone(),
+                    told => told,
+                };
+                for name in ["data", "file_stats", "Torrent"] {
+                    let expected = !brief && (path == "/cache") == (name == "Torrent");
+                    assert_eq!(told.get(name).is_some(), expected, "{path} {brief} {name}");
+                }
+            }
             let get = format!(r#"{{"action":"get","hash":"{}"}}"#, field(&other, "hash"));
             let (head, _) = again.ask(post("/torrents", &get)).await;
             assert!(head.starts_with("HTTP/1.1 404"), "{head}");

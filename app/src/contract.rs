@@ -78,7 +78,7 @@ fn no_name_is_missing_in_what_is_told() {
         (busy.download_rate, busy.upload_rate, busy.uploaded) = (1, 1, 1);
         (busy.peers.known, busy.peers.connecting) = (9, 1);
         (busy.peers.connected, busy.peers.seeds) = (1, 1);
-        let busy = status::torrent(library, &hash, Some(&busy)).unwrap();
+        let busy = status::torrent(library, &hash, Some(&busy), false).unwrap();
         let all: BTreeSet<_> = names(&told).into_iter().chain(names(&busy)).collect();
         assert_eq!(all, TORRENT.split_whitespace().collect());
     });
