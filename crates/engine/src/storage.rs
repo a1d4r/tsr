@@ -1510,7 +1510,7 @@ mod tests {
         assert!(storage.prepare(&info, &[0; 20]).await.is_err());
         fs::remove_dir(&disk).unwrap();
         fs::rename(&away, &disk).unwrap();
-        let (layout, saved, _) = storage.prepare(&info, &[0; 20]).await.unwrap();
+        let (_, saved, _) = storage.prepare(&info, &[0; 20]).await.unwrap();
         assert_eq!(saved, [false, false]);
 
         // Somebody changes a file, and it cannot be read at first.
