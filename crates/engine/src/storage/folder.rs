@@ -54,6 +54,12 @@ fn find(root: &Path, relative: &str, make: bool) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Whether the folder is there: a disk that is not is no empty one.
+pub fn check(root: &Path) -> io::Result<()> {
+    fs::metadata(root).map_err(|error| named(root, &error))?;
+    Ok(())
+}
+
 /// Makes the file or the folder of a torrent by the first of these names that is free, and says
 /// which that is.
 pub fn claim(root: &Path, names: &[String; 2], single: bool) -> io::Result<String> {
@@ -154,6 +160,7 @@ pub fn remove(root: &Path, relative: &[&str], folder: Option<&str>) -> io::Resul
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     };
+    check(root)?;
     let mut folders: Vec<&str> = folder.into_iter().collect();
     for relative in relative {
         match find(root, relative, false) {

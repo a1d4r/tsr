@@ -435,7 +435,6 @@ impl Storage {
             Place::S3(bucket) => self.check_bucket(bucket, &layout).await?,
         }
         self.doubted.borrow_mut().clear();
-        self.snapshot().await?;
         let record = self.record.borrow();
         let pieces = 0..info.pieces.len() as u32;
         let readable = pieces.map(|piece| self.is_readable(&layout, &record, piece));
@@ -471,7 +470,7 @@ impl Storage {
                 let mut free = None;
                 for name in names {
                     let given = format!("{} {}", bucket.endpoint, bucket.shown(&name));
-                    if !self.account.names.borrow_mut().insert(given.clone()) {
+                    if self.account.names.borrow().contains(&given) {
                         continue;
                     }
                     let keys = self.account.keys.borrow().clone();
@@ -479,18 +478,18 @@ impl Storage {
                         true => bucket.length(&keys, &name).await.map(|it| it.is_some()),
                         false => bucket.has_any(&keys, &format!("{name}/")).await,
                     };
-                    if let Ok(false) = taken {
+                    // Another torrent may have taken it meanwhile.
+                    if !taken? && self.account.names.borrow_mut().insert(given) {
                         free = Some(name);
                         break;
                     }
-                    self.account.names.borrow_mut().remove(&given);
-                    taken?;
                 }
                 let free = free.ok_or_else(|| io::Error::other("S3: the name is taken"))?;
                 let piece = u64::from(info.piece_length);
                 (free, MIN_PART.next_multiple_of(piece))
             }
         };
+        let claimed = name.clone();
         {
             let mut record = self.record.borrow_mut();
             *record = Record {
@@ -502,17 +501,39 @@ impl Storage {
                 ..Record::default()
             };
         }
-        self.save_record(false).await
+        let saved = self.save_record(false).await;
+        if saved.is_err() {
+            if let Some(object) = self.object() {
+                self.account.names.borrow_mut().remove(&object);
+            }
+            self.record.take();
+            if let Place::Folder(root) = &self.place {
+                // After a restart nobody would know it to be ours, and the name would be taken.
+                let root = root.clone();
+                let undo = move || match single {
+                    true => folder::remove(&root, &[&claimed], None),
+                    false => folder::remove(&root, &[], Some(&claimed)),
+                };
+                let _ = self.block(undo).await;
+            }
+        }
+        saved
     }
 
     /// Writes down all that is known, and whether the torrent is `whole`: only then it is.
     async fn save_record(&self, whole: bool) -> io::Result<()> {
+        // If it cannot be written down, what is missing is still to come.
+        self.whole.set(whole && self.whole.get());
         let bytes = {
             let record = self.record.borrow();
             record.encode(self.stored.get(), whole)
         };
         let notes = self.notes.clone();
         self.block(move || {
+            // A disk that is full or read-only is no reason not to play what is there.
+            if fs::read(&notes).is_ok_and(|old| old == bytes) {
+                return Ok(());
+            }
             let replaced = replace(&notes, &bytes);
             replaced.map_err(|error| named(&notes, &error))
         })
@@ -531,9 +552,8 @@ impl Storage {
             .map(|&file| layout.paths[file as usize].clone())
             .collect();
         let from = root.to_path_buf();
-        // A disk that is not there is not an empty one.
         let look = move || {
-            fs::metadata(&from).map_err(|error| named(&from, &error))?;
+            folder::check(&from)?;
             let stamps = paths.iter().map(|path| match folder::stamp(&from, path) {
                 Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
                 stamp => stamp.map(Some),
@@ -552,7 +572,10 @@ impl Storage {
                     let end = layout.units[unit].end.min(bytes.end) - bytes.start;
                     record.saved[unit] &= end <= length;
                 }
-                record.made[file as usize] = now.is_some();
+                // One that is gone is still ours: it comes back with its disk.
+                if bytes.start == bytes.end {
+                    record.made[file as usize] = now.is_some();
+                }
                 let known = record.stamps.remove(&file);
                 let doubted = self.doubted.borrow().contains(&file);
                 if doubted || known.is_some() && known != *now {
@@ -782,7 +805,13 @@ impl Storage {
                     add_note(&notes, file | FILE)?;
                 }
                 let (now, rest) = left.split_at((part.end - part.start) as usize);
-                folder::write(&root, &path, part.start, now)?;
+                match folder::write(&root, &path, part.start, now) {
+                    Err(error) if error.kind() == ErrorKind::NotFound => {
+                        folder::create(&root, &path)?;
+                        folder::write(&root, &path, part.start, now)?;
+                    }
+                    written => written?,
+                }
                 left = rest;
             }
             Ok(())
@@ -1293,6 +1322,125 @@ mod tests {
         storage.delete(&info, Delete::All).await.unwrap();
         assert!(!downloads.join("Show").exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn show(files: &[(&str, u64)]) -> Rc<Info> {
+        let mut offset = 0;
+        let files: Vec<_> = files
+            .iter()
+            .map(|&(path, length)| {
+                offset += length;
+                tsr_wire::torrent::File {
+                    path: path.to_string(),
+                    offset: offset - length,
+                    length,
+                }
+            })
+            .collect();
+        Rc::new(Info {
+            name: "Show".to_string(),
+            length: offset,
+            piece_length: 5,
+            pieces: vec![Sha1::digest([1; 5]).into(); offset as usize / 5].into(),
+            files,
+            private: false,
+        })
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "it is a source of bytes, which may have none"
+    )]
+    fn ones(bytes: Range<u64>) -> Option<Vec<u8>> {
+        Some(vec![1; (bytes.end - bytes.start) as usize])
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_disk_that_is_away_keeps_its_files() {
+        let root = std::env::temp_dir().join(format!("tsr-disk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (disk, away) = (root.join("downloads"), root.join("away"));
+        fs::create_dir_all(&disk).unwrap();
+        let info = show(&[("a", 5), ("b", 5)]);
+        let open = || {
+            Storage::open(
+                Place::Folder(disk.clone()),
+                root.join("notes"),
+                Rc::default(),
+            )
+        };
+        let storage = open().unwrap();
+        let (layout, ..) = storage.prepare(&info, &[0; 20]).await.unwrap();
+        storage.snapshot().await.unwrap();
+        assert!(!storage.is_whole());
+        for unit in 0..2 {
+            assert!(storage.write(&layout, unit, ones).await.unwrap());
+        }
+        storage.finish(&layout).await.unwrap();
+        assert!(storage.is_whole());
+        let noted = fs::metadata(root.join("notes")).unwrap().modified();
+
+        fs::rename(&disk, &away).unwrap();
+        let storage = open().unwrap();
+        assert!(storage.prepare(&info, &[0; 20]).await.is_err());
+        assert!(storage.delete(&info, Delete::All).await.is_err());
+        // What is left may be the folder it was mounted at.
+        fs::create_dir(&disk).unwrap();
+        let (_, saved, _) = storage.prepare(&info, &[0; 20]).await.unwrap();
+        assert_eq!(saved, [false, false]);
+
+        fs::remove_dir_all(&disk).unwrap();
+        fs::rename(&away, &disk).unwrap();
+        let (layout, saved, _) = open().unwrap().prepare(&info, &[0; 20]).await.unwrap();
+        assert_eq!(saved, [true, true]);
+        // Nothing has changed, so nothing need be written: there may be no room.
+        let storage = open().unwrap();
+        storage.prepare(&info, &[0; 20]).await.unwrap();
+        storage.snapshot().await.unwrap();
+        let now = fs::metadata(root.join("notes")).unwrap().modified();
+        assert_eq!(noted.unwrap(), now.unwrap());
+
+        fs::remove_file(disk.join("Show/b")).unwrap();
+        assert!(storage.write(&layout, 1, ones).await.unwrap());
+        assert_eq!(fs::read(disk.join("Show/b")).unwrap(), [1; 5]);
+        storage.delete(&info, Delete::All).await.unwrap();
+        assert!(!disk.join("Show").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_name_is_free_again_if_it_cannot_be_noted() {
+        let root = std::env::temp_dir().join(format!("tsr-claim-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let disk = root.join("downloads");
+        fs::create_dir_all(&disk).unwrap();
+        for info in [show(&[("Show", 5)]), show(&[("a", 5), ("b", 5)])] {
+            let place = Place::Folder(disk.clone());
+            let storage = Storage::open(place, root.join("no/notes"), Rc::default()).unwrap();
+            assert!(storage.prepare(&info, &[0; 20]).await.is_err());
+            assert!(!disk.join("Show").exists());
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_name_in_s3_is_not_taken_by_an_attempt_cut_short() {
+        // Takes connections and says nothing.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bucket = Bucket {
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            region: "us-east-1".to_string(),
+            name: "films".to_string(),
+            prefix: String::new(),
+        };
+        let account = Rc::<Account>::default();
+        let notes = std::env::temp_dir().join(format!("tsr-cut-{}", std::process::id()));
+        let storage = Storage::open(Place::S3(bucket), notes, Rc::clone(&account)).unwrap();
+        let info = show(&[("Show", 5)]);
+        let work =
+            tokio::time::timeout(Duration::from_millis(100), storage.prepare(&info, &[0; 20]));
+        assert!(work.await.is_err());
+        assert!(account.names.borrow().is_empty());
     }
 
     #[tokio::test(flavor = "current_thread")]
