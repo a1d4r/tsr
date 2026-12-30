@@ -1,5 +1,16 @@
+# Only what the build takes: neither passwords nor hundreds of megabytes get in.
 *
-!target/dist/tsr-linux-*
+!.cargo
+!Cargo.lock
+!Cargo.toml
 !LICENSE
 !LICENSES
 !NOTICE
+!app/Cargo.toml
+!app/src
+!app/ui/dist
+!crates
+!dist/build.sh
+!libs
+!rust-toolchain.toml
+**/fuzz

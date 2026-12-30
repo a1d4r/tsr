@@ -6,8 +6,11 @@
 dist/build.sh                                       # Linux: x86_64, aarch64, armv7 и SHA256SUMS
 dist/windows.sh                                     # .exe и .zip для Windows; нужны Docker и zip
 dist/synology/build.py target/dist/tsr-linux-*      # .spk для Synology; нужен Python 3.11
-docker build -t tsr .                               # образ; берёт файлы, собранные первой командой
+docker build -t tsr .                               # образ; нужен только Docker
+docker build --target binary --output target/dist . # то же, но сам файл, без образа
 ```
+
+Версия Rust записана в `rust-toolchain.toml`, `Cargo.toml` и `Dockerfile`: меняйте вместе.
 
 Страница интерфейса уже собрана и лежит в `app/ui/dist`. После правки `app/ui/src` соберите её заново, нужны
 Node 24 и pnpm:

@@ -1,1 +1,3 @@
 app/tests/0.4.0/** -text
+# Git on Windows would give them line ends that break the build in Docker.
+*.sh text eol=lf
