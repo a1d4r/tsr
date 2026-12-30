@@ -44,8 +44,8 @@ Usage: tsr [OPTIONS]
                              no others
   --ipv6 off|auto|on         for peers, the DHT and trackers; auto, the default, uses it if
                              there is a way to the Internet over it
-  --trackers FILE            ask these trackers about every torrent that is not private,
-                             a URL on a line, instead of the few built in
+  --trackers URL,URL         ask these trackers about every torrent that is not private, instead
+                             of the few built in; also the name of a file with a URL on a line
   --downloads PATH           where to store the torrents that are to be downloaded,
                              downloads next to this program by default
   --s3-endpoint URL          the server of an S3 bucket to store torrents in
@@ -276,6 +276,33 @@ mod tests {
         }
         let error = try_open("", &[("TSR_DHT", "maybe")]).err().unwrap();
         assert!(error.contains("TSR_DHT"), "{error}");
+    }
+
+    #[test]
+    fn trackers_are_named_or_in_a_file() {
+        let directory = crate::stand::Directory::new();
+        std::fs::create_dir(&directory.0).unwrap();
+        let file = directory.0.join("trackers");
+        std::fs::write(&file, "# mine\nudp://a.example:1/x\nwss://b.example\n").unwrap();
+        let trackers = |text: &str| {
+            let config = try_open("", &[("TSR_TRACKERS", text)])?;
+            Ok::<_, String>(config.settings().trackers.clone().unwrap())
+        };
+        let (a, b) = ("udp://a.example:1/x", "http://b.example/y?k=1");
+        assert_eq!(trackers(file.to_str().unwrap()).unwrap(), [a]);
+        for text in [
+            format!("{a},{b}"),
+            format!("{a}, {b},"),
+            format!("\n  {a}\r\n  {b}\n"),
+        ] {
+            assert_eq!(trackers(&text).unwrap(), [a, b], "{text:?}");
+        }
+        for wrong in ["b.example/y", "wss://b.example", "udp:/b.example:1"] {
+            let error = trackers(&format!("{a}, {wrong}")).unwrap_err();
+            let named = format!("TSR_TRACKERS: \"{wrong}\" is not");
+            assert!(error.starts_with(&named), "{error}");
+        }
+        assert!(trackers("/no/such/file").is_err());
     }
 
     #[test]

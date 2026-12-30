@@ -177,6 +177,11 @@ impl Key {
                 let names = names.filter(|name| !name.is_empty());
                 Value::Array(names.map(Value::from).collect())
             }
+            Kind::Trackers if text.contains("://") => {
+                let urls = text.split(|c: char| c == ',' || c.is_whitespace());
+                let urls = urls.filter(|url| !url.is_empty());
+                Value::Array(urls.map(Value::from).collect())
+            }
             Kind::Trackers => {
                 let list = std::fs::read_to_string(text);
                 let list = list.map_err(|error| format!("{text}: {error}"))?;
