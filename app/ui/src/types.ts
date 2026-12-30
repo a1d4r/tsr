@@ -128,14 +128,15 @@ export type Settings = {
 };
 
 export type SettingKey = keyof Settings;
-export type SettingSource = "default" | "file" | "env" | "flag";
+/** `session` is a change that lasts until a restart. */
+export type SettingSource = "default" | "file" | "env" | "flag" | "session";
 
 export type Setting<T> = {
   value: T;
   default: T;
   source: SettingSource;
-  /** Takes effect without a restart. */
-  live: boolean;
+  /** What a restart returns it to, if it lasts only until then. Passwords come without a value. */
+  config?: { value?: T; source: SettingSource };
 };
 
 export type SettingsDocument = {
@@ -145,9 +146,8 @@ export type SettingsDocument = {
   reason?: "read_only" | "denied";
   /** MiB there are for the server, if that is known. */
   memory?: number;
-  restart_needed: boolean;
   settings: { [K in SettingKey]: Setting<Settings[K]> };
 };
 
-/** `null` returns a setting to its default. */
+/** `null` is the default, `undefined` what a restart would return the setting to. */
 export type SettingsChange = { [K in SettingKey]?: Settings[K] | null };

@@ -1,13 +1,14 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, createUniqueId, flush, Show } from "solid-js";
-import type { Mode, SettingKey } from "../types.ts";
+import { baseName } from "../api.ts";
+import type { Mode, SettingKey, Settings } from "../types.ts";
 import { IconButton } from "../ui/button.tsx";
 import { Choices, NumberField, TextArea, TextField } from "../ui/field.tsx";
 import { cameByKeys, focusable } from "../ui/focus.ts";
 import { Icon } from "../ui/icons.tsx";
 import { Lines } from "../ui/lines.tsx";
 import type { Form } from "./form.ts";
-import { errors } from "./form.ts";
+import { errors, isFixedBy } from "./form.ts";
 import { t } from "./text.ts";
 
 type NumberKey = "cache" | "preload" | "connections" | "disconnect_timeout" | "download_limit" | "upload_limit";
@@ -45,11 +46,7 @@ const unitOf = (name: SettingKey): string | undefined =>
     upload_limit: t().kib,
   })[String(name)];
 
-function defaultText(form: Form, name: SettingKey): string {
-  if (name === "preload") {
-    return t().half;
-  }
-  const value = form.defaultOf(name);
+function textOf(name: SettingKey, value: Settings[SettingKey]): string {
   if (name === "encryption" || name === "ipv6") {
     return modes().find((mode) => mode.value === value)?.label ?? "";
   }
@@ -65,19 +62,48 @@ function defaultText(form: Form, name: SettingKey): string {
   return [value, unitOf(name)].filter(Boolean).join(" ");
 }
 
-export const isFixed = (form: Form, name: SettingKey): boolean => ["flag", "env"].includes(form.document().settings[name].source);
+const isSecret = (name: SettingKey): boolean => name === "auth" || name === "s3_secret_key";
 
-export const isLocked = (form: Form, name: SettingKey): boolean => !form.document().writable || isFixed(form, name);
+/** What sets it when the server starts, by its name; empty for a default. */
+export function originOf(form: Form, name: SettingKey): string {
+  const { config, source } = form.document().settings[name];
+  switch (config?.source ?? source) {
+    case "flag":
+      return `--${name.replace(/_/g, "-")}`;
+    case "env":
+      return `TSR_${name.toUpperCase()}`;
+    case "file":
+      return baseName(form.document().file);
+    default:
+      return "";
+  }
+}
 
-/** Where a setting was fixed at the start. */
-export const originOf = (form: Form, name: SettingKey): string =>
-  form.document().settings[name].source === "flag"
-    ? t().byFlag(`--${name.replace(/_/g, "-")}`)
-    : t().byVariable(`TSR_${name.toUpperCase()}`);
+/** That a flag or a variable sets some of these, if so. */
+export function fixedText(form: Form, names: ReadonlyArray<SettingKey>): Array<string> {
+  const { settings } = form.document();
+  return names.flatMap((name) =>
+    isFixedBy(settings[name].config?.source ?? settings[name].source) ? [t().fixed(originOf(form, name))] : [],
+  );
+}
 
+/** What a restart brings back, and what sets it. */
+export const backText = (value: string, origin: string): string => (value && origin ? `${value} (${origin})` : value || origin);
+
+function configText(form: Form, name: SettingKey): string {
+  const origin = originOf(form, name);
+  return backText(origin && isSecret(name) ? "" : textOf(name, origin ? form.configOf(name) : form.defaultOf(name)), origin);
+}
+
+/** Whether there is anything to take back: a change until a restart, an edit or what a file sets. */
 export function canReset(form: Form, name: SettingKey): boolean {
-  const edit = form.edits()[name];
-  return !isLocked(form, name) && (edit === undefined ? form.document().settings[name].source === "file" : edit !== null);
+  const all = form.edits();
+  if (form.isPassing(name)) {
+    return true;
+  }
+  return name in all
+    ? all[name] !== null && all[name] !== undefined
+    : form.document().writable && form.document().settings[name].source === "file";
 }
 
 const idOf = (name: SettingKey): string => `wrong-${name}`;
@@ -92,8 +118,8 @@ type LineProps = {
   /** Shown when asked for. */
   hint?: string;
   error?: string;
-  /** It was set at the start. */
-  fixed?: boolean;
+  /** What a restart brings back, if it was changed until then. */
+  back?: string;
   edited?: boolean;
   /** On a phone what it holds goes under the label. */
   long?: boolean;
@@ -129,7 +155,7 @@ export function Line(props: LineProps): JSX.Element {
             aria-controls={id}
             onClick={() => setHinted(!hinted())}
           >
-            <Icon name={props.fixed ? "lock" : "info"} />
+            <Icon name="info" />
           </button>
         </Show>
       </div>
@@ -141,6 +167,7 @@ export function Line(props: LineProps): JSX.Element {
         )}
       </Show>
       {props.children}
+      <Show when={props.back}>{(back) => <p class="back-to note">{t().untilRestart(back())}</p>}</Show>
       {/* Always there: only what comes into it is read aloud. */}
       <p id={id} class="hint note" aria-live="polite">
         <Show when={hinted() && props.hint}>{(hint) => <Lines text={hint()} />}</Show>
@@ -154,7 +181,7 @@ export function Line(props: LineProps): JSX.Element {
   );
 }
 
-/** A setting, and the way back to its default. */
+/** A setting, and the way back to what it was before it was changed. */
 function Row(props: {
   form: Form;
   name: SettingKey;
@@ -164,18 +191,22 @@ function Row(props: {
   onReset?: () => void;
   children: JSX.Element;
 }): JSX.Element {
+  const resetText = (): string =>
+    props.form.isPassing(props.name)
+      ? t().backTo(configText(props.form, props.name))
+      : t().resetTo(props.name === "preload" ? t().half : textOf(props.name, props.form.defaultOf(props.name)));
   return (
     <Line
       label={props.label}
-      hint={isFixed(props.form, props.name) ? `${originOf(props.form, props.name)}\n${props.hint}` : props.hint}
+      hint={[...fixedText(props.form, [props.name]), props.hint].join("\n")}
       error={errors()[props.name]}
       errorId={idOf(props.name)}
-      fixed={isFixed(props.form, props.name)}
-      edited={props.form.edits()[props.name] !== undefined}
+      back={props.form.isPassing(props.name) ? configText(props.form, props.name) : undefined}
+      edited={props.name in props.form.edits()}
       long={props.long}
-      reset={canReset(props.form, props.name) ? t().resetTo(defaultText(props.form, props.name)) : undefined}
+      reset={canReset(props.form, props.name) ? resetText() : undefined}
       onReset={() => {
-        props.form.change(props.name, null);
+        props.form.change(props.name, props.form.isPassing(props.name) ? undefined : null);
         props.onReset?.();
       }}
     >
@@ -201,7 +232,6 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
       <NumberField
         bare
         label={t()[props.name]}
-        disabled={isLocked(props.form, props.name)}
         describedby={wrongId(props.name)}
         unit={unitOf(props.name)}
         placeholder={props.form.defaultOf(props.name)?.toString() ?? "∞"}
@@ -222,7 +252,6 @@ export function ChoiceRow(props: { form: Form; name: SwitchKey | ModeKey }): JSX
           label={t()[props.name]}
           options={options()}
           value={props.form.now(props.name)}
-          disabled={isLocked(props.form, props.name)}
           describedby={wrongId(props.name)}
           onValue={(value) => props.form.change(props.name, value)}
         />
@@ -248,7 +277,6 @@ export function TextRow(props: { form: Form; name: TextKey }): JSX.Element {
       <TextField
         bare
         label={t()[props.name]}
-        disabled={isLocked(props.form, props.name)}
         describedby={wrongId(props.name)}
         placeholder={props.form.defaultOf(props.name) ?? EXAMPLES[props.name]}
         value={value()}
@@ -266,15 +294,13 @@ const HIDDEN = "***";
 
 export function HiddenRow(props: { form: Form; name: HiddenKey }): JSX.Element {
   const isHidden = (): boolean => props.form.now(props.name) === HIDDEN;
-  const kept = (): string => (isLocked(props.form, props.name) ? t().authSet : t()[`${props.name}Kept`]);
   return (
     <Row form={props.form} name={props.name} label={t()[props.name]} hint={t()[`${props.name}Hint`]} long>
       <TextField
         bare
         label={t()[props.name]}
-        disabled={isLocked(props.form, props.name)}
         describedby={wrongId(props.name)}
-        placeholder={isHidden() ? kept() : t()[`${props.name}Example`]}
+        placeholder={isHidden() ? t()[`${props.name}Kept`] : t()[`${props.name}Example`]}
         value={isHidden() ? "" : (props.form.now(props.name) ?? "")}
         onValue={(next) => {
           // Emptied after a change of mind, the field keeps the password there was.
@@ -313,7 +339,6 @@ export function HostsRow(props: { form: Form }): JSX.Element {
         bare
         label={t().hosts}
         placeholder="tsr.example.com"
-        disabled={isLocked(props.form, "hosts")}
         describedby={wrongId("hosts")}
         value={list.value()}
         onValue={list.change}
@@ -333,7 +358,6 @@ export function TrackersRow(props: { form: Form }): JSX.Element {
             label={t().ownTrackers}
             options={switches()}
             value={own()}
-            disabled={isLocked(props.form, "trackers")}
             onValue={(on) => props.form.change("trackers", on ? (props.form.saved("trackers") ?? []) : null)}
           />
         </div>
@@ -343,7 +367,6 @@ export function TrackersRow(props: { form: Form }): JSX.Element {
           bare
           label={t().trackers}
           hint={t().trackersHint}
-          disabled={isLocked(props.form, "trackers")}
           describedby={wrongId("trackers")}
           rows={6}
           value={list.value()}

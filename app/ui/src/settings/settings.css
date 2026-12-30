@@ -114,6 +114,9 @@
 .setting.edited .name span {
   font-weight: 700;
 }
+.setting .back-to {
+  color: var(--warn);
+}
 .setting .button.square {
   width: 2rem;
   min-height: 2rem;
@@ -151,12 +154,10 @@
   grid-area: 2 / 1 / 3 / -1;
   justify-content: space-between;
 }
-.setting .hint,
-.setting .wrong {
+.setting > .note {
   grid-column: 1 / -1;
 }
-.setting .hint:not(:empty),
-.setting .wrong {
+.setting > .note:not(:empty) {
   margin: 0.25rem 0;
 }
 
@@ -205,13 +206,9 @@
   color: var(--accent);
   text-align: right;
 }
-.buffer .amount input:hover:enabled,
+.buffer .amount input:hover,
 .buffer .amount input:focus {
   border: 1px solid var(--accent);
-}
-.buffer .amount input:disabled {
-  border-color: var(--line);
-  color: var(--muted);
 }
 .buffer .amount label {
   display: flex;
@@ -324,6 +321,7 @@
   grid-column: 1 / -1;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 0.5rem;
   min-height: 3.6rem;
   padding: 0.5rem 1.2rem;
@@ -358,6 +356,10 @@
     max-height: none;
     border: 0;
     border-radius: 0;
+  }
+  /* What was saved is told in its place. */
+  .settings footer .plain:disabled {
+    display: none;
   }
   .settings .editor {
     grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);

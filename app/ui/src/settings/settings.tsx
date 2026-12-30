@@ -12,7 +12,7 @@ import { notify } from "../ui/notice.tsx";
 import { ErrorNote, Loaded } from "../ui/status.tsx";
 import { About } from "./about.tsx";
 import { Buffer } from "./buffer.tsx";
-import { createForm, discard, edits, setErrors, settle } from "./form.ts";
+import { createForm, discard, edits, keysOf, setErrors, settle } from "./form.ts";
 import { ChoiceRow, HiddenRow, HostsRow, Line, NumberRow, TextRow, TrackersRow } from "./rows.tsx";
 import { dangers, mistakes } from "./rules.ts";
 import "./settings.css";
@@ -102,7 +102,7 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
   /** Whether the page of S3 is open instead of the section it belongs to. */
   const [inside, setInside] = createSignal(false);
   /** The window covers the notice, so it says here that all is saved. */
-  const [done, setDone] = createSignal(false);
+  const [done, setDone] = createSignal("");
   const count = (): number => Object.keys(form.edits()).length;
   const edited = (keys: ReadonlyArray<SettingKey>): boolean => keys.some((key) => key in form.edits());
   let editor: HTMLDivElement | undefined;
@@ -121,18 +121,7 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
     show("downloading", s3);
     panel?.querySelector<HTMLElement>(s3 ? ".back button" : ".act button")?.focus();
   };
-  const status = (): string => {
-    if (!props.document.writable) {
-      return t().readOnly(props.document.file);
-    }
-    if (count() > 0) {
-      return t().changed(count());
-    }
-    if (props.document.restart_needed) {
-      return t().restart;
-    }
-    return done() ? t().saved : "";
-  };
+  const status = (): string => (count() > 0 ? t().changed(count()) : done());
 
   /** Runs what turns the save buttons off and keeps the place of those who came by keys. */
   const leave = (work: () => void): void => {
@@ -167,8 +156,9 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
       return;
     }
     await run(async () => {
+      let now: SettingsDocument;
       try {
-        props.onSaved(await saveSettings(sent));
+        now = await saveSettings(sent);
       } catch (error) {
         const key = isApiError(error) ? error.key : undefined;
         if (!isApiError(error) || !key || !(key in props.document.settings)) {
@@ -178,9 +168,13 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
         refuse({ [key]: forms[key] ?? t().refused(error.message) });
         return;
       }
-      setDone(true);
+      props.onSaved(now);
+      const { settings } = now;
+      const lasts = keysOf(sent).every((key) => settings[key].source !== "session");
+      const told = lasts ? t().saved : t().savedForNow;
+      setDone(told);
       leave(() => settle(made));
-      notify(t().saved);
+      notify(told);
     });
   };
 
@@ -188,6 +182,9 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
     <div class="editor" ref={editor}>
       <Tabs now={tab()} edited={edited} onChoose={(name) => show(name)} />
       <div class="panel" role="tabpanel" aria-label={t()[tab()]} ref={panel}>
+        <Show when={!props.document.writable && tab() !== "about"}>
+          <p class="note warn">{t().readOnly(props.document.file)}</p>
+        </Show>
         <Switch>
           <Match when={tab() === "playback"}>
             <Buffer form={form} />
@@ -230,7 +227,6 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
             <HiddenRow form={form} name="s3_secret_key" />
           </Match>
           <Match when={tab() === "access"}>
-            <p class="note warn">{t().accessNote}</p>
             <TextRow form={form} name="listen" />
             <HiddenRow form={form} name="auth" />
             <ChoiceRow form={form} name="no_auth" />
@@ -249,27 +245,25 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
         <span class="note" role="status">
           {status()}
         </span>
-        <Show when={props.document.writable}>
-          <Button
-            disabled={count() === 0 || busy()}
-            onClick={() => {
-              setDone(false);
-              leave(discard);
-            }}
-          >
-            {t().cancel}
-          </Button>
-          <Button kind="primary" disabled={count() === 0} busy={busy()} onClick={() => void save()}>
-            {t().save}
-          </Button>
-        </Show>
+        <Button
+          disabled={count() === 0 || busy()}
+          onClick={() => {
+            setDone("");
+            leave(discard);
+          }}
+        >
+          {t().cancel}
+        </Button>
+        <Button kind="primary" disabled={count() === 0} busy={busy()} onClick={() => void save()}>
+          {t().save}
+        </Button>
       </footer>
     </div>
   );
 }
 
 export function Settings(props: { onClose: () => void }): JSX.Element {
-  // Seldom: only a restart or another window changes them.
+  // Seldom: only another window changes them.
   const poll = createPoll(getSettings, { every: 10_000 });
   return (
     <Dialog title={t().title} class="settings" onClose={props.onClose}>

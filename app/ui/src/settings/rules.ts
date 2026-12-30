@@ -88,6 +88,17 @@ export function mistakes(now: Read): Mistakes {
   return found;
 }
 
+/** What to look for the server at from now on, or nothing if its old address still leads there. */
+function newPlace(before: string, after: string): string | undefined {
+  if (!/^(0\.0\.0\.0|\[::\]):/.test(after)) {
+    return after;
+  }
+  const port = after.slice(after.lastIndexOf(":"));
+  // Only [::] answers over IPv6 too.
+  const stays = before.endsWith(port) && (after.startsWith("[") || !before.startsWith("["));
+  return stays ? undefined : t().port(port.slice(1));
+}
+
 /** What may shut people out, let everyone in or take the `memory` there is once the settings go from one to the other. */
 export function dangers(before: Read, after: Read, host: string, memory?: number): Array<string> {
   const found: Array<string> = [];
@@ -96,7 +107,12 @@ export function dangers(before: Read, after: Read, host: string, memory?: number
   }
   const [listen, auth] = [after("listen"), after("auth")];
   if (listen !== before("listen")) {
-    found.push(isLoopback(listen) && !isLoopback(before("listen")) ? t().hidden : t().moved(listen));
+    const place = newPlace(before("listen"), listen);
+    if (isLoopback(listen) && !isLoopback(before("listen"))) {
+      found.push(t().hidden);
+    } else if (place) {
+      found.push(t().moved(place));
+    }
   }
   if (auth !== null && auth !== before("auth")) {
     found.push(t().newPassword);

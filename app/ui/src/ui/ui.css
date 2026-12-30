@@ -173,10 +173,6 @@ textarea.input {
   background: var(--accent);
   box-shadow: 0 0 0 1px var(--edge);
 }
-.slider:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
 
 .switch {
   display: flex;
@@ -251,10 +247,6 @@ textarea.input {
 .long .choices button {
   width: auto;
   padding: 0 0.9rem;
-}
-.choices button:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 @media (max-width: 640px), (pointer: coarse) {
   .choices button {

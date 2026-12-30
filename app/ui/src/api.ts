@@ -32,7 +32,7 @@ let authorization = recall(KEY);
 /** Whether there is a password to forget. */
 export const signedIn = (): boolean => authorization !== null;
 
-type JsonBody = SettingsChange | Record<string, string | number | boolean>;
+type JsonBody = (SettingsChange & { reset: Array<string> }) | Record<string, string | number | boolean>;
 type Options = {
   method?: "GET" | "PUT";
   json?: JsonBody;
@@ -209,7 +209,10 @@ export async function setTime(hash: string, file: number, seconds: number, parti
 
 export const getSettings = (): Promise<SettingsDocument> => ask("/api/settings", { method: "GET" });
 
-export const saveSettings = (change: SettingsChange): Promise<SettingsDocument> => ask("/api/settings", { method: "PUT", json: change });
+export function saveSettings(change: SettingsChange): Promise<SettingsDocument> {
+  const reset = Object.entries(change).flatMap(([name, value]) => (value === undefined ? [name] : []));
+  return ask("/api/settings", { method: "PUT", json: { ...change, reset } });
+}
 
 const absolute = (path: string): string => new URL(path, location.origin).href;
 

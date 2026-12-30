@@ -79,7 +79,11 @@ void test("losing access is warned of", () => {
   assert.deepEqual(dangers(having({}), having({ cache: 2048 }), "nas", 4096), []);
   assert.deepEqual(dangers(having({}), having({ cache: 300 }), "nas", 512), [t().muchMemory(300)]);
   assert.deepEqual(warned({ listen: "127.0.0.1:8090" }), [t().hidden]);
-  assert.deepEqual(warned({ listen: "0.0.0.0:80", auth: "me:x" }), [t().moved("0.0.0.0:80"), t().newPassword]);
+  assert.deepEqual(warned({ listen: "0.0.0.0:80", auth: "me:x" }), [t().moved(t().port("80")), t().newPassword]);
+  assert.deepEqual(warned({ listen: "10.0.0.3:8090" }), [t().moved("10.0.0.3:8090")]);
+  assert.deepEqual(warned({ listen: "[::]:8090" }), []);
+  assert.deepEqual(warned({ listen: "0.0.0.0:8090" }, "nas", { ...open, listen: "127.0.0.1:8090" }), []);
+  assert.deepEqual(warned({ listen: "0.0.0.0:8090" }, "nas", { ...open, listen: "[::]:8090" }), [t().moved(t().port("8090"))]);
   const free = { auth: null, no_auth: true };
   assert.deepEqual(warned(free), [t().open]);
   assert.deepEqual(warned(free, "tv.example"), [t().open, t().unnamed("tv.example")]);

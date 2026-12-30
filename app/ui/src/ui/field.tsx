@@ -108,7 +108,7 @@ export function NumberField(props: NumberFieldProps): JSX.Element {
   );
 }
 
-type SliderProps = Pick<FieldProps, "label" | "disabled"> & {
+type SliderProps = Pick<FieldProps, "label"> & {
   /** A place on the slider, from 0 to `last`. */
   value: number;
   last: number;
@@ -128,7 +128,6 @@ export function Slider(props: SliderProps): JSX.Element {
       min={0}
       max={props.last}
       value={props.value}
-      disabled={props.disabled}
       aria-label={props.label}
       aria-valuetext={props.text}
       onInput={(event) => props.onValue(event.currentTarget.valueAsNumber)}
@@ -209,7 +208,6 @@ type ChoicesProps<T> = {
   label: string;
   value: T;
   options: ReadonlyArray<{ value: T; label: string }>;
-  disabled?: boolean;
   /** What says elsewhere that the choice is wrong, by its id. */
   describedby?: string;
   onValue: (value: T) => void;
@@ -231,7 +229,6 @@ export function Choices<T extends string | boolean>(props: ChoicesProps<T>): JSX
             type="button"
             role="radio"
             aria-checked={option().value === props.value ? "true" : "false"}
-            disabled={props.disabled}
             onClick={() => {
               if (option().value !== props.value) {
                 props.onValue(option().value);

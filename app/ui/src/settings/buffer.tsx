@@ -5,7 +5,8 @@ import { Choices, Slider } from "../ui/field.tsx";
 import { Icon } from "../ui/icons.tsx";
 import type { Form } from "./form.ts";
 import { errors } from "./form.ts";
-import { canReset, isFixed, isLocked, Line, originOf } from "./rows.tsx";
+import type { Read } from "./rules.ts";
+import { backText, canReset, fixedText, Line, originOf } from "./rows.tsx";
 import { placeOf, readMib, readSeconds } from "./scale.ts";
 import { t } from "./text.ts";
 
@@ -43,7 +44,6 @@ type SideProps = {
   value: number;
   text: (value: number) => string;
   read: (text: string) => number | null;
-  disabled: boolean;
   onValue: (value: number) => void;
   /** What the slider goes over, and the places that are named, the last one among them. */
   all: ReadonlyArray<number>;
@@ -68,7 +68,6 @@ function Amount(props: { side: SideProps }): JSX.Element {
         aria-label={nameOf(props.side)}
         autocomplete="off"
         spellcheck={false}
-        disabled={props.side.disabled}
         onInput={(event) => {
           const text = event.currentTarget.value;
           setTyped(text);
@@ -105,7 +104,6 @@ function Track(props: { side: SideProps }): JSX.Element {
       last={props.side.all.length - 1}
       value={placeOf(props.side.value, props.side.all)}
       text={props.side.text(props.side.value)}
-      disabled={props.side.disabled}
       onValue={(at) => props.side.onValue(props.side.all[at] ?? 0)}
     />
   );
@@ -190,7 +188,6 @@ function ByTime(props: { form: Form }): JSX.Element {
           value: behind(),
           text: inTime,
           read: readSeconds,
-          disabled: isLocked(props.form, "seconds_behind"),
           onValue: (value) => props.form.change("seconds_behind", Math.min(value, 3600)),
           all: SECONDS_BEHIND,
           marks: [30, 600],
@@ -200,7 +197,6 @@ function ByTime(props: { form: Form }): JSX.Element {
           value: ahead(),
           text: inTime,
           read: readSeconds,
-          disabled: isLocked(props.form, "seconds_ahead"),
           onValue: (value) => props.form.change("seconds_ahead", Math.min(Math.max(value, 1), 3600)),
           all: SECONDS_AHEAD,
           marks: [30, 60, 180, 600],
@@ -240,7 +236,6 @@ function BySize(props: { form: Form }): JSX.Element {
     props.form.change("cache", all);
     props.form.change("read_ahead", part);
   };
-  const isHeld = (): boolean => isLocked(props.form, "cache") || isLocked(props.form, "read_ahead");
   return (
     <>
       <div class="total">
@@ -253,7 +248,6 @@ function BySize(props: { form: Form }): JSX.Element {
           value: behind(),
           text: inMib,
           read: readMib,
-          disabled: isHeld(),
           onValue: (value) => split(ahead(), value),
           all: MIB_BEHIND,
           marks: [128, 256, 512],
@@ -264,7 +258,6 @@ function BySize(props: { form: Form }): JSX.Element {
           value: ahead(),
           text: inMib,
           read: readMib,
-          disabled: isHeld(),
           onValue: (value) => split(Math.max(value, LEAST), behind()),
           all: MIB_AHEAD,
           marks: [256, 512, 1024, 1536],
@@ -290,34 +283,38 @@ export function Buffer(props: { form: Form }): JSX.Element {
   const byTime = (): boolean => props.form.now("by_time");
   const keys = (): Array<SettingKey> => (byTime() ? ["seconds_ahead", "seconds_behind"] : ["cache", "read_ahead"]);
   const all = (): Array<SettingKey> => ["by_time", ...keys()];
-  const fixed = (): Array<string> =>
-    all()
-      .filter((name) => isFixed(props.form, name))
-      .map((name) => originOf(props.form, name));
-  const usual = (): string => {
-    const { defaultOf } = props.form;
+  const sides = (of: Read): string => {
     if (byTime()) {
-      return t().aheadBehind(inTime(defaultOf("seconds_ahead")), inTime(defaultOf("seconds_behind")));
+      return t().aheadBehind(inTime(of("seconds_ahead")), inTime(of("seconds_behind")));
     }
-    const ahead = Math.round((defaultOf("cache") * defaultOf("read_ahead")) / 100);
-    return t().aheadBehind(inMib(ahead), inMib(defaultOf("cache") - ahead));
+    const ahead = Math.round((of("cache") * of("read_ahead")) / 100);
+    return t().aheadBehind(inMib(ahead), inMib(of("cache") - ahead));
   };
-  const resettable = (): Array<SettingKey> => keys().filter((name) => canReset(props.form, name));
+  const passing = (): Array<SettingKey> => all().filter((name) => props.form.isPassing(name));
+  const back = (): string => {
+    const { configOf } = props.form;
+    const kind = configOf("by_time") ? t().byTime : t().bySize;
+    const origins = new Set(passing().map((name) => originOf(props.form, name)));
+    return backText(configOf("by_time") === byTime() ? sides(configOf) : kind, [...origins].filter(Boolean).join(", "));
+  };
+  // How it is kept is not taken back with the numbers, unless that was changed until a restart.
+  const resettable = (): Array<SettingKey> =>
+    (props.form.isPassing("by_time") ? all() : keys()).filter((name) => canReset(props.form, name));
   return (
     <>
       <Line
         long
         label={t().buffer}
-        hint={[...fixed(), t().bufferHint].join("\n")}
+        hint={[...fixedText(props.form, all()), t().bufferHint].join("\n")}
         error={all()
           .map((name) => errors()[name])
           .find(Boolean)}
-        fixed={fixed().length > 0}
-        edited={all().some((name) => props.form.edits()[name] !== undefined)}
-        reset={resettable().length > 0 ? t().resetTo(usual()) : undefined}
+        back={passing().length > 0 ? back() : undefined}
+        edited={all().some((name) => name in props.form.edits())}
+        reset={resettable().length === 0 ? undefined : passing().length > 0 ? t().backTo(back()) : t().resetTo(sides(props.form.defaultOf))}
         onReset={() => {
           for (const name of resettable()) {
-            props.form.change(name, null);
+            props.form.change(name, props.form.isPassing(name) ? undefined : null);
           }
         }}
       >
@@ -329,7 +326,6 @@ export function Buffer(props: { form: Form }): JSX.Element {
               { value: false, label: t().bySize },
             ]}
             value={byTime()}
-            disabled={isLocked(props.form, "by_time")}
             onValue={(value) => props.form.change("by_time", value)}
           />
         </div>

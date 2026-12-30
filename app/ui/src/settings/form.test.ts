@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+import { flush } from "solid-js";
+import type { Setting, SettingsChange, SettingsDocument } from "../types.ts";
+import type { Form } from "./form.ts";
+import { createForm, discard, edits } from "./form.ts";
+
+const plain = <T>(value: T): Setting<T> => ({ value, default: value, source: "default" });
+
+const given = (writable: boolean): SettingsDocument => ({
+  version: "",
+  file: "config.json",
+  writable,
+  settings: {
+    cache: { value: 256, default: 64, source: "session", config: { value: 128, source: "env" } },
+    preload: plain(128),
+    download_limit: writable
+      ? { value: 500, default: null, source: "file" }
+      : { value: 500, default: null, source: "session", config: { value: null, source: "file" } },
+    auth: { value: "***", default: null, source: "session", config: { source: "env" } },
+    s3_secret_key: { value: "***", default: null, source: "session", config: { source: "default" } },
+    connections: plain(50),
+    listen: plain("127.0.0.1:8090"),
+    listen_tls: plain(null),
+    cert: plain(null),
+    key: plain(null),
+    no_auth: plain(false),
+    hosts: plain([]),
+    read_ahead: plain(75),
+    by_time: plain(false),
+    seconds_ahead: plain(45),
+    seconds_behind: plain(15),
+    disconnect_timeout: plain(30),
+    upload_limit: plain(null),
+    dht: plain(true),
+    pex: plain(true),
+    utp: plain(true),
+    encryption: plain("auto"),
+    ipv6: plain("auto"),
+    trackers: plain(null),
+    downloads: plain("/downloads"),
+    s3_endpoint: plain(null),
+    s3_region: plain(null),
+    s3_bucket: plain(null),
+    s3_prefix: plain(null),
+    s3_access_key: plain(null),
+  },
+});
+
+const change: Form["change"] = (key, value) => {
+  createForm(() => given(true)).change(key, value);
+  flush();
+};
+
+beforeEach(() => {
+  discard();
+  flush();
+});
+
+void test("what a restart would bring back is asked for as such", () => {
+  const form = createForm(() => given(true));
+  assert.ok(form.isPassing("cache"));
+  change("cache", 300);
+  assert.deepEqual([form.now("cache"), form.configOf("cache"), form.isPassing("cache")], [300, 128, true]);
+  // The same value as an own one would stay until a restart.
+  change("cache", 128);
+  assert.deepEqual(Object.entries(edits()), [["cache", undefined]]);
+  assert.deepEqual([form.now("cache"), form.now("preload"), form.isPassing("cache")], [128, 64, false]);
+  change("auth", undefined);
+  change("s3_secret_key", undefined);
+  assert.deepEqual([form.now("auth"), form.now("s3_secret_key")], ["***", null]);
+  change("cache", 256);
+  change("connections", undefined);
+  assert.deepEqual(Object.keys(edits()), ["auth", "s3_secret_key"]);
+});
+
+void test("an edit lasts only until a restart where there is no file to keep it", () => {
+  const [kept, passing] = [createForm(() => given(true)), createForm(() => given(false))];
+  change("connections", 60);
+  change("download_limit", null);
+  assert.deepEqual([kept.isPassing("connections"), kept.isPassing("download_limit")], [false, false]);
+  assert.deepEqual([passing.isPassing("connections"), passing.isPassing("download_limit")], [true, true]);
+  assert.equal(passing.configOf("download_limit"), null);
+});
+
+void test("the usual preload goes by the memory there is by then", () => {
+  const document = given(true);
+  document.settings.preload = { value: 100, default: 128, source: "session", config: { value: 64, source: "default" } };
+  const form = createForm(() => document);
+  form.change("preload", 64);
+  flush();
+  // A restart would make it 64, but until then half of 256 is 128.
+  assert.deepEqual(Object.entries(edits()), [["preload", 64]]);
+  form.change("preload", undefined);
+  flush();
+  assert.equal(form.now("preload"), 128);
+});
+
+const lowered = (preload: Setting<number>, cache: number | undefined): SettingsChange["preload"] => {
+  const document = { ...given(true), settings: { ...given(true).settings, preload } };
+  const form = createForm(() => document);
+  form.change("cache", cache);
+  flush();
+  return form.edits().preload;
+};
+
+void test("less memory lowers a preload that it may change", () => {
+  const file: Setting<number> = { value: 200, default: 128, source: "file" };
+  const passing: Setting<number> = { ...file, source: "session", config: { value: 30, source: "env" } };
+  assert.deepEqual([lowered(file, 100), lowered(passing, 100), lowered({ ...file, source: "env" }, 100)], [100, 100, undefined]);
+  // The memory goes back to 128 of the start, and the file is not to change for that.
+  assert.deepEqual([lowered(file, undefined), lowered(passing, undefined)], [undefined, 128]);
+});
