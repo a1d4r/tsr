@@ -4,8 +4,10 @@
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use tokio::task::{JoinHandle, spawn_local, yield_now};
+use tokio::time::timeout;
 use tsr_engine::InfoHash;
 use tsr_wire::torrent::{BLOCK, File, Info};
 
@@ -16,6 +18,8 @@ use crate::settings::Settings;
 /// The cache keeps no more of the end of a file than this, nor than a sixteenth of itself.
 /// The start of a file comes first: the end has at most half of what is fetched.
 const INDEX: u64 = 4 << 20;
+/// Without anything new for so long a preload is over: its readers take room that others need.
+const PATIENCE: Duration = Duration::from_secs(90);
 
 pub struct Preload {
     pub planned: u64,
@@ -81,7 +85,7 @@ pub fn start(
     }))
 }
 
-/// Reads a part to its end, or until the torrent is closed.
+/// Reads a part to its end, or until the torrent is closed or gives nothing.
 async fn read(
     library: &Library,
     hash: &InfoHash,
@@ -92,7 +96,7 @@ async fn read(
     let Ok(mut reader) = library.engine.open(hash, file, part).await else {
         return;
     };
-    while reader.left() > 0 && reader.ready().await.is_ok() {
+    while reader.left() > 0 && matches!(timeout(PATIENCE, reader.ready()).await, Ok(Ok(()))) {
         let all = reader.give(|parts| Ok(parts.iter().map(|part| part.len()).sum()));
         given.set(given.get() + all.unwrap_or(0) as u64);
         yield_now().await;
@@ -101,7 +105,41 @@ async fn read(
 
 #[cfg(test)]
 mod tests {
+    use tokio::time::{pause, sleep};
+    use tsr_wire::torrent::{Torrent, info_hash};
+
     use super::*;
+    use crate::stand::{Directory, Server, form, show};
+
+    #[test]
+    fn a_preload_nobody_feeds_ends() {
+        // Not `run`: its clock ends a test long before.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build_local(tokio::runtime::LocalOptions::default());
+        runtime.unwrap().block_on(async {
+            let server = Server::new(Directory::new(), None);
+            let file = show();
+            server.ask(form(&[], &file)).await;
+            let hash = info_hash(Torrent::parse(&file).unwrap().info_bytes);
+            let library = &server.app.library;
+            let status = library.engine.status(&hash).unwrap();
+            let files = library.files(&hash, &status.info.unwrap()).unwrap();
+            let settings = server.app.config.settings();
+            pause();
+            let preload = start(library, hash, &files, 0, &settings).unwrap();
+            let readers = || {
+                library
+                    .engine
+                    .cache(&hash)
+                    .map_or(0, |cache| cache.readers.len())
+            };
+            sleep(PATIENCE - Duration::from_secs(1)).await;
+            assert!(!preload.is_finished() && readers() > 0);
+            sleep(Duration::from_secs(2)).await;
+            assert!(preload.is_finished() && readers() == 0);
+        });
+    }
 
     #[test]
     fn what_is_planned_fits_the_cache() {
