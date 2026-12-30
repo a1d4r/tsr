@@ -17,7 +17,7 @@ auth:
 config:
   cache: 64
 
-# More variables of the container, such as TSR_S3_SECRET_KEY from a Secret. They go before "config". The
+# More variables of the container, such as TSR_S3_SECRET_KEY from a Secret. They override "config". The
 # password is not for here: auth.existingSecret takes it from a Secret.
 env: []
 
