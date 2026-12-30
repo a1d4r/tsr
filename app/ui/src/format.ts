@@ -28,7 +28,8 @@ export function clock(seconds: number): string {
 }
 
 /** The day of a Unix time in seconds. */
-export const date = (seconds: number): string => new Date(seconds * 1000).toLocaleDateString(lang(), { dateStyle: "medium" });
+export const date = (seconds: number): string =>
+  new Date(seconds * 1000).toLocaleDateString(lang(), { dateStyle: "medium" }).replace(/ /g, "\u00a0");
 
 /** A share from 0 to 1. */
 export const percent = (share: number): string => share.toLocaleString(lang(), { style: "percent" });
