@@ -29,8 +29,9 @@ const MAX_NUMBERED: usize = 1024;
 const MAX_EARLY: usize = MAX_SACK * 8;
 /// Charged for a packet past a gap besides its data, or empty ones would cost memory for free.
 const EARLY_OVERHEAD: usize = 64;
-/// An empty receive buffer larger than this is given back.
-const SPARE: usize = 16 << 10;
+/// An empty receive buffer larger than this is given back. A block and its header fit.
+const SPARE: usize = 32 << 10;
+const _: () = assert!(SPARE <= MIN_LIMIT);
 
 /// A packet is lost when one sent this many later has arrived. The count grows up to the second
 /// number while that proves wrong; libutp tells of 32 packets past a gap and no more.
