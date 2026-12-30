@@ -2,8 +2,8 @@ image:
   repository: ghcr.io/janeblower/tsr
   tag: ""
 
-# Without a password anyone who reaches the service can add and delete torrents: disable it only on a
-# network you trust.
+# Without a password anyone who reaches the service can add and delete torrents and change the settings:
+# disable it only on a network you trust.
 auth:
   enabled: true
   # USER:PASSWORD, or a list of them.
@@ -11,12 +11,14 @@ auth:
   # Or a Secret of your own with the key "accounts".
   existingSecret: ""
 
-# The keys of tsr.json. The web interface shows them but cannot change them. To change them there, set
-# null: they are then kept on the volume, and "resources" must be raised by hand along with the cache.
+# The keys of config.json: docs/settings.md. What is changed in the web interface lasts until the pod
+# starts again. To keep it, set null: the file is then on the volume, and "resources" must be raised by
+# hand along with the cache.
 config:
   cache: 64
 
-# More variables of the container, such as TSR_S3_SECRET_KEY from a Secret.
+# More variables of the container, such as TSR_S3_SECRET_KEY from a Secret. They go before "config". The
+# password is not for here: auth.existingSecret takes it from a Secret.
 env: []
 
 # Empty: memory follows config.cache, or the value of TSR_CACHE in "env", plus 32 MiB requested and
@@ -47,5 +49,6 @@ httpRoute:
   #   namespace: default
   #   sectionName: https
   parentRefs: []
+  # Without a password full names only, no "*".
   # - tsr.example.com
   hostnames: []

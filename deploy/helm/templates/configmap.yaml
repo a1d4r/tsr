@@ -12,6 +12,12 @@
 {{- fail (printf "config.%s would be readable in a ConfigMap: use %s" $name $where) }}
 {{- end }}
 {{- end }}
+{{- if .Values.config.listen }}
+{{- fail "config.listen has no effect in the container: use service.port" }}
+{{- end }}
+{{- if and .Values.config.no_auth .Values.auth.enabled }}
+{{- fail "config.no_auth contradicts auth.enabled: set auth.enabled=false instead" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

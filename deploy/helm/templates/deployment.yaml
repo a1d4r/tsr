@@ -24,7 +24,7 @@ spec:
       labels:
         {{- include "tsr.labels" . | nindent 8 }}
       annotations:
-        # Both are read at the start only.
+        # The server watches neither of them: a change needs a new pod.
         checksum/config: {{ toJson .Values.config | sha256sum }}
         checksum/auth: {{ toJson .Values.auth | sha256sum }}
     spec:
