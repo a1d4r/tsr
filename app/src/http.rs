@@ -742,6 +742,11 @@ mod tests {
                     false,
                 ),
                 (
+                    "POST /torrents HTTP/1.1\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n".to_string(),
+                    501,
+                    false,
+                ),
+                (
                     "POST /torrents HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nx\r\n".to_string(),
                     400,
                     false,
