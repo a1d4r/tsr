@@ -16,18 +16,18 @@ type FieldProps = {
   autofocus?: boolean;
 };
 
-type FrameProps = Pick<FieldProps, "label" | "bare" | "hint" | "error"> & { id: string; children: JSX.Element };
+type FrameProps = { id: string; field: Pick<FieldProps, "label" | "bare" | "hint" | "error">; children: JSX.Element };
 
 function Frame(props: FrameProps): JSX.Element {
   return (
     <div class="field">
-      <label for={props.id} class={{ unseen: props.bare }}>
-        {props.label}
+      <label for={props.id} class={{ unseen: props.field.bare }}>
+        {props.field.label}
       </label>
       {props.children}
-      <Show when={props.error || props.hint}>
-        <p id={`${props.id}-note`} class={["note", { bad: Boolean(props.error) }]}>
-          <Lines text={props.error || props.hint || ""} />
+      <Show when={props.field.error || props.field.hint}>
+        <p id={`${props.id}-note`} class={["note", { bad: Boolean(props.field.error) }]}>
+          <Lines text={props.field.error || props.field.hint || ""} />
         </p>
       </Show>
     </div>
@@ -48,7 +48,7 @@ type TextFieldProps = FieldProps & {
 export function TextField(props: TextFieldProps): JSX.Element {
   const id = createUniqueId();
   return (
-    <Frame id={id} label={props.label} bare={props.bare} hint={props.hint} error={props.error}>
+    <Frame id={id} field={props}>
       <input
         id={id}
         class="input"
@@ -79,7 +79,7 @@ type NumberFieldProps = FieldProps & {
 export function NumberField(props: NumberFieldProps): JSX.Element {
   const id = createUniqueId();
   return (
-    <Frame id={id} label={props.label} bare={props.bare} hint={props.hint} error={props.error}>
+    <Frame id={id} field={props}>
       <span class="number">
         <Show when={props.unit}>
           <span class="unit">{props.unit}</span>
@@ -152,7 +152,7 @@ type TextAreaProps = FieldProps & {
 export function TextArea(props: TextAreaProps): JSX.Element {
   const id = createUniqueId();
   return (
-    <Frame id={id} label={props.label} bare={props.bare} hint={props.hint} error={props.error}>
+    <Frame id={id} field={props}>
       <textarea
         id={id}
         class="input"
@@ -254,7 +254,7 @@ export function Select<T extends string>(props: SelectProps<T>): JSX.Element {
   const id = createUniqueId();
   const chosen = (): string => props.options.find((option) => option.value === props.value)?.label ?? props.value;
   return (
-    <Frame id={id} label={props.label} bare={props.bare} hint={props.hint}>
+    <Frame id={id} field={props}>
       <Menu
         id={id}
         label={`${props.label}: ${chosen()}`}
