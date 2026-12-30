@@ -243,8 +243,7 @@ impl Engine {
             Source::Magnet(link) => {
                 let link = Magnet::parse(link)?;
                 let hash = link.info_hash;
-                let hex = || hash.iter().map(|byte| format!("{byte:02x}")).collect();
-                let name = link.name.unwrap_or_else(hex);
+                let name = link.name.unwrap_or_else(|| tsr_wire::link::hex(&hash));
                 // Each of its trackers is as good as the others.
                 let tiers = link.trackers.into_iter().map(|url| vec![url]).collect();
                 self.open_or_add(hash, |state| {
