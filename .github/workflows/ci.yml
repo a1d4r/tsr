@@ -47,6 +47,14 @@ jobs:
       - if: runner.arch == 'X64'
         run: cargo check --manifest-path libs/utp/fuzz/Cargo.toml
       - run: cargo test --workspace --locked
+      # The title of the file is another one: this one is set by the running script.
+      - if: runner.arch == 'X64'
+        name: The page opens in a browser
+        run: |
+          target/debug/tsr --listen 127.0.0.1:8090 --dir "$RUNNER_TEMP/tsr" &
+          curl --fail --silent --retry 5 --retry-all-errors http://127.0.0.1:8090/healthz
+          google-chrome --headless=new --virtual-time-budget=3000 --dump-dom http://127.0.0.1:8090/ |
+            grep -q 'Torrents · TSR</title>'
 
   windows:
     runs-on: windows-latest
