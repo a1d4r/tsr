@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::io::{self, IoSlice, IoSliceMut};
+use std::iter;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -21,15 +22,25 @@ pub const RC4: u8 = 2;
 /// A port of an address in both protocols. The engine calls over both: at one that is not taken
 /// the stand of another test may answer, which has the same film.
 pub async fn port(address: impl Into<IpAddr>) -> (TcpSocket, UdpSocket) {
+    port_of(address, iter::repeat(0)).await
+}
+
+/// The first of these ports that is free.
+pub async fn port_of(
+    address: impl Into<IpAddr>,
+    ports: impl IntoIterator<Item = u16>,
+) -> (TcpSocket, UdpSocket) {
     let address = address.into();
-    loop {
+    for port in ports {
         let tcp = TcpSocket::new_v4().unwrap();
-        tcp.bind((address, 0).into()).unwrap();
         // Windows keeps some ports from one protocol and not from the other.
-        if let Ok(udp) = UdpSocket::bind(tcp.local_addr().unwrap()).await {
+        if tcp.bind((address, port).into()).is_ok()
+            && let Ok(udp) = UdpSocket::bind(tcp.local_addr().unwrap()).await
+        {
             return (tcp, udp);
         }
     }
+    panic!("no port is free");
 }
 
 /// Takes encrypted handshakes, chooses this method and counts the connections it hung up on.

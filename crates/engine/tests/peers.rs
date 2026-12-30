@@ -2022,19 +2022,15 @@ fn a_peer_that_is_here_already_is_not_answered() {
     run(async {
         let film = film();
         // Which of two calls stays depends on the ports.
-        let mut seen = [false; 2];
-        while seen != [true; 2] {
-            // Windows gives ports out in order: one from before the engine is there and one from after.
-            let before = fronts::port(Ipv4Addr::LOCALHOST).await;
+        for is_higher in [false, true] {
             let engine = engine(8 * PIECE);
             let (hash, us) = at_tracker(&engine, &film).await;
-            let after = fronts::port(Ipv4Addr::LOCALHOST).await;
-            let is_higher = us.port() < after.0.local_addr().unwrap().port();
-            let (socket, udp) = if seen[usize::from(is_higher)] {
-                before
+            let ports: &mut dyn Iterator<Item = u16> = if is_higher {
+                &mut (us.port()..=u16::MAX).skip(1)
             } else {
-                after
+                &mut (1024..us.port()).rev()
             };
+            let (socket, udp) = fronts::port_of(Ipv4Addr::LOCALHOST, ports).await;
             let listener = socket.listen(16).unwrap();
             let address = listener.local_addr().unwrap();
             engine.add_peers(&hash, [address]);
@@ -2042,7 +2038,6 @@ fn a_peer_that_is_here_already_is_not_answered() {
             while engine.status(&hash).unwrap().peers.connected == 0 {
                 sleep(Duration::from_millis(5)).await;
             }
-            seen[usize::from(us.port() < address.port())] = true;
             let endpoint = Endpoint::new(udp, 1 << 20);
             assert!(call(&endpoint, us, hash).await.is_none(), "we called it");
             assert_eq!(engine.status(&hash).unwrap().peers.connected, 1);
