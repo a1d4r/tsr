@@ -12,8 +12,7 @@ auth:
   existingSecret: ""
 
 # The keys of config.json: docs/settings.md. What is changed in the web interface lasts until the pod
-# starts again. To keep it, set null: the file is then on the volume, and "resources" must be raised by
-# hand along with the cache.
+# starts again. To keep it, set persistence.config.
 config:
   cache: 64
 
@@ -31,6 +30,10 @@ persistence:
   size: 1Gi
   # Empty: the default class of the cluster.
   storageClass: ""
+  # Keep the settings on the volume, in /data/config.json, where the web interface can change them. The
+  # server then knows nothing of "config" above, and starts with the defaults if there is no file yet.
+  # Only config.cache still counts, for the memory of the pod: raise it before the cache itself.
+  config: false
   # A volume for downloads, of any kind Kubernetes has. User 65532 must be able to write there.
   # nfs: { server: 192.168.1.2, path: /video }
   downloads: {}

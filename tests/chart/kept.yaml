@@ -1,0 +1,8 @@
+image: { tag: t }
+auth: { enabled: false }
+config: { cache: 128, hosts: [ignored.example.com] }
+persistence: { config: true }
+httpRoute:
+  enabled: true
+  parentRefs: [{ name: gateway }]
+  hostnames: [tsr.example.com]

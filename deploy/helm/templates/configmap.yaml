@@ -1,4 +1,4 @@
-{{- if .Values.config }}
+{{- if and .Values.config (not .Values.persistence.config) }}
 {{- $config := deepCopy .Values.config }}
 {{- range list "encryption" "ipv6" }}
 {{- /* What YAML makes of off and on without quotes. */}}
