@@ -19,7 +19,8 @@ Usage: tsr [OPTIONS]
   --key FILE                 its key, in PEM
   --auth USER:PASSWORD       ask for a password; @FILE has one or more of these, a
                              line each, and keeps them out of the list of processes
-  --no-auth                  serve other machines without a password
+  --no-auth                  serve other machines without a password: whoever reaches the
+                             server may change its settings, too
   --hosts NAME,NAME          without a password, answer to these names too
   --cache MIB                memory for pieces, 64 by default
   --read-ahead PERCENT       how much of it is for what comes next, from 5 to 100; the rest keeps
