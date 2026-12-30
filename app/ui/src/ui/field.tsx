@@ -67,7 +67,7 @@ export function TextField(props: TextFieldProps): JSX.Element {
   );
 }
 
-type NumberFieldProps = FieldProps & {
+type NumberFieldProps = Pick<FieldProps, "label" | "describedby" | "placeholder"> & {
   /** Whole and not negative; `null` is an empty field. */
   value: number | null;
   onValue: (value: number | null) => void;
@@ -77,25 +77,22 @@ type NumberFieldProps = FieldProps & {
 
 // Not type="number": there the arrows of a remote would change the number instead of leaving it.
 export function NumberField(props: NumberFieldProps): JSX.Element {
-  const id = createUniqueId();
   return (
-    <Frame id={id} field={props}>
+    <div class="field">
       <span class="number">
         <Show when={props.unit}>
           <span class="unit">{props.unit}</span>
         </Show>
         <input
-          id={id}
           class="input"
+          aria-label={props.label}
           inputmode="numeric"
           maxlength={12}
           value={props.value ?? ""}
           placeholder={props.placeholder}
-          disabled={props.disabled}
-          autofocus={props.autofocus}
           autocomplete="off"
-          aria-invalid={props.error || props.describedby ? "true" : undefined}
-          aria-describedby={noteOf(id, props)}
+          aria-invalid={props.describedby ? "true" : undefined}
+          aria-describedby={props.describedby}
           onInput={(event) => {
             const digits = event.currentTarget.value.replace(/\D/g, "");
             props.onValue(digits === "" ? null : Number(digits));
@@ -104,7 +101,7 @@ export function NumberField(props: NumberFieldProps): JSX.Element {
           }}
         />
       </span>
-    </Frame>
+    </div>
   );
 }
 

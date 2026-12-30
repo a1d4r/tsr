@@ -228,7 +228,6 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
   return (
     <Row form={props.form} name={props.name} onReset={() => setEmptied(false)}>
       <NumberField
-        bare
         label={t()[props.name]}
         describedby={wrongId(props.name)}
         unit={unitOf(props.name)}
