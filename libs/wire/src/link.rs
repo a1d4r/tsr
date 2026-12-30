@@ -1,6 +1,7 @@
 //! What clients name torrents by.
 
 use std::borrow::Cow;
+use std::fmt::Write;
 
 use crate::magnet::{Magnet, parse_hash, percent};
 
@@ -33,8 +34,12 @@ impl Link {
     }
 }
 
-pub fn hex(hash: &[u8; 20]) -> String {
-    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+pub fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 /// A value of a query without its percent encoding. A `%` that encodes nothing stays.
