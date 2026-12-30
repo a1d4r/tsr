@@ -1999,3 +1999,49 @@ fn it_is_told_why_nothing_comes() {
         assert_eq!(trouble(), Some(Trouble::Unreachable));
     });
 }
+
+/// A peer that is connected to us calls from the same address: it must not take our answer for a
+/// second connection, or it may leave the first for it.
+#[test]
+fn a_peer_that_is_here_already_is_not_answered() {
+    /// The call, if the engine answers it.
+    async fn call(endpoint: &Endpoint, us: SocketAddr, hash: InfoHash) -> Option<tsr_utp::Stream> {
+        let call = endpoint.connect(us).await.unwrap();
+        let hello = Handshake::new(hash, [7; 20]).encode();
+        call.try_write_vectored(&[IoSlice::new(&hello)]).unwrap();
+        call.readable().await.unwrap();
+        let answer = call.try_read_vectored(&mut [IoSliceMut::new(&mut [0; 100])]);
+        matches!(answer, Ok(1..)).then_some(call)
+    }
+    run(async {
+        let film = film();
+        // Which of two calls stays depends on the ports.
+        let mut seen = [false; 2];
+        while seen != [true; 2] {
+            let engine = engine(8 * PIECE);
+            let (hash, us) = at_tracker(&engine, &film).await;
+            let (socket, udp) = fronts::port(Ipv4Addr::LOCALHOST).await;
+            let listener = socket.listen(16).unwrap();
+            let address = listener.local_addr().unwrap();
+            engine.add_peers(&hash, [address]);
+            let _ours = accept(&listener).await;
+            while engine.status(&hash).unwrap().peers.connected == 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
+            seen[usize::from(us.port() < address.port())] = true;
+            let endpoint = Endpoint::new(udp, 1 << 20);
+            assert!(call(&endpoint, us, hash).await.is_none(), "we called it");
+            assert_eq!(engine.status(&hash).unwrap().peers.connected, 1);
+
+            // One that called us first.
+            let (_taken, udp) = fronts::port(Ipv4Addr::LOCALHOST).await;
+            let endpoint = Endpoint::new(udp, 1 << 20);
+            let _theirs = call(&endpoint, us, hash).await.unwrap();
+            while engine.status(&hash).unwrap().peers.connected == 1 {
+                sleep(Duration::from_millis(5)).await;
+            }
+            assert!(call(&endpoint, us, hash).await.is_none(), "it called us");
+            assert_eq!(engine.status(&hash).unwrap().peers.connected, 2);
+        }
+    });
+}

@@ -825,13 +825,21 @@ impl Shared {
         }
     }
 
-    /// Whether our call to a peer stands and the one that has come from it does not. When calls
-    /// cross, both sides have to keep the same one.
+    /// Whether a call that has come from a peer is not to be taken: it is connected already, or our
+    /// call to it stands. When calls cross, both sides have to keep the same one.
     pub fn keeps_own(&self, id: TorrentId, peer: SocketAddr, theirs: &[u8; 20]) -> bool {
         let state = self.state.borrow();
-        let torrent = state.torrents.get(&id);
-        let address = torrent.and_then(|torrent| torrent.addresses.get(&peer));
-        if !address.is_some_and(|address| address.task.is_some() && address.reached) {
+        let Some(torrent) = state.torrents.get(&id) else {
+            return false;
+        };
+        let Some(address) = torrent.addresses.get(&peer) else {
+            return false;
+        };
+        // For the call we answer the peer may leave the connection there is.
+        if torrent.links.contains_key(&address.id) {
+            return true;
+        }
+        if address.task.is_none() || !address.reached {
             return false;
         }
         if theirs.starts_with(CLIENT) {
