@@ -1,7 +1,8 @@
 //! Message stream encryption: the obfuscated handshake and RC4.
 //!
 //! It hides the protocol from simple filters and keeps no secrets, so nothing here takes care to
-//! run in constant time.
+//! run in constant time. Peers may agree on a plain stream after it; that hides nothing, so here it
+//! is neither offered nor taken.
 //!
 //! On the side that connects [`begin`] gives the first bytes to send, [`Begun::answer`] takes the
 //! peer's key and gives the next, and [`Offered::finish`] reads what the peer chose. On the other
@@ -26,7 +27,6 @@ pub const MAX_OFFER: usize = MAX_PAD + 40 + VC.len() + CHOICE + MAX_PAD + 2 + MA
 const VC: [u8; 8] = [0; 8];
 /// The methods and the length of the padding.
 const CHOICE: usize = 6;
-const PLAIN: u32 = 1;
 const RC4: u32 = 2;
 
 /// Starts a handshake. `secret` and `pad` are random; of `pad` up to [`MAX_PAD`] bytes are used.
@@ -48,14 +48,12 @@ pub struct Begun {
 }
 
 impl Begun {
-    /// Offers RC4 and, if it will do, a plain stream, which qBittorrent refuses alone, and sends
-    /// `handshake` along. `pad` is random and as long as in [`begin`]. Gives what to send next;
-    /// after it nothing may be sent before the peer has chosen.
+    /// Offers RC4 alone and sends `handshake` along. `pad` is random and as long as in [`begin`].
+    /// Gives what to send next; after it nothing may be sent before the peer has chosen.
     pub fn answer(
         self,
         key: &[u8; KEY],
         handshake: &peer::Handshake,
-        plain: bool,
         pad: &[u8],
     ) -> (Offered, Vec<u8>) {
         let shared = power(key, &self.secret);
@@ -70,14 +68,13 @@ impl Begun {
         let sealed = out.len();
         let pad = padding(pad);
         out.extend_from_slice(&VC);
-        let methods = if plain { PLAIN | RC4 } else { RC4 };
-        out.extend_from_slice(&methods.to_be_bytes());
+        out.extend_from_slice(&RC4.to_be_bytes());
         out.extend_from_slice(&(pad.len() as u16).to_be_bytes());
         out.extend_from_slice(pad);
         out.extend_from_slice(&(peer::Handshake::LEN as u16).to_be_bytes());
         out.extend_from_slice(&handshake.encode());
         cipher.send.apply(&mut out[sealed..]);
-        (Offered { cipher, plain }, out)
+        (Offered { cipher }, out)
     }
 }
 
@@ -85,17 +82,14 @@ impl Begun {
 #[derive(Clone)]
 pub struct Offered {
     cipher: Cipher,
-    plain: bool,
 }
 
 /// How the stream goes on.
 #[derive(Clone)]
 pub struct Agreed {
-    /// How much of the input the handshake took. The peer's stream follows, encrypted if there is
-    /// a cipher.
+    /// How much of the input the handshake took. The peer's stream follows, encrypted.
     pub used: usize,
-    /// `None` if both sides go on in the open.
-    pub cipher: Option<Cipher>,
+    pub cipher: Cipher,
 }
 
 /// The two directions of an encrypted stream.
@@ -121,11 +115,9 @@ impl Offered {
         };
         cipher.receive.apply(&mut choice);
         let [a, b, c, d, high, low] = choice;
-        let encrypted = match u32::from_be_bytes([a, b, c, d]) {
-            PLAIN if self.plain => false,
-            RC4 => true,
-            _ => return Err("encryption method never offered"),
-        };
+        if u32::from_be_bytes([a, b, c, d]) != RC4 {
+            return Err("encryption method never offered");
+        }
         let last = usize::from(u16::from_be_bytes([high, low]));
         if last > MAX_PAD {
             return Err("padding of the encrypted handshake too long");
@@ -136,7 +128,7 @@ impl Offered {
         cipher.receive.apply(&mut [0; MAX_PAD][..last]);
         Ok(Some(Agreed {
             used: start + CHOICE + last,
-            cipher: encrypted.then_some(cipher),
+            cipher,
         }))
     }
 }
@@ -179,14 +171,13 @@ pub struct Accepted {
 }
 
 impl Accepting {
-    /// Reads the peer's offer from all that came after its key, and takes the plain stream if it
-    /// has the choice and `plain` is set. `torrents` are the hashes of those we have. `None` means that more is
-    /// needed, never once there are [`MAX_OFFER`] bytes. `pad` is as in [`begin`].
+    /// Reads the peer's offer from all that came after its key. `torrents` are the hashes of those
+    /// we have. `None` means that more is needed, never once there are [`MAX_OFFER`] bytes. `pad`
+    /// is as in [`begin`].
     pub fn finish(
         &self,
         input: &[u8],
         torrents: impl IntoIterator<Item = [u8; 20]>,
-        plain: bool,
         pad: &[u8],
     ) -> Result<Option<Accepted>, &'static str> {
         let shared = &self.shared;
@@ -220,11 +211,9 @@ impl Accepting {
         if offer[..VC.len()] != VC {
             return Err("malformed encrypted handshake");
         }
-        let encrypted = match offer[VC.len() + 3] {
-            methods if plain && u32::from(methods) & PLAIN != 0 => false,
-            methods if u32::from(methods) & RC4 != 0 => true,
-            _ => return Err("no encryption method known"),
-        };
+        if u32::from(offer[VC.len() + 3]) & RC4 == 0 {
+            return Err("no encryption method known");
+        }
         let mut length = usize::from(u16::from_be_bytes([offer[12], offer[13]]));
         if length > MAX_PAD {
             return Err("padding of the encrypted handshake too long");
@@ -241,7 +230,7 @@ impl Accepting {
         };
         let pad = padding(pad);
         let mut reply = VC.to_vec();
-        reply.extend_from_slice(&(if encrypted { RC4 } else { PLAIN }).to_be_bytes());
+        reply.extend_from_slice(&RC4.to_be_bytes());
         reply.extend_from_slice(&(pad.len() as u16).to_be_bytes());
         reply.extend_from_slice(pad);
         cipher.send.apply(&mut reply);
@@ -249,7 +238,7 @@ impl Accepting {
             info_hash,
             agreed: Agreed {
                 used: start,
-                cipher: encrypted.then_some(cipher),
+                cipher,
             },
             first,
             reply,
@@ -416,6 +405,9 @@ impl Rc4 {
 mod tests {
     use super::*;
 
+    /// The method of a plain stream.
+    const PLAIN: u32 = 1;
+
     fn ours() -> peer::Handshake {
         peer::Handshake::new([7; 20], *b"-TS0010-abcdefghijkl")
     }
@@ -441,19 +433,15 @@ mod tests {
             let mut receive = Rc4::new(&hash(&[b"keyA", &shared, torrent]));
             let mut sealed = sealed.to_vec();
             receive.apply(&mut sealed);
-            assert_eq!(sealed[..12], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3]);
+            assert_eq!(sealed[..12], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
             assert_eq!(sealed[12..14], (pad as u16).to_be_bytes());
             assert_eq!(sealed[14 + pad..][..2], [0, 68]);
             assert_eq!(sealed[16 + pad..], ours().encode());
 
             let mut send = Rc4::new(&hash(&[b"keyB", &shared, torrent]));
-            let mut answer = [&VC[..], &self.choice].concat();
+            let mut answer = [&VC[..], &self.choice, &self.stream].concat();
             send.apply(&mut answer);
-            let mut stream = self.stream.clone();
-            if self.choice[3] == RC4 as u8 {
-                send.apply(&mut stream);
-            }
-            ([&self.pad[..], &answer, &stream].concat(), receive)
+            ([&self.pad[..], &answer].concat(), receive)
         }
     }
 
@@ -466,7 +454,7 @@ mod tests {
         let (begun, hello) = begin([0x5a; 20], &vec![1; pads[0]]);
         assert_eq!(hello.len(), KEY + pads[0]);
         let key = power(&TWO, &peer.secret);
-        let (offered, offer) = begun.answer(&key, &ours(), true, &vec![2; pads[1]]);
+        let (offered, offer) = begun.answer(&key, &ours(), &vec![2; pads[1]]);
         let (answer, receive) = peer.answer(&hello, pads[1], &offer);
         (offered, answer, receive)
     }
@@ -512,13 +500,13 @@ mod tests {
     }
 
     #[test]
-    fn streams_go_on_as_the_peer_chose() {
-        for (method, pads, theirs, last) in [
-            (RC4, [0, 0], 0, 0),
-            (RC4, [MAX_PAD, MAX_PAD], MAX_PAD, MAX_PAD),
-            (PLAIN, [3, 5], 100, 7),
+    fn streams_go_on_encrypted() {
+        for (pads, theirs, last) in [
+            ([0, 0], 0, 0),
+            ([MAX_PAD, MAX_PAD], MAX_PAD, MAX_PAD),
+            ([3, 5], 100, 7),
         ] {
-            let peer = peer(theirs, choice(method, last));
+            let peer = peer(theirs, choice(RC4, last));
             let (offered, answer, receive) = shake(&peer, pads);
             let used = answer.len() - peer.stream.len();
             assert!(used <= MAX_CHOICE);
@@ -526,18 +514,15 @@ mod tests {
                 assert!(offered.finish(&answer[..end]).unwrap().is_none(), "{end}");
             }
             for end in used..=answer.len() {
-                let agreed = offered.finish(&answer[..end]).unwrap().unwrap();
+                let mut agreed = offered.finish(&answer[..end]).unwrap().unwrap();
                 assert_eq!(agreed.used, used);
                 let mut stream = answer[used..end].to_vec();
-                assert_eq!(agreed.cipher.is_some(), method == RC4);
-                if let Some(mut cipher) = agreed.cipher {
-                    cipher.receive.apply(&mut stream);
-                    let mut sent = *b"what we say next";
-                    cipher.send.apply(&mut sent);
-                    receive.clone().apply(&mut sent);
-                    assert_eq!(&sent, b"what we say next");
-                }
+                agreed.cipher.receive.apply(&mut stream);
                 assert_eq!(stream, peer.stream[..end - used]);
+                let mut sent = *b"what we say next";
+                agreed.cipher.send.apply(&mut sent);
+                receive.clone().apply(&mut sent);
+                assert_eq!(&sent, b"what we say next");
             }
         }
     }
@@ -546,6 +531,7 @@ mod tests {
     fn bad_answers_are_refused() {
         for (pad, choice) in [
             (0, choice(0, 0)),
+            (0, choice(PLAIN, 0)),
             (0, choice(PLAIN | RC4, 0)),
             (0, choice(RC4 << 8, 0)),
             (0, choice(RC4, MAX_PAD + 1)),
@@ -566,98 +552,72 @@ mod tests {
         let (accepting, answer) = accept([0x33; 20], key, &[3; 9]);
         assert_eq!(answer.len(), KEY + 9);
         let key = answer.first_chunk().unwrap();
-        let (offered, offer) = begun.answer(key, &ours(), true, &vec![2; pads[1]]);
+        let (offered, offer) = begun.answer(key, &ours(), &vec![2; pads[1]]);
         (accepting, [&hello[KEY..], &offer].concat(), offered)
     }
 
     const TORRENTS: [[u8; 20]; 2] = [[6; 20], [7; 20]];
 
+    /// Changes the methods in an offer without padding.
+    fn with_methods(input: &mut [u8], methods: u32) {
+        let at = 40 + VC.len() + 3;
+        input[at] ^= (methods ^ RC4) as u8;
+    }
+
     #[test]
     fn both_sides_come_to_the_same_end() {
-        for pads in [[0, 0], [MAX_PAD, MAX_PAD], [3, 50]] {
-            let (accepting, input, offered) = offer(pads);
+        for (pads, methods) in [
+            ([0, 0], RC4),
+            ([0, 0], PLAIN | RC4),
+            ([MAX_PAD, MAX_PAD], RC4),
+            ([3, 50], RC4),
+        ] {
+            let (accepting, mut input, offered) = offer(pads);
+            with_methods(&mut input, methods);
             for end in 0..input.len() {
-                let early = accepting.finish(&input[..end], TORRENTS, true, &[]);
+                let early = accepting.finish(&input[..end], TORRENTS, &[]);
                 assert!(early.unwrap().is_none(), "{end}");
             }
             let more = [&input[..], b"more"].concat();
-            let accepted = accepting.finish(&more, TORRENTS, true, &[5; 7]);
+            let accepted = accepting.finish(&more, TORRENTS, &[5; 7]);
             let accepted = accepted.unwrap().unwrap();
             assert_eq!(accepted.info_hash, ours().info_hash);
             assert_eq!(accepted.first, ours().encode());
             assert_eq!(accepted.agreed.used, input.len());
-            // We offer both ways, and the plain one costs less.
-            assert!(accepted.agreed.cipher.is_none());
             let reply = [&[3; 9], &accepted.reply[..]].concat();
             let agreed = offered.finish(&reply).unwrap().unwrap();
-            assert_eq!((agreed.used, agreed.cipher.is_some()), (reply.len(), false));
-        }
-    }
-
-    /// Changes the methods in an offer without padding.
-    fn with_methods(input: &mut [u8], methods: u32) {
-        for (at, byte) in methods.to_be_bytes().into_iter().enumerate() {
-            input[40 + VC.len() + at] ^= byte ^ [0, 0, 0, 3][at];
-        }
-    }
-
-    #[test]
-    fn a_peer_that_wants_encryption_gets_it() {
-        let (accepting, mut input, offered) = offer([0, 0]);
-        with_methods(&mut input, RC4);
-        let accepted = accepting
-            .finish(&input, TORRENTS, true, &[])
-            .unwrap()
-            .unwrap();
-        let theirs = offered.finish(&accepted.reply).unwrap().unwrap().cipher;
-        let (mut ours, mut theirs) = (accepted.agreed.cipher.unwrap(), theirs.unwrap());
-        for (from, to) in [
-            (&mut ours.send, &mut theirs.receive),
-            (&mut theirs.send, &mut ours.receive),
-        ] {
-            let mut stream = *b"what is said next";
-            from.apply(&mut stream);
-            to.apply(&mut stream);
-            assert_eq!(&stream, b"what is said next");
-        }
-    }
-
-    #[test]
-    fn a_plain_stream_is_not_taken_when_it_will_not_do() {
-        let (accepting, mut input, _) = offer([0, 0]);
-        let accepted = accepting.finish(&input, TORRENTS, false, &[]).unwrap();
-        assert!(accepted.unwrap().agreed.cipher.is_some());
-        with_methods(&mut input, PLAIN);
-        assert!(accepting.finish(&input, TORRENTS, false, &[]).is_err());
-
-        for (method, taken) in [(RC4, true), (PLAIN, false)] {
-            let (mut offered, answer, _) = shake(&peer(0, choice(method, 0)), [0, 0]);
-            offered.plain = false;
-            assert_eq!(offered.finish(&answer).is_ok(), taken);
+            assert_eq!(agreed.used, reply.len());
+            let (mut ours, mut theirs) = (accepted.agreed.cipher, agreed.cipher);
+            for (from, to) in [
+                (&mut ours.send, &mut theirs.receive),
+                (&mut theirs.send, &mut ours.receive),
+            ] {
+                let mut stream = *b"what is said next";
+                from.apply(&mut stream);
+                to.apply(&mut stream);
+                assert_eq!(&stream, b"what is said next");
+            }
         }
     }
 
     #[test]
     fn bad_offers_are_refused() {
         let (accepting, input, _) = offer([0, 0]);
-        assert!(accepting.finish(&input, [[6; 20]], true, &[]).is_err());
-        for methods in [0, 4] {
+        assert!(accepting.finish(&input, [[6; 20]], &[]).is_err());
+        for methods in [0, PLAIN, 4] {
             let mut input = input.clone();
             with_methods(&mut input, methods);
-            assert!(accepting.finish(&input, TORRENTS, true, &[]).is_err());
+            assert!(accepting.finish(&input, TORRENTS, &[]).is_err());
         }
         // The mark, the length of the padding, and that of what follows.
         for at in [40, 52, 54] {
             let mut input = input.clone();
             input[at] ^= 0xff;
-            assert!(
-                accepting.finish(&input, TORRENTS, true, &[]).is_err(),
-                "{at}"
-            );
+            assert!(accepting.finish(&input, TORRENTS, &[]).is_err(), "{at}");
         }
         let noise = [1; MAX_PAD + 20];
-        assert!(accepting.finish(&noise, TORRENTS, true, &[]).is_err());
-        let early = accepting.finish(&noise[1..], TORRENTS, true, &[]);
+        assert!(accepting.finish(&noise, TORRENTS, &[]).is_err());
+        let early = accepting.finish(&noise[1..], TORRENTS, &[]);
         assert!(early.unwrap().is_none());
     }
 
@@ -665,7 +625,7 @@ mod tests {
     fn padding_too_long_is_cut() {
         let (begun, hello) = begin([1; 20], &[0; MAX_PAD + 1]);
         assert_eq!(hello.len(), KEY + MAX_PAD);
-        let (_, offer) = begun.answer(&[2; KEY], &ours(), true, &[0; 1 << 17]);
+        let (_, offer) = begun.answer(&[2; KEY], &ours(), &[0; 1 << 17]);
         assert_eq!(offer.len(), 40 + 16 + MAX_PAD + peer::Handshake::LEN);
     }
 }

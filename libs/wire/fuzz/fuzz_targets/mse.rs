@@ -19,7 +19,7 @@ fuzz_target!(|data: &[u8]| {
     let mut key = [0; KEY];
     key[KEY - 1] = 1;
     let ours = Handshake::new([7; 20], [8; 20]);
-    let (offered, _) = begin([1; 20], &[]).0.answer(&key, &ours, true, &[]);
+    let (offered, _) = begin([1; 20], &[]).0.answer(&key, &ours, &[]);
     let hash = Sha1::new()
         .chain_update(b"keyB")
         .chain_update(key)
@@ -35,16 +35,11 @@ fuzz_target!(|data: &[u8]| {
         Ok(Some(agreed)) => {
             assert!(agreed.used <= wire.len().min(MAX_CHOICE));
             assert!(offered.finish(&wire[..agreed.used - 1]).unwrap().is_none());
-            let part = offered.finish(&wire[..agreed.used]).unwrap().unwrap();
-            assert_eq!(
-                (part.used, part.cipher.is_some()),
-                (agreed.used, agreed.cipher.is_some())
-            );
-            if let Some(mut cipher) = part.cipher {
-                let mut stream = wire[agreed.used..].to_vec();
-                cipher.receive.apply(&mut stream);
-                assert_eq!(stream, &answer[agreed.used - pad.len() - 8..]);
-            }
+            let mut part = offered.finish(&wire[..agreed.used]).unwrap().unwrap();
+            assert_eq!(part.used, agreed.used);
+            let mut stream = wire[agreed.used..].to_vec();
+            part.cipher.receive.apply(&mut stream);
+            assert_eq!(stream, &answer[agreed.used - pad.len() - 8..]);
         }
         Err(_) => {}
     }

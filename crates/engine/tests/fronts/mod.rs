@@ -104,8 +104,8 @@ async fn decrypt(
     }
     input.drain(..start);
     receive.apply(&mut input[..14]);
-    // RC4, with a plain stream or without.
-    assert!(input[..11] == [0; 11] && [2, 3].contains(&input[11]));
+    // A plain stream is not offered.
+    assert_eq!(input[..12], [&[0; 11][..], &[RC4]].concat());
     let pad = usize::from(u16::from_be_bytes([input[12], input[13]]));
     let whole = 14 + pad + 2 + Handshake::LEN;
     while input.len() < whole {
@@ -242,8 +242,8 @@ pub async fn calls(us: SocketAddr, peer: SocketAddr, hash: [u8; 20], encrypted: 
             }
             let rest = input.split_off(KEY);
             let key = input.first_chunk().unwrap();
-            let (offered, mut offer) = begun.answer(key, &hello, true, &[]);
-            // Asks for RC4 and nothing else.
+            let (offered, mut offer) = begun.answer(key, &hello, &[]);
+            // Would take a plain stream too, as most do.
             offer[40 + 8 + 3] ^= PLAIN;
             write(&stream, &offer).await?;
             input = rest;
@@ -254,11 +254,7 @@ pub async fn calls(us: SocketAddr, peer: SocketAddr, hash: [u8; 20], encrypted: 
                 read(&stream, &mut input).await?;
             };
             input.drain(..agreed.used);
-            cipher = agreed.cipher;
-            assert!(cipher.is_some());
-            if let Some(cipher) = &mut cipher {
-                cipher.receive.apply(&mut input);
-            }
+            cipher.insert(agreed.cipher).receive.apply(&mut input);
         } else {
             write(&stream, &hello.encode()).await?;
         }

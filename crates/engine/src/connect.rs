@@ -240,17 +240,16 @@ async fn decrypt(
             let open = state.torrents.values().filter(|torrent| torrent.open);
             open.map(|torrent| torrent.hash).collect()
         };
-        let accepted = accepting.finish(&input, hashes, false, &pad);
+        let accepted = accepting.finish(&input, hashes, &pad);
         if let Some(accepted) = accepted.map_err(invalid)? {
             break accepted;
         }
     };
     transport.write_all(&accepted.reply).await?;
     let mut stream = input.split_off(accepted.agreed.used);
-    if let Some(mut cipher) = accepted.agreed.cipher {
-        cipher.receive.apply(&mut stream);
-        transport.cipher = Some(Box::new(RefCell::new(cipher)));
-    }
+    let mut cipher = accepted.agreed.cipher;
+    cipher.receive.apply(&mut stream);
+    transport.cipher = Some(Box::new(RefCell::new(cipher)));
     Ok([accepted.first, stream].concat())
 }
 
@@ -278,7 +277,7 @@ async fn encrypt(transport: &mut Transport, ours: &Handshake) -> io::Result<Vec<
         }
         transport.read_more(&mut input, KEY).await?;
     };
-    let (offered, offer) = begun.answer(&key, ours, false, &pad());
+    let (offered, offer) = begun.answer(&key, ours, &pad());
     transport.write_all(&offer).await?;
     input.clear();
     let agreed = loop {
@@ -288,10 +287,9 @@ async fn encrypt(transport: &mut Transport, ours: &Handshake) -> io::Result<Vec<
         }
     };
     let mut stream = input.split_off(agreed.used);
-    if let Some(mut cipher) = agreed.cipher {
-        cipher.receive.apply(&mut stream);
-        transport.cipher = Some(Box::new(RefCell::new(cipher)));
-    }
+    let mut cipher = agreed.cipher;
+    cipher.receive.apply(&mut stream);
+    transport.cipher = Some(Box::new(RefCell::new(cipher)));
     Ok(stream)
 }
 

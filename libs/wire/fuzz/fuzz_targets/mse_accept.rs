@@ -28,10 +28,10 @@ fuzz_target!(|data: &[u8]| {
     let wire = [pad, &hash(&[b"req1", &key]), &which, &sealed].concat();
 
     let (begun, _) = accept([1; 20], &key, &[]);
-    let finish = |input: &[u8]| begun.finish(input, [[8; 20], TORRENT], true, &[]);
+    let finish = |input: &[u8]| begun.finish(input, [[8; 20], TORRENT], &[]);
     match finish(&wire) {
         Ok(None) => assert!(wire.len() < MAX_OFFER),
-        Ok(Some(whole)) => {
+        Ok(Some(mut whole)) => {
             let used = whole.agreed.used;
             assert_eq!(whole.info_hash, TORRENT);
             assert!(used <= wire.len().min(MAX_OFFER));
@@ -41,11 +41,9 @@ fuzz_target!(|data: &[u8]| {
             let start = pad.len() + 40;
             let end = used - start - 8;
             assert_eq!(whole.first, &offer[end - whole.first.len()..end]);
-            if let Some(mut cipher) = whole.agreed.cipher {
-                let mut stream = wire[used..].to_vec();
-                cipher.receive.apply(&mut stream);
-                assert_eq!(stream, &offer[end..]);
-            }
+            let mut stream = wire[used..].to_vec();
+            whole.agreed.cipher.receive.apply(&mut stream);
+            assert_eq!(stream, &offer[end..]);
         }
         Err(_) => {}
     }
