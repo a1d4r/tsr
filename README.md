@@ -33,7 +33,7 @@ docker run -d --name tsr -p 8090:8090 -v tsr:/data -e TSR_AUTH=имя:парол
 
 - [Установка](docs/install.md): Linux, Windows, [Docker и Kubernetes](deploy/README.md), [Synology](dist/synology/README.md)
 - [Веб-интерфейс и плееры](docs/clients.md): Lampa, TorrServe, VLC, PotPlayer
-- [Настройки](docs/settings.md): все флаги, шифрование, IPv6
+- [Настройки](docs/settings.md): все переменные и флаги, шифрование, IPv6
 - [Пароль и HTTPS](docs/security.md)
 - [Скачивание и раздача](docs/downloads.md): папка, S3
 - [Ограничения](docs/limits.md)
