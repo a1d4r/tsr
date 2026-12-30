@@ -16,15 +16,15 @@ use crate::access::Accounts;
 use crate::file;
 
 /// Less would not hold a piece of most films.
-const MIN_CACHE: u64 = 16;
-const MAX_CACHE: u64 = (usize::MAX >> 20) as u64;
-const MAX_KIB: u64 = u64::MAX >> 10;
+pub const MIN_CACHE: u64 = 16;
+pub const MAX_CACHE: u64 = (usize::MAX >> 20) as u64;
+pub const MAX_KIB: u64 = u64::MAX >> 10;
 /// As in TorrServer.
-const AHEAD: (u64, u64) = (5, 100);
+pub const AHEAD: (u64, u64) = (5, 100);
 const SECONDS_AHEAD: (u64, u64) = (1, 3600);
 const SECONDS_BEHIND: (u64, u64) = (0, 3600);
-const CONNECTIONS: (u64, u64) = (5, 200);
-const DISCONNECT: (u64, u64) = (5, 3600);
+pub const CONNECTIONS: (u64, u64) = (5, 200);
+pub const DISCONNECT: (u64, u64) = (5, 3600);
 
 /// Asked about every torrent that is not private: the public trackers that answered at the end of
 /// 2026, and the one some providers run for their own networks.
@@ -571,99 +571,6 @@ impl Settings {
         };
         accounts.map_err(|text| Invalid::new("auth", text))
     }
-}
-
-/// The settings TorrServer has too, but for its lists of trackers.
-pub const TORRSERVER: [&str; 12] = [
-    "cache",
-    "read_ahead",
-    "preload",
-    "connections",
-    "disconnect_timeout",
-    "download_limit",
-    "upload_limit",
-    "dht",
-    "pex",
-    "utp",
-    "encryption",
-    "ipv6",
-];
-
-/// What to change for the settings of TorrServer to become `sets`, `now` being what they are.
-/// Clients send all of them back: one that is the same was not touched. Like there, numbers out
-/// of bounds become the nearest good ones, `most` MiB being that of the cache. The preload is a
-/// share of the cache there: a `chosen` one stays the same share when only the cache changes.
-pub fn from_torrserver(
-    sets: &Value,
-    now: &Value,
-    chosen: bool,
-    most: u64,
-) -> Result<Vec<(String, Value)>, Invalid> {
-    let given = |name: &str| sets.get(name).filter(|value| **value != Value::Null);
-    let changed = |name: &str| given(name).is_some_and(|value| Some(value) != now.get(name));
-    let either = |name: &str| given(name).or_else(|| now.get(name));
-    let number = |name: &str| match either(name) {
-        Some(Value::Number(number)) => {
-            let number = number.parse::<u64>();
-            number.map_err(|_| Invalid::new(name, "not a whole number"))
-        }
-        _ => Err(Invalid::new(name, "not a whole number")),
-    };
-    let switch = |name: &str| match either(name) {
-        Some(Value::Bool(value)) => Ok(*value),
-        _ => Err(Invalid::new(name, "not true or false")),
-    };
-    let limit = |kib: u64| match kib {
-        0 => Value::Null,
-        kib => kib.min(MAX_KIB).into(),
-    };
-    let mut changes = Vec::new();
-    let mut change = |name: &str, value: Value| changes.push((name.to_string(), value));
-    let mut cache = number("CacheSize")? >> 20;
-    if changed("CacheSize") {
-        cache = cache.clamp(MIN_CACHE, most.clamp(MIN_CACHE, MAX_CACHE));
-        change("cache", cache.into());
-    }
-    if changed("PreloadCache") || changed("CacheSize") && chosen {
-        let percent = number("PreloadCache")?.min(100);
-        change("preload", (cache.saturating_mul(percent) / 100).into());
-    }
-    for (name, theirs, (min, max)) in [
-        ("read_ahead", "ReaderReadAHead", AHEAD),
-        ("connections", "ConnectionsLimit", CONNECTIONS),
-        ("disconnect_timeout", "TorrentDisconnectTimeout", DISCONNECT),
-    ] {
-        if changed(theirs) {
-            change(name, number(theirs)?.clamp(min, max).into());
-        }
-    }
-    if changed("DownloadRateLimit") {
-        change("download_limit", limit(number("DownloadRateLimit")?));
-    }
-    if changed("UploadRateLimit") || changed("DisableUpload") {
-        let value = match switch("DisableUpload")? {
-            true => 0.into(),
-            false => limit(number("UploadRateLimit")?),
-        };
-        change("upload_limit", value);
-    }
-    for (name, theirs) in [
-        ("dht", "DisableDHT"),
-        ("pex", "DisablePEX"),
-        ("utp", "DisableUTP"),
-    ] {
-        if changed(theirs) {
-            change(name, Value::Bool(!switch(theirs)?));
-        }
-    }
-    if changed("ForceEncrypt") {
-        change(ENCRYPTION, encryption(switch("ForceEncrypt")?));
-    }
-    if changed("EnableIPv6") {
-        let value = if switch("EnableIPv6")? { "auto" } else { "off" };
-        change("ipv6", value.into());
-    }
-    Ok(changes)
 }
 
 #[cfg(test)]

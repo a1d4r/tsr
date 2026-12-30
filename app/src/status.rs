@@ -1,12 +1,11 @@
 //! Torrents and the cache in the JSON of TorrServer. Like there, counters that are zero are left
 //! out.
 
-use tsr_engine::{InfoHash, Mode, PieceView, Place, Status, Trouble};
+use tsr_engine::{InfoHash, PieceView, Place, Status, Trouble};
 use tsr_wire::json::Value;
 use tsr_wire::link::hex;
 
 use crate::library::Library;
-use crate::settings::Settings;
 
 /// Clients ask for the cache every second. Of a torrent with more files than this they get
 /// neither those nor what they keep with it, and of the pieces only those next to the readers.
@@ -15,7 +14,7 @@ const MAX_PIECES: usize = 4096;
 
 type Members = Vec<(String, Value)>;
 
-fn member(name: &str, value: impl Into<Value>) -> (String, Value) {
+pub fn member(name: &str, value: impl Into<Value>) -> (String, Value) {
     (name.to_string(), value.into())
 }
 
@@ -204,50 +203,6 @@ fn nearest(mut pieces: Vec<PieceView>, readers: &[u64], most: usize) -> Vec<Piec
         pieces.sort_by_key(|piece| piece.index);
     }
     pieces
-}
-
-/// What TorrServer's settings would be. Lampa takes a server without `CacheSize` for another
-/// program; TorrServe reads them all.
-pub fn settings(settings: &Settings) -> Value {
-    let kib = |limit: Option<u64>| limit.unwrap_or(0) >> 10;
-    let mut members: Members = vec![
-        member("CacheSize", settings.cache),
-        member("ReaderReadAHead", settings.read_ahead),
-        member("PreloadCache", settings.preload * 100 / settings.cache),
-        member("RetrackersMode", 0),
-        member("TorrentDisconnectTimeout", settings.disconnect_timeout),
-        member("ConnectionsLimit", settings.connections),
-        member("DownloadRateLimit", kib(settings.download_limit)),
-        member("UploadRateLimit", kib(settings.upload_limit)),
-        member("PeersListenPort", 0),
-        member("TorrentsSavePath", ""),
-        member("FriendlyName", ""),
-    ];
-    for (name, value) in [
-        ("ResponsiveMode", true),
-        ("DisableUPNP", true),
-        ("DisableUpload", settings.upload_limit == Some(0)),
-        ("UseDisk", false),
-        ("RemoveCacheOnDrop", false),
-        ("ForceEncrypt", settings.encryption == Mode::Always),
-        ("EnableDebug", false),
-        ("EnableDLNA", false),
-        ("EnableBonjour", false),
-        ("EnableRutorSearch", false),
-        ("EnableTorznabSearch", false),
-        ("EnableIPv6", settings.ipv6 != Mode::Never),
-        ("DisableTCP", false),
-        ("DisableUTP", !settings.utp),
-        ("DisableDHT", !settings.dht),
-        ("DisablePEX", !settings.pex),
-        ("EnableLPD", false),
-        ("LPDIPv6", false),
-        ("ShowFSActiveTorr", false),
-        ("TrackTimecode", true),
-    ] {
-        members.push((name.to_string(), Value::Bool(value)));
-    }
-    Value::Object(members)
 }
 
 #[cfg(test)]

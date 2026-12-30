@@ -1,5 +1,7 @@
 //! What the server can be asked, by the paths of TorrServer.
 
+mod torrserver;
+
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::Path;
@@ -24,7 +26,7 @@ use crate::http::{Connection, Head};
 use crate::library::{Details, Library};
 use crate::listen::Connections;
 use crate::page::Page;
-use crate::settings::{self, Invalid, KEYS, Settings};
+use crate::settings::{Invalid, KEYS, Settings};
 use crate::{memory, playlist, preload, status, viewed};
 
 /// A form with a torrent file of the largest size, and the rest of the form.
@@ -467,7 +469,7 @@ async fn settings(
     request: &Request,
     body: &Value,
 ) -> Outcome<Option<Value>> {
-    let now = status::settings(&app.config.settings());
+    let now = torrserver::settings(&app.config.settings());
     let action = text(body, "action");
     if action == "get" {
         return Ok(Some(now));
@@ -480,19 +482,19 @@ async fn settings(
         "set" => match body.get("sets") {
             Some(sets @ Value::Object(_)) => {
                 let chosen = matches!(app.config.origin("preload"), "file" | "session");
-                settings::from_torrserver(sets, &now, chosen, memory::most_cache() >> 20)
+                torrserver::changes(sets, &now, chosen, memory::most_cache() >> 20)
             }
             _ => return refuse(400, "sets is empty"),
         },
         "def" => {
-            let names = settings::TORRSERVER.into_iter();
+            let names = torrserver::SETTINGS.into_iter();
             let names = names.filter(|name| !app.config.is_fixed(name));
             Ok(names.map(|name| (name.to_string(), Value::Null)).collect())
         }
         _ => return refuse(400, "action is empty"),
     };
     let reset = match action.as_str() {
-        "def" => settings::TORRSERVER.map(str::to_string).to_vec(),
+        "def" => torrserver::SETTINGS.map(str::to_string).to_vec(),
         _ => Vec::new(),
     };
     let done = match changes {
@@ -1715,7 +1717,7 @@ mod tests {
 
             // Clients of TorrServer send back all they were given.
             let sets = |from: &str, to: &str| {
-                let sets = status::settings(&server.app.config.settings());
+                let sets = torrserver::settings(&server.app.config.settings());
                 let mut body = String::new();
                 sets.write(&mut body);
                 assert!(body.contains(from), "{body}");
@@ -1733,7 +1735,7 @@ mod tests {
             assert!(!server.app.config.settings().utp);
             let sets = |now| {
                 let mut body = String::new();
-                status::settings(&server.app.config.settings()).write(&mut body);
+                torrserver::settings(&server.app.config.settings()).write(&mut body);
                 let body = body.replace("\"ForceEncrypt\":false", now);
                 post("/settings", &format!(r#"{{"action":"set","sets":{body}}}"#))
             };
@@ -1752,7 +1754,7 @@ mod tests {
             command(&server, "/settings", body).await;
             let settings = server.app.config.settings();
             assert_eq!(settings.preload, settings.cache);
-            let now = status::settings(&settings);
+            let now = torrserver::settings(&settings);
             assert_eq!(number(&now, "PreloadCache"), 100);
             // One that nobody chose goes on being half of it, whatever that is.
             command(&server, "/settings", r#"{"action":"def"}"#).await;
