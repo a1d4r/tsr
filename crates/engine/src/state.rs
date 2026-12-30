@@ -1311,6 +1311,7 @@ mod tests {
     use tsr_wire::peer::Handshake;
 
     use super::*;
+    use crate::schedule::Pieces;
     use crate::transport::Stream;
 
     const PEERS: usize = 50;
@@ -1678,6 +1679,26 @@ mod tests {
         torrent.peers.retain(|&peer, _| peer < 100);
         torrent.addresses.pop_first();
         assert_eq!(torrent.useless(PEERS, now + CHOKED * 2), []);
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_comes_has_peers_asked_at_once() {
+        let test = async {
+            let (shared, id) = torrent();
+            let now = Instant::now();
+            let mut state = shared.state.borrow_mut();
+            shared.open(&mut state, id, now);
+            let mut peer = Peer::default();
+            (peer.pieces, peer.choked) = (Pieces::all(1), false);
+            state.torrents.get_mut(&id).unwrap().peers.insert(7, peer);
+            let asked = |state: &State| state.torrents[&id].peers[&7].owes().count();
+            state.plan(now);
+            assert_eq!(asked(&state), 0);
+            state.cache.open(id, 0..1, 1);
+            state.plan(now);
+            assert_eq!(asked(&state), 1);
+        };
+        LocalSet::new().run_until(test).await;
     }
 
     #[test]
