@@ -85,7 +85,7 @@ struct Shared {
 }
 
 impl Endpoint {
-    /// Serves uTP on `socket` from a task of the current `LocalSet`. The data of all connections
+    /// Serves uTP on `socket` from a task of the current `LocalRuntime`. The data of all connections
     /// takes `memory` bytes; when they are taken, a connection still gets 64 KiB each way.
     pub fn new(socket: UdpSocket, memory: usize) -> Endpoint {
         // What comes while the thread is busy with something else waits there. The kernel cuts the
@@ -485,7 +485,6 @@ fn random() -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::task::LocalSet;
 
     const MIB: usize = 1 << 20;
 
@@ -501,7 +500,7 @@ mod tests {
         }
     }
 
-    /// Runs `test` in a `LocalSet`, on a server and a client connected to it.
+    /// Runs `test` on a server and a client connected to it.
     async fn pair<F: Future<Output = ()>>(
         address: &str,
         test: impl FnOnce(Endpoint, Stream, Endpoint, Stream) -> F,
@@ -514,7 +513,7 @@ mod tests {
             let far = incoming.recv().await.unwrap();
             test(server, far, client, near).await;
         };
-        tokio::time::timeout(Duration::from_secs(30), LocalSet::new().run_until(test))
+        tokio::time::timeout(Duration::from_secs(30), test)
             .await
             .expect("the test hangs");
     }
@@ -559,7 +558,7 @@ mod tests {
         panic!("{what}");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn streams_carry_data_both_ways_and_end() {
         for address in ["127.0.0.1:0", "[::1]:0"] {
             pair(address, async |server, far, client, near| {
@@ -588,7 +587,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn what_is_written_before_shutdown_outlives_the_stream_and_the_endpoint() {
         pair("127.0.0.1:0", async |_server, far, client, near| {
             let data = vec![7; 100 << 10];
@@ -600,7 +599,7 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn dropping_a_stream_resets_the_connection() {
         pair("127.0.0.1:0", async |_server, far, client, near| {
             drop(near);
@@ -627,7 +626,7 @@ mod tests {
     }
 
     /// An idle connection must not wake the process.
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn an_idle_connection_sets_no_alarm() {
         pair("127.0.0.1:0", async |_server, far, client, near| {
             write_all(&near, b"hello").await.unwrap();

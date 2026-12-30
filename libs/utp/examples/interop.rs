@@ -18,7 +18,6 @@ use std::time::Instant;
 use sha1::{Digest, Sha1};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpStream, UdpSocket};
-use tokio::task::LocalSet;
 use tsr_utp::{Endpoint, Stream};
 use tsr_wire::peer::{Block, Frame, Handshake, Message, PIECE_HEADER, parse, piece_header};
 use tsr_wire::torrent::{BLOCK, Torrent};
@@ -318,8 +317,8 @@ async fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main(flavor = "local")]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    LocalSet::new().run_until(run(&args)).await
+    run(&args).await
 }

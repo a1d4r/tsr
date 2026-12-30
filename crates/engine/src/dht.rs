@@ -77,7 +77,7 @@ impl Dht {
         self.0.wake.notify_one();
     }
 
-    /// Starts to look for the peers of a torrent. Must be called inside a `LocalSet`.
+    /// Starts to look for the peers of a torrent.
     pub fn search(&self, info_hash: Id) -> io::Result<Search> {
         let shared = &self.0;
         if !shared.running.get() {

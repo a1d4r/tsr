@@ -64,7 +64,7 @@ impl Udp {
         }
     }
 
-    /// The socket for a family, opened if nobody holds one. Must be called inside a `LocalSet`.
+    /// The socket for a family, opened if nobody holds one.
     pub fn open(&self, v6: bool) -> io::Result<Rc<Endpoint>> {
         if v6 && !self.v6() {
             return Err(io::ErrorKind::Unsupported.into());
