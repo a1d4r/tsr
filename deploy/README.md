@@ -86,6 +86,10 @@ kubectl port-forward service/tsr 8090
   будет на томе, `/data/config.json`.
 - Память считается от `config.cache`: запрос - кэш и ещё 32 МиБ, предел - кэш и ещё 128 МиБ. При
   `config: null` задайте `resources` сами.
+- Скачанное ложится на тот же том. Для него можно дать свой, `persistence.downloads`; писать туда должен пользователь
+  `65532`, для NFS это настраивают на самом NAS. Если потом убрать `persistence.downloads`, на основном
+  томе может остаться папка `downloads` от root, и скачивать станет некуда: задайте другую, `config.downloads: /data/video`.
+  `persistence.size` выбирайте сразу: растёт потом не всякий том.
 - Реплика одна: две не могут делить `/data`.
 - `helm uninstall` не удаляет том с раздачами: `kubectl delete pvc tsr`.
 

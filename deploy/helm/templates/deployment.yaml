@@ -86,6 +86,10 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            {{- if .Values.persistence.downloads }}
+            - name: downloads
+              mountPath: /data/downloads
+            {{- end }}
             {{- if .Values.config }}
             - name: config
               mountPath: /config
@@ -100,6 +104,10 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ .Release.Name }}
+        {{- with .Values.persistence.downloads }}
+        - name: downloads
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
         {{- if .Values.config }}
         - name: config
           configMap:
