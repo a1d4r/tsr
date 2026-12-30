@@ -30,6 +30,7 @@ services:
       TSR_PEX:
       TSR_UTP:
       TSR_ENCRYPTION:
+      TSR_ENCRYPTION_THREAD:
       TSR_IPV6:
       TSR_TRACKERS:
       TSR_S3_ENDPOINT:

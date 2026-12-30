@@ -45,6 +45,9 @@ export const t = dictionary(
     encryption: "Шифрование",
     encryptionHint:
       "Нет — не шифровать: меньше нагрузка на процессор.\nАвто — шифровать, если пир умеет.\nДа — только с шифрованием: если провайдер замедляет торренты. Пиров меньше.",
+    encryption_thread: "Шифрование в отдельном потоке",
+    encryption_threadHint:
+      "Нет — всё в одном потоке: меньше памяти.\nДа — быстрее на роутере или NAS, если загрузка упирается в процессор.",
     trackers: "Свой список трекеров",
     trackersHint: "Нет — встроенный список.\nДа — свой вместо него.\nТрекеры знают, у кого есть раздача.",
     trackerList: "Адреса трекеров",
@@ -206,6 +209,9 @@ export const t = dictionary(
     encryption: "Encryption",
     encryptionHint:
       "Off: never encrypt, the least work for the CPU.\nAuto: encrypt if the peer can.\nOn: encrypted only, if your provider slows torrents down. Fewer peers.",
+    encryption_thread: "Encryption in its own thread",
+    encryption_threadHint:
+      "Off: all in one thread, which takes less memory.\nOn: faster on a router or NAS where the CPU limits downloads.",
     trackers: "Own tracker list",
     trackersHint: "Off: the built-in list.\nOn: yours instead.\nTrackers know who has a torrent.",
     trackerList: "Tracker addresses",

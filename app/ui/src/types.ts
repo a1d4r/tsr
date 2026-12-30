@@ -116,6 +116,7 @@ export type Settings = {
   pex: boolean;
   utp: boolean;
   encryption: Mode;
+  encryption_thread: boolean;
   ipv6: Mode;
   trackers: Array<string> | null;
   downloads: string;

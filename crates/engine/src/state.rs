@@ -20,6 +20,7 @@ use crate::address::{Host, Rules};
 use crate::cache::{Cache, PeerId, Shift, TorrentId};
 use crate::connect::{Met, Way};
 use crate::dht::{Dht, Udp};
+use crate::keystream::Maker;
 use crate::metadata::Metadata;
 use crate::peer::Member;
 use crate::queue::{Ports, Source};
@@ -94,6 +95,7 @@ pub struct Shared {
     pub announces: Semaphore,
     pub dht: Dht,
     pub udp: Rc<Udp>,
+    pub maker: Rc<Maker>,
     /// Its sockets for IPv4 and IPv6, while a torrent is open.
     utp: RefCell<[Option<Rc<Endpoint>>; 2]>,
     /// A torrent was opened: the clock has to run.
@@ -263,6 +265,8 @@ impl Shared {
         let udp = Rc::<Udp>::default();
         let limits = config.limits;
         udp.ipv6.set(limits.ipv6);
+        let maker = Rc::<Maker>::default();
+        maker.turn(limits.encryption_thread);
         let mut cache = Cache::new(limits.cache);
         (cache.ahead, cache.time) = (limits.ahead, limits.time);
         cache.allowance = Quota::new(limits.download);
@@ -282,6 +286,7 @@ impl Shared {
             announces: Semaphore::new(MAX_ANNOUNCES),
             dht: Dht::over(Rc::clone(&udp)),
             udp,
+            maker,
             utp: RefCell::default(),
             opened: Notify::new(),
         })
@@ -343,6 +348,7 @@ impl Shared {
         if limits.download != old.download {
             state.cache.allowance = Quota::new(limits.download);
         }
+        self.maker.turn(limits.encryption_thread);
         self.udp.ipv6.set(limits.ipv6);
         let v6 = self.udp.v6();
         for (at, socket) in self.utp.borrow_mut().iter_mut().enumerate() {

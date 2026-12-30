@@ -1015,6 +1015,28 @@ fn peers_are_reached_whatever_they_speak() {
     });
 }
 
+#[test]
+fn encryption_moves_to_its_thread_and_back_while_a_film_is_read() {
+    run(async {
+        let film = film();
+        let engine = engine(8 * PIECE);
+        let hash = engine.add(Source::File(&torrent(&film, ""))).unwrap();
+        let peer = seed(&film, Manner::default()).await.0;
+        let peer = fronts::encrypted(peer, hash, fronts::RC4).await.0;
+        engine.add_peers(&hash, [peer]);
+        for encryption_thread in [true, false, true] {
+            engine.configure(Limits {
+                cache: 8 * PIECE,
+                encryption_thread,
+                ..Limits::default()
+            });
+            let mut reader = open(&engine, &hash, 0..LENGTH).await;
+            read(&mut reader, &film, 0, LENGTH).await.unwrap();
+            assert_eq!(engine.status(&hash).unwrap().peers.connected, 1);
+        }
+    });
+}
+
 /// Clients that take the second of two connections for the good one leave us with none if we do
 /// the reverse.
 #[test]

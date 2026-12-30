@@ -27,6 +27,7 @@ const DEFAULTS: Settings = {
   pex: true,
   utp: true,
   encryption: "auto",
+  encryption_thread: false,
   ipv6: "auto",
   trackers: null,
   downloads: "/downloads",

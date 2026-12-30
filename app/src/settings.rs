@@ -75,7 +75,7 @@ const fn key(name: &'static str, kind: Kind) -> Key {
     Key { name, kind }
 }
 
-pub const KEYS: [Key; 31] = [
+pub const KEYS: [Key; 32] = [
     key("listen", Kind::Address),
     key("listen_tls", Kind::Address),
     key("cert", Kind::File),
@@ -100,6 +100,7 @@ pub const KEYS: [Key; 31] = [
     key("pex", Kind::Switch),
     key("utp", Kind::Switch),
     key("encryption", Kind::Mode),
+    key("encryption_thread", Kind::Switch),
     key("ipv6", Kind::Mode),
     key("trackers", Kind::Trackers),
     key("downloads", Kind::Folder),
@@ -164,7 +165,7 @@ impl Key {
             "preload" => (number(values, "cache").unwrap_or(0) / 2).into(),
             "connections" => 50.into(),
             "disconnect_timeout" => 30.into(),
-            "no_auth" | "by_time" => Value::Bool(false),
+            "no_auth" | "by_time" | "encryption_thread" => Value::Bool(false),
             "encryption" | "ipv6" => "auto".into(),
             "log" => "info".into(),
             "dht" | "pex" | "utp" => Value::Bool(true),
@@ -470,6 +471,7 @@ impl Settings {
                 pex: is("pex"),
                 utp: is("utp"),
                 encryption: mode("encryption"),
+                encryption_thread: is("encryption_thread"),
                 ipv6: mode("ipv6"),
             },
             // More would push out what was fetched first.

@@ -12,7 +12,7 @@ import { errors, HIDDEN, isFixed, sourceAtStart } from "./form.ts";
 import { t } from "./text.ts";
 
 type NumberKey = "cache" | "preload" | "connections" | "disconnect_timeout" | "download_limit" | "upload_limit";
-type SwitchKey = "no_auth" | "dht" | "pex" | "utp";
+type SwitchKey = "no_auth" | "dht" | "pex" | "utp" | "encryption_thread";
 type ModeKey = "encryption" | "ipv6";
 type TextKey =
   | "listen"

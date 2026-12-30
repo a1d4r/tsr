@@ -36,6 +36,7 @@ const given = (writable: boolean): SettingsDocument => ({
     pex: plain(true),
     utp: plain(true),
     encryption: plain("auto"),
+    encryption_thread: plain(false),
     ipv6: plain("auto"),
     trackers: plain(null),
     downloads: plain("/downloads"),

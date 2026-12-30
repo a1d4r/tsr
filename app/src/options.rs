@@ -43,6 +43,9 @@ Usage: tsr [OPTIONS]
   --utp true|false           connect to peers over uTP too; true by default
   --encryption off|auto|on   auto encrypts if the peer can, on refuses peers that cannot; auto by
                              default
+  --encryption-thread true|false
+                             encrypt in a thread of its own: faster on a slow processor with
+                             several cores, for a little more memory; false by default
   --ipv6 off|auto|on         IPv6 for peers, the DHT and trackers; auto uses it if this machine
                              has it; auto by default
   --trackers URL,URL         ask these trackers instead of the built-in ones about every torrent

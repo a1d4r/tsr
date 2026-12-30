@@ -5,7 +5,7 @@
 //! `peer` receives them. `keeper` takes whole pieces from the cache to `storage`. `state` has all
 //! that these share.
 //!
-//! All of it runs on one thread, in the tasks of a [`tokio::runtime::LocalRuntime`].
+//! All of it but `keystream` runs on one thread, in the tasks of a [`tokio::runtime::LocalRuntime`].
 
 mod address;
 mod announce;
@@ -18,6 +18,7 @@ pub mod file;
 mod http1;
 mod incoming;
 mod keeper;
+mod keystream;
 pub mod log;
 mod metadata;
 mod peer;
@@ -95,6 +96,8 @@ pub struct Limits {
     /// As in qBittorrent, where `Auto` is to allow it: a peer is offered it first, and may do
     /// without.
     pub encryption: Mode,
+    /// Encrypt in a thread of its own.
+    pub encryption_thread: bool,
     /// For peers, the DHT and trackers. By itself: if there is a way to the Internet over it.
     pub ipv6: Mode,
 }
@@ -137,6 +140,7 @@ impl Default for Limits {
             pex: true,
             utp: true,
             encryption: Mode::Auto,
+            encryption_thread: false,
             ipv6: Mode::Auto,
         }
     }

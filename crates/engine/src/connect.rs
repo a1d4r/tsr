@@ -15,6 +15,7 @@ use tsr_wire::peer::Handshake;
 
 use crate::Mode;
 use crate::cache::TorrentId;
+use crate::keystream::Cipher;
 use crate::state::{Shared, Torrent, random};
 use crate::transport::{Stream, Transport};
 
@@ -84,7 +85,7 @@ async fn persuade(
 ) -> io::Result<Met> {
     let stream = connect(shared, peer, ours, way.utp).await?;
     let _turn = turn.lock().await;
-    match greet(stream, ours, way).await {
+    match greet(shared, stream, ours, way).await {
         Err(error)
             if way.encrypted
                 && encryption == Mode::Auto
@@ -92,7 +93,7 @@ async fn persuade(
         {
             let stream = connect(shared, peer, ours, way.utp).await?;
             let encrypted = false;
-            greet(stream, ours, Way { encrypted, ..way }).await
+            greet(shared, stream, ours, Way { encrypted, ..way }).await
         }
         met => met,
     }
@@ -128,14 +129,23 @@ async fn connect(
 }
 
 /// The data is invalid only if the peer has understood us and is not one for us.
-async fn greet(stream: Stream, ours: &Handshake, way: Way) -> io::Result<Met> {
-    timeout(HANDSHAKE, shake_hands(Transport::new(stream), ours, way)).await?
+async fn greet(shared: &Shared, stream: Stream, ours: &Handshake, way: Way) -> io::Result<Met> {
+    timeout(
+        HANDSHAKE,
+        shake_hands(shared, Transport::new(stream), ours, way),
+    )
+    .await?
 }
 
-async fn shake_hands(mut transport: Transport, ours: &Handshake, way: Way) -> io::Result<Met> {
+async fn shake_hands(
+    shared: &Shared,
+    mut transport: Transport,
+    ours: &Handshake,
+    way: Way,
+) -> io::Result<Met> {
     let mut input = Vec::new();
     if way.encrypted {
-        input = encrypt(&mut transport, ours).await?;
+        input = encrypt(shared, &mut transport, ours).await?;
     } else {
         transport.write_all(&ours.encode()).await?;
     }
@@ -247,7 +257,7 @@ async fn decrypt(
     };
     transport.write_all(&accepted.reply).await?;
     let mut stream = input.split_off(accepted.agreed.used);
-    let mut cipher = accepted.agreed.cipher;
+    let mut cipher = Cipher::new(accepted.agreed.cipher, &shared.maker);
     cipher.receive.apply(&mut stream);
     transport.cipher = Some(Box::new(RefCell::new(cipher)));
     Ok([accepted.first, stream].concat())
@@ -267,7 +277,11 @@ fn secret() -> [u8; 20] {
 }
 
 /// Sends our handshake encrypted. Gives what has come of the peer's stream after its choice.
-async fn encrypt(transport: &mut Transport, ours: &Handshake) -> io::Result<Vec<u8>> {
+async fn encrypt(
+    shared: &Shared,
+    transport: &mut Transport,
+    ours: &Handshake,
+) -> io::Result<Vec<u8>> {
     let (begun, hello) = mse::begin(secret(), &pad());
     transport.write_all(&hello).await?;
     let mut input = Vec::new();
@@ -287,7 +301,7 @@ async fn encrypt(transport: &mut Transport, ours: &Handshake) -> io::Result<Vec<
         }
     };
     let mut stream = input.split_off(agreed.used);
-    let mut cipher = agreed.cipher;
+    let mut cipher = Cipher::new(agreed.cipher, &shared.maker);
     cipher.receive.apply(&mut stream);
     transport.cipher = Some(Box::new(RefCell::new(cipher)));
     Ok(stream)

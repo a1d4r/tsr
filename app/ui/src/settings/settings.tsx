@@ -31,7 +31,7 @@ const TABS: ReadonlyArray<{ name: TabName; icon: IconName; keys: ReadonlyArray<S
   {
     name: "network",
     icon: "peers",
-    keys: ["download_limit", "upload_limit", "connections", "dht", "pex", "utp", "ipv6", "encryption", "trackers"],
+    keys: ["download_limit", "upload_limit", "connections", "dht", "pex", "utp", "ipv6", "encryption", "encryption_thread", "trackers"],
   },
   { name: "downloading", icon: "download", keys: ["downloads", ...S3] },
   { name: "access", icon: "lock", keys: ["listen", "auth", "no_auth", "hosts", "listen_tls", "cert", "key"] },
@@ -237,6 +237,7 @@ function Editor(props: { document: SettingsDocument; onSaved: (now: SettingsDocu
             <ChoiceRow form={form} name="utp" />
             <ChoiceRow form={form} name="ipv6" />
             <ChoiceRow form={form} name="encryption" />
+            <ChoiceRow form={form} name="encryption_thread" />
             <TrackersRow form={form} />
           </Match>
           <Match when={tab() === "downloading" && !inside()}>

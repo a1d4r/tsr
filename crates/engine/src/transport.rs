@@ -5,7 +5,8 @@ use std::io::{self, ErrorKind, IoSlice, IoSliceMut};
 
 use tokio::io::Interest;
 use tokio::net::TcpStream;
-use tsr_wire::mse::Cipher;
+
+use crate::keystream::Cipher;
 
 pub enum Stream {
     Tcp(TcpStream),
