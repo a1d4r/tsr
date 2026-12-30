@@ -1696,6 +1696,37 @@ mod tests {
         });
     }
 
+    #[test]
+    fn files_are_deleted_only_when_that_is_asked_for() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let film = server.directory.0.join("downloads/Show/e9.mp4");
+            let info = info_hash(Torrent::parse(&show()).unwrap().info_bytes);
+            let hash = hex(&info);
+            for (command, stays) in [
+                (r#"{"action":"rem","hash":"HASH"}"#, true),
+                (
+                    r#"{"action":"rem","hash":"HASH","delete_files":false}"#,
+                    true,
+                ),
+                (
+                    r#"{"action":"rem","hash":"HASH","delete_files":true}"#,
+                    false,
+                ),
+                (r#"{"action":"wipe"}"#, true),
+            ] {
+                server.ask(form(&[("storage", "folder")], &show())).await;
+                server.meet_peer(&info).await;
+                stored(&server).await;
+                assert!(film.exists());
+                self::command(&server, "/torrents", &command.replace("HASH", &hash)).await;
+                assert!(!server.app.library.knows(&info), "{command}");
+                assert_eq!(film.exists(), stays, "{command}");
+                let _ = std::fs::remove_dir_all(film.parent().unwrap());
+            }
+        });
+    }
+
     fn library_rules() -> tsr_engine::Rules {
         tsr_engine::Rules {
             private: false,

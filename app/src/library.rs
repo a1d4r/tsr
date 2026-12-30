@@ -1018,7 +1018,7 @@ mod tests {
             for at in 0..MAX_ALL_DETAILS / MAX_DETAILS {
                 assert_eq!(library.check(&details(MAX_DETAILS)), Ok(()));
                 let mut hash = [0; 20];
-                hash[..8].copy_from_slice(&at.to_be_bytes());
+                hash[..8].copy_from_slice(&(at as u64).to_be_bytes());
                 let entry = Entry {
                     details: details(MAX_DETAILS),
                     ..Entry::default()
