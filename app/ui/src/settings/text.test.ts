@@ -10,7 +10,7 @@ void test("the hint of a choice has a line for every option, in the order of the
     flush();
     const { off, auto, on, byTime, bySize } = t();
     const hints = [
-      ...[t().dhtHint, t().pexHint, t().utpHint, t().no_authHint, t().ownTrackersHint].map((hint) => ({ hint, options: [off, on] })),
+      ...[t().dhtHint, t().pexHint, t().utpHint, t().no_authHint, t().trackersHint].map((hint) => ({ hint, options: [off, on] })),
       ...[t().ipv6Hint, t().encryptionHint].map((hint) => ({ hint, options: [off, auto, on] })),
       { hint: t().bufferHint, options: [byTime, bySize] },
     ];

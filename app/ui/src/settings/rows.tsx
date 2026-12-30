@@ -26,6 +26,7 @@ type TextKey =
   | "s3_prefix"
   | "s3_access_key";
 type HiddenKey = "auth" | "s3_secret_key";
+type RowKey = NumberKey | SwitchKey | ModeKey | TextKey | HiddenKey | "hosts" | "trackers";
 
 const switches = () => [
   { value: false, label: t().off },
@@ -186,23 +187,15 @@ export function Line(props: LineProps): JSX.Element {
 }
 
 /** A setting, and the way back to what it was before it was changed. */
-function Row(props: {
-  form: Form;
-  name: SettingKey;
-  label: string;
-  hint: string;
-  long?: boolean;
-  onReset?: () => void;
-  children: JSX.Element;
-}): JSX.Element {
+function Row(props: { form: Form; name: RowKey; long?: boolean; onReset?: () => void; children: JSX.Element }): JSX.Element {
   const resetText = (): string =>
     props.form.isPassing(props.name)
       ? t().backTo(configText(props.form, props.name))
       : t().resetTo(props.name === "preload" ? t().half : textOf(props.name, props.form.defaultOf(props.name)));
   return (
     <Line
-      label={props.label}
-      hint={[...fixedText(props.form, [props.name]), props.hint].join("\n")}
+      label={t()[props.name]}
+      hint={[...fixedText(props.form, [props.name]), t()[`${props.name}Hint`]].join("\n")}
       error={errors()[props.name]}
       errorId={idOf(props.name)}
       back={props.form.isPassing(props.name) ? configText(props.form, props.name) : undefined}
@@ -233,7 +226,7 @@ export function NumberRow(props: { form: Form; name: NumberKey }): JSX.Element {
     props.form.change(props.name, next === null ? null : least(next));
   };
   return (
-    <Row form={props.form} name={props.name} label={t()[props.name]} hint={t()[`${props.name}Hint`]} onReset={() => setEmptied(false)}>
+    <Row form={props.form} name={props.name} onReset={() => setEmptied(false)}>
       <NumberField
         bare
         label={t()[props.name]}
@@ -251,7 +244,7 @@ export function ChoiceRow(props: { form: Form; name: SwitchKey | ModeKey }): JSX
   const options = (): ReadonlyArray<{ value: boolean | Mode; label: string }> =>
     typeof props.form.defaultOf(props.name) === "boolean" ? switches() : modes();
   return (
-    <Row form={props.form} name={props.name} label={t()[props.name]} hint={t()[`${props.name}Hint`]}>
+    <Row form={props.form} name={props.name}>
       <div class="field">
         <Choices
           label={t()[props.name]}
@@ -278,7 +271,7 @@ export function TextRow(props: { form: Form; name: TextKey }): JSX.Element {
     return emptied() && now === props.form.defaultOf(props.name) ? "" : (now ?? "");
   };
   return (
-    <Row form={props.form} name={props.name} label={t()[props.name]} hint={t()[`${props.name}Hint`]} long onReset={() => setEmptied(false)}>
+    <Row form={props.form} name={props.name} long onReset={() => setEmptied(false)}>
       <TextField
         bare
         label={t()[props.name]}
@@ -297,7 +290,7 @@ export function TextRow(props: { form: Form; name: TextKey }): JSX.Element {
 export function HiddenRow(props: { form: Form; name: HiddenKey }): JSX.Element {
   const isHidden = (): boolean => props.form.now(props.name) === HIDDEN;
   return (
-    <Row form={props.form} name={props.name} label={t()[props.name]} hint={t()[`${props.name}Hint`]} long>
+    <Row form={props.form} name={props.name} long>
       <TextField
         bare
         label={t()[props.name]}
@@ -336,7 +329,7 @@ function createList(form: Form, name: "hosts" | "trackers", end: RegExp, joint: 
 export function HostsRow(props: { form: Form }): JSX.Element {
   const list = createList(props.form, "hosts", /[\s,]+/, ", ");
   return (
-    <Row form={props.form} name="hosts" label={t().hosts} hint={t().hostsHint} long>
+    <Row form={props.form} name="hosts" long>
       <TextField
         bare
         label={t().hosts}
@@ -354,10 +347,10 @@ export function TrackersRow(props: { form: Form }): JSX.Element {
   const own = (): boolean => props.form.now("trackers") !== null;
   return (
     <>
-      <Row form={props.form} name="trackers" label={t().ownTrackers} hint={t().ownTrackersHint}>
+      <Row form={props.form} name="trackers">
         <div class="field">
           <Choices
-            label={t().ownTrackers}
+            label={t().trackers}
             options={switches()}
             value={own()}
             onValue={(on) => props.form.change("trackers", on ? (props.form.saved("trackers") ?? []) : null)}
@@ -367,8 +360,8 @@ export function TrackersRow(props: { form: Form }): JSX.Element {
       <Show when={own()}>
         <TextArea
           bare
-          label={t().trackers}
-          hint={t().trackersHint}
+          label={t().trackerList}
+          hint={t().trackerListHint}
           describedby={wrongId("trackers")}
           rows={6}
           value={list.value()}
