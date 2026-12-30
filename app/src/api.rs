@@ -1342,6 +1342,31 @@ mod tests {
     }
 
     #[test]
+    fn a_torrent_file_tells_the_files_of_a_magnet_link() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let hash = hex(&info_hash(Torrent::parse(&show()).unwrap().info_bytes));
+            let tracker = "http://127.0.0.1:1/a";
+            let add = format!(
+                r#"{{"action":"add","save_to_db":true,
+                    "link":"magnet:?xt=urn:btih:{hash}&tr={tracker}"}}"#
+            );
+            let status = command(&server, "/torrents", &add).await;
+            assert_eq!(status.get("file_stats"), None);
+            let own = Torrent::parse(&show()).unwrap().trackers;
+            let (head, body) = server.ask(form(&[("save", "")], &show())).await;
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+            assert!(json::parse(&body).unwrap().get("file_stats").is_some());
+            let file = server.directory.0.join(&hash).with_extension("torrent");
+            let saved = std::fs::read(&file).unwrap();
+            let saved = Torrent::parse(&saved).unwrap();
+            assert_eq!(hex(&saved.info_hash), hash);
+            assert!(saved.trackers.contains(&vec![tracker.to_string()]));
+            assert!(own.iter().all(|tier| saved.trackers.contains(tier)));
+        });
+    }
+
+    #[test]
     fn what_was_watched_is_remembered() {
         run(async {
             let server = Server::new(Directory::new(), None);

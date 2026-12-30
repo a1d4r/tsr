@@ -269,9 +269,23 @@ impl Engine {
         &self,
         info: Info,
         info_bytes: &[u8],
-        trackers: Vec<Vec<String>>,
+        mut trackers: Vec<Vec<String>>,
     ) -> Result<InfoHash, String> {
         let hash = info_hash(info_bytes);
+        let mut state = self.shared.state.borrow_mut();
+        // Those who wait for the files of a magnet link look for it by its hash, and find this one.
+        if let Some(id) = state.find(&hash)
+            && state.torrents[&id].info.is_none()
+        {
+            state.cache.fits(&info)?;
+            for tier in &state.torrents[&id].tiers {
+                if !trackers.contains(tier) {
+                    trackers.push(tier.clone());
+                }
+            }
+            self.shared.remove(&mut state, id);
+        }
+        drop(state);
         self.open_or_add(hash, |state| {
             state.cache.fits(&info)?;
             let (name, info) = (info.name.clone(), Some((info, info_bytes)));
