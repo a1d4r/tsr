@@ -2024,9 +2024,17 @@ fn a_peer_that_is_here_already_is_not_answered() {
         // Which of two calls stays depends on the ports.
         let mut seen = [false; 2];
         while seen != [true; 2] {
+            // Windows gives ports out in order: one from before the engine is there and one from after.
+            let before = fronts::port(Ipv4Addr::LOCALHOST).await;
             let engine = engine(8 * PIECE);
             let (hash, us) = at_tracker(&engine, &film).await;
-            let (socket, udp) = fronts::port(Ipv4Addr::LOCALHOST).await;
+            let after = fronts::port(Ipv4Addr::LOCALHOST).await;
+            let is_higher = us.port() < after.0.local_addr().unwrap().port();
+            let (socket, udp) = if seen[usize::from(is_higher)] {
+                before
+            } else {
+                after
+            };
             let listener = socket.listen(16).unwrap();
             let address = listener.local_addr().unwrap();
             engine.add_peers(&hash, [address]);
