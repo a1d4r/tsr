@@ -1,0 +1,14 @@
+{
+  "by_time": true,
+  "cache": 96,
+  "encryption": "off",
+  "hosts": ["tv.example.com"],
+  "preload": 20,
+  "s3_access_key": "AK",
+  "s3_bucket": "video",
+  "s3_endpoint": "http://127.0.0.1:19004",
+  "s3_prefix": "tsr",
+  "s3_secret_key": "SK",
+  "seconds_ahead": 60,
+  "upload_limit": 500
+}

@@ -358,6 +358,14 @@ mod tests {
     }
 
     #[test]
+    fn the_file_of_0_4_0_is_read_and_written_alike() {
+        let bytes = include_bytes!("../tests/0.4.0/config.json");
+        let values = parse(bytes).unwrap();
+        assert_eq!((values.len(), &values["cache"]), (12, &96.into()));
+        assert_eq!(encode(&values), bytes);
+    }
+
+    #[test]
     fn a_flag_stands_against_the_old_name_too() {
         crate::stand::run(async {
             let directory = crate::stand::Directory::new();

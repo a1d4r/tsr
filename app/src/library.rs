@@ -949,6 +949,63 @@ mod tests {
         });
     }
 
+    /// Written the same too: whoever goes back to 0.4.0 is to find the torrents there.
+    #[test]
+    fn torrents_saved_by_0_4_0_are_read() {
+        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/0.4.0");
+        let bucket = Bucket {
+            endpoint: "http://127.0.0.1:19004".to_string(),
+            region: "us-east-1".to_string(),
+            name: "video".to_string(),
+            prefix: "tsr".to_string(),
+        };
+        let folder = || Place::Folder("/data/downloads".into());
+        for (file, title, place, stored) in [
+            (
+                "1bd6369b772ad958da8372217d3ae64682b38325",
+                "Фильм",
+                Some(Place::S3(bucket.clone())),
+                0,
+            ),
+            (
+                "1f963cc893fa2d0a423e9e7bef31d997035c14ac",
+                "Сериал",
+                Some(folder()),
+                300_000,
+            ),
+            (
+                "5927c4706d1a3951618f80a0f75856e2fbd6b540",
+                "x",
+                Some(Place::S3(bucket)),
+                12 << 20,
+            ),
+            (
+                "abababababababababababababababababababab",
+                "Later film",
+                None,
+                0,
+            ),
+            (
+                "ed5fec30775ae77b66108a2e777d824be69a1b12",
+                "x",
+                Some(folder()),
+                0,
+            ),
+        ] {
+            let path = samples.join(file).with_extension(EXTENSION);
+            let (hash, entry) = load(&path, &Rc::default()).unwrap();
+            assert_eq!((hex(&hash).as_str(), entry.title()), (file, title));
+            let storage = entry.storage.as_ref();
+            assert_eq!(storage.map(|storage| storage.place.clone()), place);
+            assert_eq!(storage.map_or(0, |storage| storage.stored()), stored);
+            assert_eq!(entry.is_download(), place.is_some() && stored == 0);
+            let bytes = fs::read(&path).unwrap();
+            let torrent = Torrent::parse(&bytes).ok();
+            let origin = torrent.as_ref().map(|it| (it.info_bytes, &*it.trackers));
+            assert!(encode(origin, &entry) == bytes, "{file}");
+        }
+    }
+
     #[test]
     fn all_descriptions_together_have_a_limit() {
         run(async {

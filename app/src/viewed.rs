@@ -196,6 +196,14 @@ mod tests {
     }
 
     #[test]
+    fn marks_of_0_4_0_are_read_and_written_alike() {
+        let bytes = include_bytes!("../tests/0.4.0/viewed.json");
+        let marks = decode(bytes).unwrap();
+        assert_eq!(marks.values().map(BTreeMap::len).sum::<usize>(), 2);
+        assert_eq!(encode(&marks).as_bytes(), bytes);
+    }
+
+    #[test]
     fn marks_of_the_first_version_are_read() {
         let old = format!(r#"{{"{}":[2,7]}}"#, hex(&[1; 20]));
         let marks = decode(old.as_bytes()).unwrap();

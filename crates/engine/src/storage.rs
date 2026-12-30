@@ -1221,6 +1221,30 @@ mod tests {
         assert!(Record::parse(b"").is_err() && Record::parse(b"de").is_err());
     }
 
+    #[test]
+    fn notes_of_0_4_0_are_read_and_written_alike() {
+        let whole = include_bytes!(
+            "../../../app/tests/0.4.0/1f963cc893fa2d0a423e9e7bef31d997035c14ac.pieces"
+        );
+        let (record, stored, is_whole) = Record::parse(whole).unwrap();
+        assert_eq!((stored, is_whole, record.stamps.len()), (300_000, true, 2));
+        assert!(record.encode(stored, is_whole) == whole);
+
+        let folder = include_bytes!(
+            "../../../app/tests/0.4.0/ed5fec30775ae77b66108a2e777d824be69a1b12.pieces"
+        );
+        let (record, _, is_whole) = Record::parse(folder).unwrap();
+        assert_eq!((record.name.as_deref(), is_whole), (Some("Часть"), false));
+        assert_eq!((pack(&record.saved), record.made[0]), (vec![0xf0, 0], true));
+
+        let bucket = include_bytes!(
+            "../../../app/tests/0.4.0/1bd6369b772ad958da8372217d3ae64682b38325.pieces"
+        );
+        let (record, ..) = Record::parse(bucket).unwrap();
+        assert_eq!((record.part, record.uploads[&0].as_str()), (5 << 20, "up0"));
+        assert_eq!(pack(&record.saved), [0x80]);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn a_file_made_before_an_error_stays_ours() {
         let root = std::env::temp_dir().join(format!("tsr-storage-{}", std::process::id()));
