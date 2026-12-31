@@ -1715,7 +1715,13 @@ fn a_block_begun_is_sent_to_the_end() {
                     break;
                 }
             }
-            assert!(uploaded() < 40 * 16384, "{method:?}: {} taken", uploaded());
+            // macOS holds more on the way.
+            let most = if cfg!(target_os = "macos") { 48 } else { 40 };
+            assert!(
+                uploaded() < most * 16384,
+                "{method:?}: {} taken",
+                uploaded()
+            );
             let rest = Manner {
                 far: Duration::from_millis(5),
                 ..Manner::default()

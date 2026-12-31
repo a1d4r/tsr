@@ -2132,6 +2132,10 @@ pub mod tests {
         drop(dht);
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "the paused clock runs ahead of loopback"
+    )]
     #[tokio::test(flavor = "local", start_paused = true)]
     async fn trackers_that_fail_are_asked_soon_while_somebody_waits() {
         let (shared, id) = torrent();

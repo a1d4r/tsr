@@ -84,6 +84,9 @@ fn bind(v6: bool, port: u16) -> io::Result<UdpSocket> {
         // One of ours that is about to go may still have it. Of others only those that share it
         // are not noticed, and programs for torrents have it over TCP too.
         socket.set_reuse_address(true)?;
+        // Apple's systems want this one for that.
+        #[cfg(target_vendor = "apple")]
+        socket.set_reuse_port(true)?;
     }
     socket.bind(&any(v6, port).into())?;
     socket.set_nonblocking(true)?;

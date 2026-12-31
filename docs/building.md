@@ -5,10 +5,14 @@
 ```sh
 dist/build.sh                                       # Linux: x86_64, aarch64, armv7 и SHA256SUMS
 dist/windows.sh                                     # .exe и .zip для Windows; нужны Docker и zip
+cargo build --release --locked -p tsr               # на Mac: target/release/tsr под этот Mac
 dist/synology/build.py target/dist/tsr-linux-*      # .spk для Synology; нужен Python 3.11
 docker build -t tsr .                               # образ; нужен только Docker
 docker build --target binary --output target/dist . # то же, но сам файл, без образа
 ```
+
+На macOS тесты ждут адресов loopback, которых там нет, пока их не добавить (`sudo ifconfig lo0 alias ...`,
+список - в `.github/workflows/ci.yml`); после перезагрузки их снова не будет.
 
 Версия Rust записана в `rust-toolchain.toml`, `Cargo.toml` и `Dockerfile`: меняйте вместе.
 

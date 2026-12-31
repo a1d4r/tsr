@@ -188,7 +188,11 @@ mod tests {
                 assert_eq!(from, near.local_addr().unwrap());
                 received.push(datagram.to_vec());
             });
-            assert!(got.is_ok_and(|count| count <= sent.len() + 1) || received.is_empty());
+            match got {
+                Ok(count) => assert!(count <= sent.len() + 1),
+                // The rest has not come yet: macOS delivers over loopback a moment later.
+                Err(error) => assert_eq!(error.kind(), ErrorKind::WouldBlock),
+            }
         }
         received.pop();
         assert!(received == sent);

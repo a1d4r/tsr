@@ -3,6 +3,19 @@
 /// For all but the cache: a server that may take less than both together gets killed.
 const REST: u64 = 64 << 20;
 
+/// What macOS knows about itself by this name.
+#[cfg(target_os = "macos")]
+pub fn sysctl(name: &str) -> Option<String> {
+    said("/usr/sbin/sysctl", &["-n", name])
+}
+
+#[cfg(target_os = "macos")]
+fn said(program: &str, arguments: &[&str]) -> Option<String> {
+    let run = std::process::Command::new(program).args(arguments).output();
+    let run = run.ok().filter(|run| run.status.success())?;
+    Some(String::from_utf8(run.stdout).ok()?.trim().to_string())
+}
+
 /// The most the cache may be made while the server runs, in bytes.
 pub fn most_cache() -> u64 {
     total().map_or(u64::MAX, |total| total.saturating_sub(REST))
@@ -60,7 +73,12 @@ pub fn total() -> Option<u64> {
     Some(memory.ullTotalPhys)
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+pub fn total() -> Option<u64> {
+    sysctl("hw.memsize")?.parse().ok()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn total() -> Option<u64> {
     None
 }
@@ -82,7 +100,15 @@ pub fn taken() -> Option<u64> {
     Some(memory.WorkingSetSize as u64)
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+// shortcut: a process per question, as only unsafe code could ask the kernel; once a second is fine.
+#[cfg(target_os = "macos")]
+pub fn taken() -> Option<u64> {
+    let pid = std::process::id().to_string();
+    let taken = said("/bin/ps", &["-o", "rss=", "-p", &pid])?;
+    Some(taken.parse::<u64>().ok()? << 10)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn taken() -> Option<u64> {
     None
 }
@@ -93,7 +119,7 @@ mod tests {
 
     #[test]
     fn the_memory_is_known() {
-        let known = cfg!(any(target_os = "linux", windows));
+        let known = cfg!(any(target_os = "linux", target_os = "macos", windows));
         for bytes in [total(), taken()] {
             assert_eq!(bytes.is_some_and(|bytes| bytes > 0), known);
         }

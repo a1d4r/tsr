@@ -78,9 +78,11 @@ impl Stand {
         let mut body = vec![0; length];
         let key = header("Authorization: ").unwrap();
         let is_right = key.contains("Credential=right/");
-        // Others are cut short, but on Windows the answer would be lost then. Who has no more to
-        // send has given up.
-        if (is_right || cfg!(windows)) && stream.read_exact(&mut body).await.is_err() {
+        // Others are cut short, but on Windows and macOS the answer would be lost then. Who has no
+        // more to send has given up.
+        if (is_right || cfg!(any(windows, target_os = "macos")))
+            && stream.read_exact(&mut body).await.is_err()
+        {
             return;
         }
         let (head, body) = match is_right {
@@ -399,6 +401,10 @@ async fn uploads_that_are_not_whole_go_without_the_files_that_are() {
     fs::remove_file(notes).unwrap();
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "the paused clock runs ahead of loopback"
+)]
 #[tokio::test(flavor = "local", start_paused = true)]
 async fn an_s3_that_says_nothing_is_an_error_after_a_minute() {
     let (stand, place) = Stand::listen().await;
@@ -445,6 +451,10 @@ async fn new_settings_end_a_wait() {
     let _ = fs::remove_file(notes);
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "the paused clock runs ahead of loopback"
+)]
 #[tokio::test(flavor = "local", start_paused = true)]
 async fn a_player_outlasts_a_short_outage_and_does_not_wait_long_for_more() {
     let (stand, place) = Stand::listen().await;

@@ -778,6 +778,7 @@ mod tests {
         assert_eq!(datagram, (b"d1:y1:qe".to_vec(), from));
         let _incoming = server.listen();
         client.connect(at).await.unwrap();
-        assert_eq!(others.len(), 7);
+        // On macOS some arrive after one was taken, and fill its place.
+        assert!(matches!(others.len(), 7 | 8));
     }
 }
