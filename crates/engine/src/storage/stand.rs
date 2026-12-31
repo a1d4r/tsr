@@ -401,10 +401,6 @@ async fn uploads_that_are_not_whole_go_without_the_files_that_are() {
     fs::remove_file(notes).unwrap();
 }
 
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "the paused clock runs ahead of loopback"
-)]
 #[tokio::test(flavor = "local", start_paused = true)]
 async fn an_s3_that_says_nothing_is_an_error_after_a_minute() {
     steady_clock();
@@ -453,10 +449,6 @@ async fn new_settings_end_a_wait() {
     let _ = fs::remove_file(notes);
 }
 
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "the paused clock runs ahead of loopback"
-)]
 #[tokio::test(flavor = "local", start_paused = true)]
 async fn a_player_outlasts_a_short_outage_and_does_not_wait_long_for_more() {
     steady_clock();

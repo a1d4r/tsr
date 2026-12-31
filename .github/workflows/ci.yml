@@ -84,12 +84,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # Tests give each node an address of its own; macOS has only 127.0.0.1 until told of others.
+      # The nodes of the DHT tests are in networks of their own; macOS has only 127.0.0.1 of them.
       - name: Add the loopback addresses
-        run: |
-          for at in $(seq 2 32); do sudo ifconfig lo0 alias 127.0.0.$at; done
-          for at in 1 2; do sudo ifconfig lo0 alias 127.0.1.$at; done
-          for at in $(seq 1 70); do sudo ifconfig lo0 alias 127.81.$at.1; done
+        run: for at in $(seq 1 70); do sudo ifconfig lo0 alias 127.81.$at.1; done
       - run: cargo test --workspace --locked
 
   ui:
