@@ -101,6 +101,7 @@ impl State {
                     self.quota.spend(block.length);
                     let length = u64::from(block.length);
                     link.upload.given += length;
+                    link.sent += length;
                     torrent.uploaded += length;
                 }
                 None => link.refuse(block),

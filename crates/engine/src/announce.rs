@@ -104,6 +104,11 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
                 (event, failures) = (Event::Regular, 0);
                 if let Some(torrent) = shared.state.borrow_mut().torrents.get_mut(&id) {
                     torrent.answer(&url, true);
+                    torrent.report(&url, |report| {
+                        (report.peers, report.interval) = (answer.peers.len(), answer.interval);
+                        (report.seeds, report.leechers) = (answer.seeds, answer.leechers);
+                        report.error = None;
+                    });
                 }
                 shared.found(id, &answer.peers, source, private);
                 let wait = answer.interval.unwrap_or(DEFAULT_INTERVAL);
@@ -123,6 +128,9 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
                 failures += 1;
                 let mut state = shared.state.borrow_mut();
                 let mut torrent = state.torrents.get_mut(&id);
+                if let Some(torrent) = torrent.as_mut() {
+                    torrent.report(&url, |report| report.error = Some(error.clone()));
+                }
                 if let Some(torrent) = torrent.as_mut().filter(|_| refused) {
                     torrent.answer(&url, false);
                 }

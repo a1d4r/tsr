@@ -50,11 +50,16 @@ use tsr_wire::magnet::Magnet;
 use tsr_wire::torrent::{Info, Torrent, info_hash};
 
 pub use address::Rules;
-pub use cache::PieceView;
+pub use cache::{CacheStats, PieceView, ReaderStats};
 use cache::{ReaderId, SLICES, TorrentId};
+pub use dht::DhtStats;
 use log::{Short, Size, Took};
+pub use schedule::Pace;
+pub use state::{
+    AddressStats, Dials, NetworkStats, PeerStats, Tally, TorrentStats, TrackerStats, Trouble,
+    random,
+};
 use state::{Shared, State};
-pub use state::{Trouble, random};
 use storage::Reading;
 pub use storage::{Account, Bucket, Delete, Keys, Place, Storage};
 
@@ -405,6 +410,21 @@ impl Engine {
             downloaded,
             uploaded,
         }
+    }
+
+    /// All that is known of one torrent. Keeps no torrent open.
+    pub fn details(&self, hash: &InfoHash) -> Option<TorrentStats> {
+        self.shared.state.borrow().torrent_stats(hash)
+    }
+
+    /// The connected peers of all torrents. Keeps no torrent open.
+    pub fn peers(&self) -> Vec<PeerStats> {
+        self.shared.state.borrow().peer_stats()
+    }
+
+    /// The network, the cache and what has happened to pieces. Keeps no torrent open.
+    pub fn network(&self) -> NetworkStats {
+        self.shared.network_stats()
     }
 
     /// How one torrent is doing. Asking keeps an open torrent open: players that close their

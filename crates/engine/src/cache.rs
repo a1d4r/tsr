@@ -130,6 +130,32 @@ pub struct PieceView {
     pub done: bool,
 }
 
+/// What the cache does as a whole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    /// Slabs of 1 MiB taken from the system.
+    pub slabs: usize,
+    pub readers: usize,
+    /// Pieces whose hashes are still to come.
+    pub unjudged: usize,
+    /// Whether another thread hashes.
+    pub hasher: bool,
+}
+
+/// A reader of a torrent.
+#[derive(Clone, Debug)]
+pub struct ReaderStats {
+    /// Offsets in the torrent.
+    pub position: u64,
+    pub window: Range<u64>,
+    /// Bytes per second it takes now, and of the film once that is known.
+    pub rate: u64,
+    pub pace: Option<u64>,
+    /// For how long it has wanted data that is not here, or its client has taken none.
+    pub waiting: Option<Duration>,
+    pub blocked: Option<Duration>,
+}
+
 pub struct Cache {
     pool: Pool,
     pub hasher: Hasher,
@@ -435,6 +461,40 @@ impl Cache {
     pub fn evicted(&mut self, torrent: TorrentId) -> u32 {
         let contents = self.torrents.get_mut(&torrent);
         contents.map_or(0, |contents| std::mem::take(&mut contents.evicted))
+    }
+
+    pub fn stats(&self) -> CacheStats {
+        CacheStats {
+            slabs: self.pool.slabs(),
+            readers: self
+                .readers
+                .iter()
+                .filter(|reader| reader.is_open())
+                .count(),
+            unjudged: self.unjudged.len(),
+            hasher: self.hasher.is_on(),
+        }
+    }
+
+    pub fn reader_stats(&self, torrent: TorrentId, now: Instant) -> Vec<ReaderStats> {
+        let ago = |at: Instant| now.saturating_duration_since(at);
+        self.of(torrent)
+            .filter(|reader| reader.is_open() && !reader.along)
+            .map(|reader| ReaderStats {
+                position: reader.pos,
+                window: reader.window.clone(),
+                rate: reader.rate,
+                pace: reader.pace.map(|(pace, ..)| pace).filter(|&pace| pace > 0),
+                waiting: reader.waiting.map(ago),
+                blocked: reader.blocked.map(ago),
+            })
+            .collect()
+    }
+
+    /// Pieces that made room for others and are not counted by [`Cache::evicted`] yet.
+    pub fn evicted_lately(&self, torrent: TorrentId) -> u32 {
+        let contents = self.torrents.get(&torrent);
+        contents.map_or(0, |contents| contents.evicted)
     }
 
     pub fn pieces(&self, torrent: TorrentId) -> impl Iterator<Item = PieceView> {

@@ -42,6 +42,18 @@ const SEEDS: usize = 16;
 /// Nodes without an id a search takes, and how many are kept while there is no search.
 const HINTS: usize = 64;
 
+/// How the DHT is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DhtStats {
+    /// Nodes remembered, searches that go on and questions not answered yet.
+    pub nodes: usize,
+    pub searches: usize,
+    pub in_flight: usize,
+    /// Since the start.
+    pub queries: u64,
+    pub answers: u64,
+}
+
 pub struct Core {
     id: Id,
     /// Whether the network has IPv6.
@@ -54,6 +66,8 @@ pub struct Core {
     public: fn(IpAddr) -> bool,
     secret: RandomState,
     count: u64,
+    /// Answers to our questions.
+    answered: u64,
     /// The last node to answer for each family and first byte of an id: spread over the whole
     /// DHT, some are near any torrent.
     known: BTreeMap<(bool, u8), (Id, SocketAddr)>,
@@ -121,10 +135,21 @@ impl Core {
             public,
             secret,
             count: 0,
+            answered: 0,
             known: BTreeMap::new(),
             hints: VecDeque::new(),
             lookups: Vec::new(),
             flights: Vec::new(),
+        }
+    }
+
+    pub fn stats(&self) -> DhtStats {
+        DhtStats {
+            nodes: self.known.len(),
+            searches: self.lookups.len(),
+            in_flight: self.flights.len(),
+            queries: self.count,
+            answers: self.answered,
         }
     }
 
@@ -334,6 +359,7 @@ impl Core {
         if !self.flights.iter().any(|flight| flight.to == from) {
             return None;
         }
+        self.answered += 1;
         let answer = Answer::parse(packet).ok()?;
         let at = self
             .flights

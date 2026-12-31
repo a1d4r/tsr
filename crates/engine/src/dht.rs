@@ -6,6 +6,7 @@
 //! that answered are kept.
 
 mod lookup;
+pub use lookup::DhtStats;
 #[cfg(test)]
 mod model;
 mod udp;
@@ -69,6 +70,10 @@ impl Dht {
             running: Cell::new(false),
             wake: Notify::new(),
         }))
+    }
+
+    pub fn stats(&self) -> DhtStats {
+        self.0.core.borrow().stats()
     }
 
     /// Takes the node a peer runs: its address with the port of its `Port` message.

@@ -67,6 +67,11 @@ impl Metadata {
         }
     }
 
+    /// How many peers say they have it.
+    pub fn peers(&self) -> usize {
+        self.peers.len()
+    }
+
     /// Whether some peer is expected to send it.
     pub fn is_coming(&self) -> bool {
         let mut peers = self.peers.values();

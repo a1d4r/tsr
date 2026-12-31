@@ -12,7 +12,7 @@ use tsr_wire::peer::{Block, Frame, Handshake, Message, PIECE_HEADER, bitfield_fi
 use tsr_wire::pex;
 use tsr_wire::torrent::MAX_SIZE;
 
-use crate::cache::{PeerId, Ticket, TorrentId};
+use crate::cache::{Filled, PeerId, Ticket, TorrentId};
 use crate::connect::{Met, Way, invalid, meet};
 use crate::log::{Short, Size};
 use crate::metadata::Arrived;
@@ -91,7 +91,12 @@ pub async fn welcome(mut member: Member, met: Met) {
 
 async fn talk(member: &mut Member, met: Met) -> io::Result<()> {
     let shared = &Rc::clone(&member.shared);
-    let Met { theirs, rest, .. } = met;
+    let Met {
+        theirs,
+        rest,
+        incoming,
+        ..
+    } = met;
     let transport = Rc::new(met.transport);
     let mut connection = {
         let mut state = shared.state.borrow_mut();
@@ -107,6 +112,10 @@ async fn talk(member: &mut Member, met: Met) -> io::Result<()> {
             return Ok(());
         };
         member.peer = Some(peer);
+        let torrent = state.torrents.get_mut(&member.torrent);
+        if let Some(link) = torrent.and_then(|torrent| torrent.links.get_mut(&peer)) {
+            link.incoming = incoming;
+        }
         let mut connection = Connection::new(member.torrent, peer, member.address);
         (connection.fast, connection.rest) = (theirs.fast(), rest);
         connection.greet(&mut state, &theirs, shared.port());
@@ -448,6 +457,9 @@ impl Connection {
         self.fed = true;
         let mut swarm = torrent.swarm(&mut state.cache, now);
         let filled = swarm.finish(self.peer, &incoming.block, incoming.ticket.as_ref());
+        if filled == Filled::Stale {
+            torrent.tally.wasted += u64::from(incoming.block.length);
+        }
         state.judged(self.torrent, filled, now);
     }
 
@@ -588,6 +600,12 @@ impl Connection {
                 if let (Some(peer), Some(limit)) = (torrent.peers.get_mut(&self.peer), theirs.reqq)
                 {
                     peer.limit(limit);
+                }
+                if let Some(client) = theirs.client {
+                    // It is shown to people: a bounded length and nothing that moves a cursor.
+                    let client = String::from_utf8_lossy(client);
+                    let client = client.chars().filter(|it| !it.is_control()).take(64);
+                    link.client = Some(client.collect());
                 }
                 link.metadata = theirs.ut_metadata.unwrap_or(link.metadata);
                 link.upload.donthave = theirs.lt_donthave.unwrap_or(link.upload.donthave);

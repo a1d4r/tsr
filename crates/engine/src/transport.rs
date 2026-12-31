@@ -25,6 +25,14 @@ impl Transport {
         Transport { stream, cipher }
     }
 
+    /// How the uTP connection is doing, if it is one.
+    pub fn utp(&self) -> Option<tsr_utp::Stats> {
+        match &self.stream {
+            Stream::Tcp(_) => None,
+            Stream::Utp(stream) => Some(stream.stats()),
+        }
+    }
+
     pub async fn readable(&self) -> io::Result<()> {
         match &self.stream {
             Stream::Tcp(stream) => stream.readable().await,

@@ -36,7 +36,14 @@ pub async fn run(shared: Rc<Shared>, mut incoming: Receiver<tsr_utp::Stream>) {
 }
 
 async fn meet(shared: Rc<Shared>, stream: Stream, address: SocketAddr) {
-    match answer(&shared, stream, address).await {
+    let met = answer(&shared, stream, address).await;
+    let mut dials = shared.dials.get();
+    match &met {
+        Ok(_) => dials.incoming += 1,
+        Err(_) => dials.incoming_failed += 1,
+    }
+    shared.dials.set(dials);
+    match met {
         Ok((torrent, met)) => shared.admit(torrent, address, met, Instant::now()),
         Err(error) => crate::debug!("peer {address}: called us, not let in: {error}"),
     }

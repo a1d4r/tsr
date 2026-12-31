@@ -127,6 +127,14 @@ impl Cache {
         self.goal(torrent).is_some_and(|goal| goal.left > 0)
     }
 
+    /// Parts to store of a torrent, those stored, whether one is being written and whether
+    /// writing has failed.
+    pub fn storing(&self, torrent: TorrentId) -> Option<(usize, usize, bool, bool)> {
+        let goal = self.goal(torrent)?;
+        let all = goal.units.len();
+        Some((all, all - goal.left, goal.writing.is_some(), goal.paused))
+    }
+
     pub fn has_goal(&self, torrent: TorrentId) -> bool {
         self.goal(torrent).is_some()
     }

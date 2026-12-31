@@ -44,6 +44,19 @@ const MAX_SPARE: u32 = 64 * REPEAT;
 /// for seeks that follow each other at once.
 const REMEMBERED: usize = 1024;
 
+/// How fast a peer answers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pace {
+    /// Blocks asked of it and not come, and the most it queues.
+    pub waiting: u32,
+    pub limit: u32,
+    pub round_trip: Option<Duration>,
+    /// The time between two blocks.
+    pub per_block: Option<Duration>,
+    /// It went silent or dropped requests.
+    pub snubbed: bool,
+}
+
 /// The pieces a peer has.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pieces {
@@ -212,6 +225,16 @@ pub struct Swarm<'a> {
 }
 
 impl Peer {
+    pub fn pacing(&self) -> Pace {
+        Pace {
+            waiting: self.waiting,
+            limit: self.limit,
+            round_trip: self.round_trip,
+            per_block: self.pace,
+            snubbed: self.snubbed,
+        }
+    }
+
     /// The peer says how many requests it queues.
     pub fn limit(&mut self, requests: u32) {
         self.limit = requests.max(1);

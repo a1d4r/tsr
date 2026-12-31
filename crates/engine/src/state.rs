@@ -1,7 +1,7 @@
 //! What all tasks of the engine share: the torrents with their peers, and the cache. One thread
 //! runs them all, and none holds the state while it waits.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::io::{self, ErrorKind};
@@ -37,6 +37,11 @@ use crate::task::Task;
 use crate::transport::Transport;
 use crate::upload::{TERM, Upload};
 use crate::{Config, InfoHash, Limits, Mode, announce, incoming, keeper, peer};
+
+mod stats;
+pub use stats::{
+    AddressStats, Dials, NetworkStats, PeerStats, Report, Tally, TorrentStats, TrackerStats,
+};
 
 /// With fewer peers than this there may be twice as many connections being made: most addresses are
 /// dead, and a player that has just come waits for the first that is not.
@@ -110,6 +115,7 @@ pub struct Shared {
     utp: RefCell<[Option<Rc<Endpoint>>; 2]>,
     /// The same over TCP, if a port was set by hand, each with the task that takes connections.
     tcp: RefCell<[Option<Door>; 2]>,
+    pub dials: Cell<Dials>,
     /// A torrent was opened: the clock has to run.
     opened: Notify,
 }
@@ -121,6 +127,7 @@ pub struct State {
     pub quota: Quota,
     /// Bytes that torrents forgotten since the start had received and given.
     pub past: (u64, u64),
+    pub past_tally: Tally,
     /// Torrents removed lately, and the peers that gave something.
     left: VecDeque<(InfoHash, Vec<(SocketAddr, Way)>)>,
     last_torrent: TorrentId,
@@ -163,6 +170,7 @@ pub struct Torrent {
     pub uploaded: u64,
     measured: u64,
     pub upload_rate: u64,
+    pub tally: Tally,
     /// Peers are given nothing for now, as a reader waits for data: on a narrow line our requests
     /// would stand in one queue with what we give.
     pub paused: bool,
@@ -204,6 +212,7 @@ pub struct Tracker {
     pub told: bool,
     /// It has answered since the torrent was opened, if only to refuse.
     answered: bool,
+    pub report: Report,
     /// While the torrent is open.
     task: Option<Task>,
 }
@@ -223,6 +232,14 @@ pub struct Link {
     /// The task of the peer has something to do: `out` holds what the socket did not take, blocks
     /// may be given, or the info dictionary has become known.
     pub wake: Rc<Notify>,
+    /// For those who watch: since when it is connected, how it calls itself, whether it has
+    /// called us, the bytes of blocks given to it and per second.
+    pub since: Instant,
+    pub client: Option<String>,
+    pub incoming: bool,
+    pub sent: u64,
+    measured: u64,
+    pub upload_rate: u64,
     /// When the peer last named others to us.
     pub told: Option<Instant>,
     /// When it last had us call one of them.
@@ -309,6 +326,7 @@ impl Shared {
                 torrents: BTreeMap::new(),
                 quota: Quota::new(limits.upload),
                 past: (0, 0),
+                past_tally: Tally::default(),
                 left: VecDeque::new(),
                 last_torrent: 0,
                 ticks: 0,
@@ -323,6 +341,7 @@ impl Shared {
             maker,
             utp: RefCell::default(),
             tcp: RefCell::default(),
+            dials: Cell::default(),
             opened: Notify::new(),
         })
     }
@@ -601,6 +620,10 @@ impl Shared {
                 let given =
                     torrent.uploaded - std::mem::replace(&mut torrent.measured, torrent.uploaded);
                 torrent.upload_rate = (torrent.upload_rate + given) / 2;
+                for link in torrent.links.values_mut() {
+                    let given = link.sent - std::mem::replace(&mut link.measured, link.sent);
+                    link.upload_rate = (link.upload_rate + given) / 2;
+                }
                 let pieces = torrent.info.as_ref().map(|info| info.pieces.len());
                 let lonely =
                     torrent.peers.is_empty() && Some(state.cache.whole(id).count()) != pieces;
@@ -765,6 +788,8 @@ impl Shared {
         if let Some(storage) = &torrent.storage {
             storage.rest();
         }
+        torrent.tally.repeats += u64::from(std::mem::take(&mut torrent.schedule.repeats));
+        torrent.tally.evicted += u64::from(state.cache.evicted(id));
         state.cache.remove(id);
         self.leave_swarm(state, id);
     }
@@ -818,6 +843,7 @@ impl Shared {
         };
         state.past.0 += torrent.downloaded;
         state.past.1 += torrent.uploaded;
+        state.past_tally.add(torrent.tally);
         torrent.settled.notify_waiters();
         // Of a magnet link without its files it is not known yet whether it is private.
         if torrent.info.as_ref().is_some_and(|info| !info.private) {
@@ -1140,6 +1166,7 @@ impl State {
             uploaded: 0,
             measured: 0,
             upload_rate: 0,
+            tally: Tally::default(),
             paused: false,
             open: false,
             joined: false,
@@ -1198,6 +1225,7 @@ impl State {
         let liars = match filled {
             Filled::Stale | Filled::Stored => return,
             Filled::Verified(piece, liars) => {
+                torrent.tally.verified += 1;
                 if is_on(Level::Debug) {
                     torrent.whole.push(piece);
                 }
@@ -1207,6 +1235,7 @@ impl State {
                 liars
             }
             Filled::Corrupt(piece, senders) => {
+                torrent.tally.corrupt += 1;
                 let links = senders.iter().filter_map(|peer| torrent.links.get(peer));
                 crate::debug!(
                     "piece {hash} {piece}: is wrong and fetched again, sent by {:?}",
@@ -1287,6 +1316,12 @@ impl State {
             sealed: 0,
             metadata: 0,
             upload: Upload::default(),
+            since: Instant::now(),
+            client: None,
+            incoming: false,
+            sent: 0,
+            measured: 0,
+            upload_rate: 0,
             told: None,
             pointed: None,
             wake: Rc::default(),
@@ -1342,6 +1377,7 @@ impl Tracker {
             source,
             told: false,
             answered: false,
+            report: Report::default(),
             task: None,
         }
     }
@@ -1410,12 +1446,13 @@ impl Torrent {
             }
         }
         let [pex, dht, own, common] = std::mem::take(&mut self.news);
+        let evicted = cache.evicted(self.id);
+        let repeats = std::mem::take(&mut self.schedule.repeats);
+        self.tally.evicted += u64::from(evicted);
+        self.tally.repeats += u64::from(repeats);
         for (count, what) in [
-            (cache.evicted(self.id), "pieces that made room for others"),
-            (
-                std::mem::take(&mut self.schedule.repeats),
-                "blocks asked of a second peer",
-            ),
+            (evicted, "pieces that made room for others"),
+            (repeats, "blocks asked of a second peer"),
             (pex, "new addresses from peers"),
             (dht, "new addresses from the DHT"),
             (own, "new addresses from its trackers"),
@@ -1515,6 +1552,15 @@ impl Torrent {
         if let Some(tracker) = trackers.find(|tracker| tracker.url == url) {
             tracker.answered = true;
             tracker.told |= greeted;
+        }
+    }
+
+    /// Notes what came of asking a tracker.
+    pub fn report(&mut self, url: &str, note: impl FnOnce(&mut Report)) {
+        let mut trackers = self.trackers.iter_mut();
+        if let Some(tracker) = trackers.find(|tracker| tracker.url == url) {
+            tracker.report.at = Some(Instant::now());
+            note(&mut tracker.report);
         }
     }
 
@@ -2194,6 +2240,7 @@ pub mod tests {
                 utp: true,
                 encrypted: false,
             },
+            incoming: true,
         };
         shared.admit(id, peers[1], met, Instant::now());
         assert_eq!(known(), 1);

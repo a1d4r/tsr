@@ -51,6 +51,8 @@ pub struct Met {
     /// What came right after the handshake.
     pub rest: Vec<u8>,
     pub way: Way,
+    /// The peer has called us.
+    pub incoming: bool,
 }
 
 /// Goes the way that worked the last time. If none is known, tries TCP and uTP at once, as a
@@ -75,6 +77,19 @@ pub async fn meet(
         let (begun, hash) = (Instant::now(), Short(&ours.info_hash));
         let met = persuade(shared, peer, ours, way, encryption, patience, turn).await;
         let took = Took(begun.elapsed());
+        let mut dials = shared.dials.get();
+        match &met {
+            Ok(met) => {
+                *match met.way.utp {
+                    true => &mut dials.utp,
+                    false => &mut dials.tcp,
+                } += 1;
+                dials.encrypted += u64::from(met.way.encrypted);
+            }
+            Err(_) if way.utp => dials.utp_failed += 1,
+            Err(_) => dials.tcp_failed += 1,
+        }
+        shared.dials.set(dials);
         match &met {
             Ok(Met { way, theirs, .. }) => {
                 let client = String::from_utf8_lossy(&theirs.peer_id[..8]);
@@ -208,6 +223,7 @@ async fn shake_hands(
         theirs,
         rest,
         way,
+        incoming: false,
     })
 }
 
@@ -269,6 +285,7 @@ pub async fn answer(
             theirs,
             rest,
             way,
+            incoming: true,
         };
         Ok((id, met))
     })
