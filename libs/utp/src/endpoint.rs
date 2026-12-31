@@ -20,7 +20,7 @@ use tokio::time::Instant;
 
 use crate::Micros;
 use crate::batch::{Outbox, Receiver};
-use crate::connection::Connection;
+use crate::connection::{Connection, Stats};
 use crate::packet::{self, Header, Kind};
 
 const RECEIVE_BUFFER: usize = 4 << 20;
@@ -143,6 +143,11 @@ impl Endpoint {
         self.0.others.replace(Some(others));
     }
 
+    /// How many connections there are, and the bytes of memory their data takes.
+    pub fn usage(&self) -> (usize, usize) {
+        (self.0.slots.borrow().len(), self.0.held.get())
+    }
+
     /// For sending such datagrams; what comes is read by the endpoint.
     pub fn socket(&self) -> &UdpSocket {
         &self.0.socket
@@ -186,6 +191,10 @@ impl Drop for Endpoint {
 }
 
 impl Stream {
+    pub fn stats(&self) -> Stats {
+        self.slot.connection.borrow().stats()
+    }
+
     pub fn peer_addr(&self) -> SocketAddr {
         self.slot.peer
     }

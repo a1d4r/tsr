@@ -121,6 +121,11 @@ impl RoundTrip {
         }
     }
 
+    /// The mean of the last round trips; 0 before the first.
+    pub fn smooth(&self) -> Micros {
+        self.smooth
+    }
+
     pub fn sample(&mut self, rtt: Micros) {
         if self.least == Micros::MAX {
             (self.smooth, self.variance) = (rtt, rtt / 2);

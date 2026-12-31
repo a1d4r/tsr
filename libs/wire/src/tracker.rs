@@ -86,6 +86,9 @@ pub struct Answer {
     pub interval: Option<u32>,
     /// None has the port 0. Where the addresses lead is not checked.
     pub peers: Vec<SocketAddr>,
+    /// How many have all of the torrent and how many do not, if the tracker says.
+    pub seeds: Option<u32>,
+    pub leechers: Option<u32>,
 }
 
 impl Announce {
@@ -228,12 +231,15 @@ impl Answer {
         }
         peers.retain(|peer| peer.port() != 0);
         peers.truncate(MAX_PEERS);
+        let number = |name| {
+            let number = dict.get(name).and_then(Value::int);
+            number.and_then(|number| u32::try_from(number).ok())
+        };
         Ok(Answer {
-            interval: dict
-                .get("interval")
-                .and_then(Value::int)
-                .and_then(|seconds| u32::try_from(seconds).ok()),
+            interval: number("interval"),
             peers,
+            seeds: number("complete"),
+            leechers: number("incomplete"),
         })
     }
 
@@ -245,8 +251,8 @@ impl Answer {
             Err(error) => return Some(Err(error)),
         };
         let (interval, rest) = body.split_first_chunk()?;
-        // The numbers of leechers and seeds.
-        let (_, compact) = rest.split_at_checked(8)?;
+        let (leechers, rest) = rest.split_first_chunk()?;
+        let (seeds, compact) = rest.split_first_chunk()?;
         let mut peers: Vec<_> = if v6 {
             compact_v6(compact).take(MAX_PEERS).collect()
         } else {
@@ -256,6 +262,8 @@ impl Answer {
         Some(Ok(Answer {
             interval: Some(u32::from_be_bytes(*interval)),
             peers,
+            seeds: Some(u32::from_be_bytes(*seeds)),
+            leechers: Some(u32::from_be_bytes(*leechers)),
         }))
     }
 }
@@ -317,6 +325,9 @@ mod tests {
         .concat();
         let answer = Answer::parse(&wire).unwrap();
         assert_eq!(answer.interval, Some(1800));
+        assert_eq!((answer.seeds, answer.leechers), (None, None));
+        let counted = Answer::parse(b"d8:completei7e10:incompletei2ee").unwrap();
+        assert_eq!((counted.seeds, counted.leechers), (Some(7), Some(2)));
         // The one with the port 0 is left out.
         let peers: Vec<SocketAddr> = ["1.2.3.4:6881", "[2001:db8::1]:6881"]
             .map(|peer| peer.parse().unwrap())
@@ -443,6 +454,8 @@ mod tests {
             let answer = Answer {
                 interval: Some(1800),
                 peers: vec![peer.parse().unwrap()],
+                seeds: Some(2),
+                leechers: Some(1),
             };
             assert_eq!(Answer::parse_udp(&packet, 7, v6), Some(Ok(answer)));
             for end in 0..UDP_ANSWER {

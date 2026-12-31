@@ -83,6 +83,19 @@ impl Outgoing {
     }
 }
 
+/// How one connection is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// The smoothed round trip in microseconds; 0 while none was measured.
+    pub rtt: u64,
+    /// Bytes the congestion control lets be on the way, and those that are.
+    pub window: usize,
+    pub in_flight: usize,
+    /// Packets sent again, and timeouts, since the connection began.
+    pub resent: u64,
+    pub expired: u64,
+}
+
 pub struct Connection {
     receive_id: u16,
     send_id: u16,
@@ -110,6 +123,8 @@ pub struct Connection {
     rtt: RoundTrip,
     retransmit_at: Option<Micros>,
     timeouts: u32,
+    resent: u64,
+    expired: u64,
     /// Send one packet into a closed window: the news that it has opened may be lost.
     probe: bool,
     finishing: bool,
@@ -162,6 +177,8 @@ impl Connection {
             rtt: RoundTrip::new(),
             retransmit_at: None,
             timeouts: 0,
+            resent: 0,
+            expired: 0,
             probe: false,
             finishing: false,
             heard: now,
@@ -200,6 +217,16 @@ impl Connection {
         connection.reply_delay = (now as u32).wrapping_sub(syn.timestamp);
         connection.greet = true;
         connection
+    }
+
+    pub fn stats(&self) -> Stats {
+        Stats {
+            rtt: self.rtt.smooth(),
+            window: self.ledbat.window(),
+            in_flight: self.in_flight,
+            resent: self.resent,
+            expired: self.expired,
+        }
     }
 
     /// The id the peer's packets come with.
@@ -617,6 +644,7 @@ impl Connection {
             return self.fail(ErrorKind::TimedOut);
         }
         self.timeouts += 1;
+        self.expired += 1;
         if self.numbered == 0 {
             self.probe = true;
             return;
@@ -660,6 +688,7 @@ impl Connection {
             }
             if packet.fate == Fate::Lost {
                 self.lost -= 1;
+                self.resent += 1;
                 packet.again = true;
             } else {
                 self.numbered += 1;
