@@ -4,10 +4,12 @@ import { locked, online } from "./api.ts";
 import { Details } from "./details/details.tsx";
 import { lang } from "./i18n.ts";
 import { Login } from "./login.tsx";
-import { isHandingOver, parse, route, setRoute, torrentHref, TORRENTS } from "./nav.ts";
+import { go, isHandingOver, parse, route, setRoute, STATS, torrentHref, TORRENTS } from "./nav.ts";
 import { Preferences } from "./preferences.tsx";
 import { unsaved } from "./settings/form.ts";
 import { Settings } from "./settings/settings.tsx";
+import { Statistics } from "./stats/stats.tsx";
+import { t as statsText } from "./stats/text.ts";
 import { t } from "./text.ts";
 import { AddHost, drafted } from "./torrents/add.tsx";
 import { Torrents } from "./torrents/torrents.tsx";
@@ -20,6 +22,11 @@ import { NoticeHost } from "./ui/notice.tsx";
 const openHash = (): string | undefined => {
   const now = route();
   return now.page === "torrent" ? now.hash : undefined;
+};
+
+const openStats = () => {
+  const now = route();
+  return now.page === "stats" ? now : undefined;
 };
 
 function leaving(event: BeforeUnloadEvent): void {
@@ -56,8 +63,8 @@ export function App(): JSX.Element {
     document.documentElement.lang = now;
   });
   createEffect(
-    // On its own page a torrent names the tab.
-    () => (openHash() ? undefined : t().torrents),
+    // Other pages name the tab themselves.
+    () => (route().page === "torrents" ? t().torrents : undefined),
     (title) => {
       if (title) {
         document.title = `${title} · TSR`;
@@ -101,6 +108,7 @@ export function App(): JSX.Element {
         </span>
         <Preferences />
         <Show when={!locked()}>
+          <IconButton icon="pulse" label={statsText().title} onClick={() => go(STATS)} />
           <div class="marked">
             <IconButton
               icon="settings"
@@ -121,6 +129,7 @@ export function App(): JSX.Element {
           <Match when={openHash()} keyed>
             {(hash) => <Details hash={hash} />}
           </Match>
+          <Match when={openStats()}>{(now) => <Statistics tab={now().tab} hash={now().hash} />}</Match>
         </Switch>
       </main>
       <AddHost />
