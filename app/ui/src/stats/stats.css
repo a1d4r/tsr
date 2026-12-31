@@ -2,11 +2,13 @@
 .stats {
   --s1: #2a78d6;
   --s2: #eb6834;
+  --s3: #00a383;
   --stats-gap: 0.8rem;
 }
 :root[data-theme="dark"] .stats {
   --s1: #3987e5;
   --s2: #d95926;
+  --s3: #00a888;
 }
 .page.stats {
   grid-template-columns: minmax(0, 1fr);
@@ -118,6 +120,93 @@
   fill: none;
   vector-effect: non-scaling-stroke;
 }
+.stats .area {
+  fill: var(--s1);
+  fill-opacity: 0.12;
+  stroke: none;
+}
+.tile .spark {
+  width: 100%;
+  height: 2.2rem;
+  margin-top: 0.4rem;
+}
+.spark .line {
+  fill: none;
+  stroke: var(--s1);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.tile .progress {
+  margin-top: 0.6rem;
+}
+.meters > div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.2rem 0.8rem;
+}
+.meters .progress {
+  grid-column: 1 / -1;
+}
+.donut-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+}
+.donut svg {
+  width: 8rem;
+  flex: none;
+}
+.donut circle {
+  fill: none;
+  stroke-width: 5;
+}
+.donut text {
+  fill: var(--ink);
+  font-size: 5px;
+  font-weight: 650;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+.donut ul {
+  display: grid;
+  min-width: 10rem;
+  flex: 1;
+  gap: 0.3rem;
+}
+.donut li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+.donut li::before {
+  content: "";
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 2px;
+  background: var(--mark);
+}
+.donut .label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stats .s1 {
+  --mark: var(--s1);
+}
+.stats .s2 {
+  --mark: var(--s2);
+}
+.stats .s3 {
+  --mark: var(--s3);
+}
+.stats .other {
+  --mark: var(--edge);
+}
+.donut circle {
+  stroke: var(--mark);
+}
 .chart .grid {
   stroke: var(--line);
   stroke-width: 1;
@@ -152,13 +241,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bars .track {
+.bars .gauge {
   grid-column: 1 / -1;
   height: 0.4rem;
   border-radius: 2px;
   background: var(--sunk);
 }
-.bars .track span {
+.bars .gauge span {
   display: block;
   height: 100%;
   border-radius: 2px;

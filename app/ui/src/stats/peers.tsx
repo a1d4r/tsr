@@ -50,15 +50,16 @@ export function Peers(): JSX.Element {
               { name: t().uploaded, cell: (peer) => bytes(peer.uploaded), by: (peer) => peer.uploaded },
               {
                 name: t().has,
-                cell: (peer) => (peer.of ? percent(Math.min(1, peer.pieces / peer.of)) : ""),
+                cell: (peer) => (peer.of ? (peer.pieces >= peer.of ? t().seed : percent(peer.pieces / peer.of)) : ""),
                 by: (peer) => peer.pieces / (peer.of || 1),
               },
               { name: t().transport, cell: (peer) => (peer.utp ? "uTP" : "TCP"), by: (peer) => (peer.utp ? 1 : 0) },
               { name: t().encryption, cell: (peer) => (peer.encrypted ? t().encrypted : t().plain), by: (peer) => Number(peer.encrypted) },
               { name: t().direction, cell: (peer) => (peer.incoming ? t().incoming : t().outgoing), by: (peer) => Number(peer.incoming) },
-              { name: t().source, cell: (peer) => peer.source, by: (peer) => peer.source },
+              { name: t().source, cell: (peer) => t().word(peer.source), by: (peer) => peer.source },
               { name: t().connectedFor, cell: (peer) => millis(peer.connected), by: (peer) => peer.connected },
               { name: t().flags, cell: flags, by: flags, text: true },
+              { name: t().owed, cell: (peer) => peer.owed || "", by: (peer) => peer.owed },
               { name: t().queue, cell: (peer) => `${peer.waiting} / ${peer.limit}`, by: (peer) => peer.waiting },
               {
                 name: t().roundTrip,

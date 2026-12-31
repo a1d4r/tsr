@@ -1,10 +1,10 @@
 import type { JSX } from "@solidjs/web";
 import { date, percent, size, speed } from "../format.ts";
 import { lang } from "../i18n.ts";
-import { Bars, Facts } from "./chart.tsx";
+import { Bars, Facts, Meters, Ring } from "./chart.tsx";
 import { t } from "./text.ts";
 import type { Stats, StatsTorrent } from "./types.ts";
-import { bytes, millis, yes } from "./values.ts";
+import { bytes, millis, worded, yes } from "./values.ts";
 
 const limit = (value?: number): string => (value === undefined ? t().unlimited : speed(value));
 
@@ -12,6 +12,22 @@ export function Network(props: { stats: Stats }): JSX.Element {
   const net = (): Stats["network"] => props.stats.network;
   return (
     <div class="boxes">
+      <Meters
+        title={t().limits}
+        items={[
+          {
+            name: t().downloadLimit,
+            value: `${speed(props.stats.server.download_speed)} / ${limit(net().download_limit)}`,
+            share: net().download_limit ? props.stats.server.download_speed / (net().download_limit ?? 1) : 0,
+          },
+          {
+            name: t().uploadLimit,
+            value: `${speed(props.stats.server.upload_speed)} / ${limit(net().upload_limit)}`,
+            share: net().upload_limit ? props.stats.server.upload_speed / (net().upload_limit ?? 1) : 0,
+          },
+          { name: t().announces, value: `${net().announcing} / 64`, share: net().announcing / 64 },
+        ]}
+      />
       <Facts
         title={t().ports}
         items={[
@@ -22,12 +38,9 @@ export function Network(props: { stats: Stats }): JSX.Element {
           ["uTP", yes(net().utp)],
           ["PEX", yes(net().pex)],
           [t().ipv6, yes(net().ipv6)],
-          [t().downloadLimit, limit(net().download_limit)],
-          [t().uploadLimit, limit(net().upload_limit)],
           [t().peersMost, net().connections_limit],
           [t().utpSockets, net().utp_connections],
           [t().utpMemory, size(net().utp_memory)],
-          [t().announcing, `${net().announcing} / 64`],
         ]}
       />
       <Facts
@@ -69,9 +82,9 @@ export function Network(props: { stats: Stats }): JSX.Element {
           [t().theirs]: net().dials.incoming_failed,
         }}
       />
-      <Bars title={t().transport} counts={props.stats.clients.transport} />
-      <Bars title={t().encryption} counts={props.stats.clients.encryption} />
-      <Bars title={t().directions} counts={props.stats.clients.direction} />
+      <Ring title={t().transport} counts={props.stats.clients.transport} />
+      <Ring title={t().encryption} counts={worded(props.stats.clients.encryption)} />
+      <Ring title={t().directions} counts={worded(props.stats.clients.direction)} />
     </div>
   );
 }
@@ -94,8 +107,7 @@ export function Cache(props: { stats: Stats }): JSX.Element {
     Object.fromEntries(
       torrents().flatMap((torrent) => (torrent.buffer ? [[torrent.title || torrent.hash.slice(0, 8), torrent.buffer]] : [])),
     );
-  const storedIn = (place: "folder" | "s3"): string =>
-    size(sum(torrents(), (torrent) => (torrent.storage === place ? (torrent.stored ?? 0) : 0)));
+  const inPlace = (place: "folder" | "s3"): number => sum(torrents(), (torrent) => (torrent.storage === place ? (torrent.stored ?? 0) : 0));
   return (
     <div class="boxes">
       <Facts
@@ -108,22 +120,31 @@ export function Cache(props: { stats: Stats }): JSX.Element {
           [t().unjudged, cache().unjudged],
           [t().hasher, yes(cache().hasher)],
           [t().ahead, percent(cache().read_ahead / 100)],
+          [t().batches, cache().batches ? `${cache().batches_done} / ${cache().batches}` : undefined],
         ]}
       />
-      <Bars title={t().cacheShare} counts={holders()} format={size} />
+      <Ring title={t().cacheShare} counts={holders()} format={size} />
       <Facts
         title={t().library}
         items={[
           [t().inList, torrents().length],
           [t().openNow, torrents().filter((torrent) => torrent.open).length],
           [t().allSize, size(sum(torrents(), (torrent) => torrent.size))],
-          [t().inFolder, storedIn("folder")],
-          [t().inS3, storedIn("s3")],
+          [t().inFolder, size(inPlace("folder"))],
+          [t().inS3, size(inPlace("s3"))],
           [t().viewed, sum(torrents(), (torrent) => torrent.viewed)],
           [t().added, torrents().length > 0 ? date(Math.max(...torrents().map((torrent) => torrent.added))) : ""],
         ]}
       />
-      <Bars title={t().categories} counts={categories()} />
+      <Ring
+        title={t().where}
+        format={size}
+        counts={{
+          [t().folder]: inPlace("folder"),
+          S3: inPlace("s3"),
+        }}
+      />
+      <Ring title={t().categories} counts={categories()} />
     </div>
   );
 }
@@ -139,6 +160,32 @@ export function System(props: { stats: Stats }): JSX.Element {
   const log = (): Stats["log"] => props.stats.log;
   return (
     <div class="boxes">
+      <Meters
+        title={t().limits}
+        items={[
+          {
+            name: t().httpConnections,
+            value: `${http().connections} / ${http().most}`,
+            share: http().connections / http().most,
+          },
+          {
+            name: t().bufferFill,
+            value: `${size(server().buffer)} / ${size(server().buffer_limit)}`,
+            share: server().buffer / (server().buffer_limit || 1),
+          },
+          ...(server().memory !== undefined && server().memory_total
+            ? [
+                {
+                  name: t().memory,
+                  value: `${bytes(server().memory)} / ${bytes(server().memory_total)}`,
+                  share: (server().memory ?? 0) / (server().memory_total ?? 1),
+                },
+              ]
+            : []),
+        ]}
+      />
+      <Bars title={t().routes} counts={worded(http().routes)} />
+      <Bars title={t().classes} counts={{ "2xx": http().ok, "3xx": http().redirected, "4xx": http().refused, "5xx": http().failed }} />
       <Facts
         title={t().machine}
         items={[
@@ -157,13 +204,8 @@ export function System(props: { stats: Stats }): JSX.Element {
       <Facts
         title={t().http}
         items={[
-          [t().openConnections, `${http().connections} / ${http().most}`],
           [t().requests, http().requests],
-          [t().success, http().ok],
-          [t().redirected, http().redirected],
-          [t().refused, http().refused],
           [t().denied, http().denied],
-          [t().serverErrors, http().failed],
           [t().sent, size(http().sent)],
         ]}
       />

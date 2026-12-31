@@ -8,11 +8,11 @@ import { createPoll } from "../state.ts";
 import { told } from "../text.ts";
 import { Button, LinkButton } from "../ui/button.tsx";
 import { Loaded } from "../ui/status.tsx";
-import { Chart, Facts } from "./chart.tsx";
+import { Chart, Facts, Meters, Tile } from "./chart.tsx";
 import { Table } from "./table.tsx";
 import { t } from "./text.ts";
 import type { Reader, Stats, StatsTorrent, TorrentDetails, Tracker } from "./types.ts";
-import { bytes, millis, rate, ratio, statsOf, yes } from "./values.ts";
+import { bytes, millis, rate, ratio, statsOf, troubleName, yes } from "./values.ts";
 
 export function Torrents(props: { stats: Stats }): JSX.Element {
   return (
@@ -28,6 +28,12 @@ export function Torrents(props: { stats: Stats }): JSX.Element {
           text: true,
         },
         { name: t().state, cell: (one) => (one.open ? t().open : t().closed), by: (one) => Number(one.open) },
+        {
+          name: t().trouble,
+          cell: (one) => <span class="bad">{troubleName(one.trouble)}</span>,
+          by: (one) => one.trouble ?? "",
+          text: true,
+        },
         { name: t().size, cell: (one) => size(one.size), by: (one) => one.size },
         { name: t().download, cell: (one) => rate(one.download_speed), by: (one) => one.download_speed ?? 0 },
         { name: t().upload, cell: (one) => rate(one.upload_speed), by: (one) => one.upload_speed ?? 0 },
@@ -86,6 +92,7 @@ function Trackers(props: { trackers: ReadonlyArray<Tracker> }): JSX.Element {
         { name: t().seeds, cell: (one) => one.seeds, by: (one) => one.seeds ?? -1 },
         { name: t().leechers, cell: (one) => one.leechers, by: (one) => one.leechers ?? -1 },
         { name: t().interval, cell: (one) => millis(one.interval === undefined ? undefined : one.interval * 1000) },
+        { name: t().nextAsk, cell: (one) => millis(one.next), by: (one) => one.next ?? Number.MAX_SAFE_INTEGER },
         { name: t().error, cell: (one) => <span class="bad">{one.error}</span>, text: true },
       ]}
     />
@@ -96,8 +103,36 @@ function Details(props: { data: TorrentDetails; period: number }): JSX.Element {
   const engine = (): TorrentDetails["engine"] => props.data.engine;
   const history = (name: string): Array<number> => props.data.history[name] ?? [];
   const length = (): number => props.data.size || 1;
+  /** What is on its way to being whole. */
+  const progress = (): Array<{ name: string; value: string; share: number }> => {
+    const items = [];
+    const now = engine();
+    if (now?.metadata_pieces) {
+      const got = now.metadata_got ?? 0;
+      items.push({ name: t().metadata, value: `${got} / ${now.metadata_pieces}`, share: got / now.metadata_pieces });
+    }
+    if (props.data.preload?.planned) {
+      const { given, planned } = props.data.preload;
+      items.push({ name: t().preload, value: `${size(given)} / ${size(planned)}`, share: given / planned });
+    }
+    if (props.data.storage) {
+      const { stored } = props.data.storage;
+      items.push({ name: t().stored_, value: `${size(stored)} / ${size(props.data.size)}`, share: stored / length() });
+    }
+    return items;
+  };
   return (
     <>
+      <Show when={engine()}>
+        {(now) => (
+          <div class="tiles">
+            <Tile name={t().download} value={speed(now().download_speed)} sub={size(now().downloaded)} trend={history("download")} />
+            <Tile name={t().upload} value={speed(now().upload_speed)} sub={size(now().uploaded)} trend={history("upload")} />
+            <Tile name={t().peerCount} value={now().addresses.connected} sub={`/ ${now().addresses.known}`} trend={history("peers")} />
+            <Tile name={t().buffer} value={size(now().held)} sub={`${t().cached}: ${now().cached}`} trend={history("buffer")} />
+          </div>
+        )}
+      </Show>
       <div class="charts">
         <Chart
           title={t().speeds}
@@ -112,6 +147,9 @@ function Details(props: { data: TorrentDetails; period: number }): JSX.Element {
         <Chart title={t().buffer} period={props.period} format={size} series={[{ name: t().buffer, values: history("buffer") }]} />
       </div>
       <div class="boxes">
+        <Show when={progress().length > 0}>
+          <Meters title={t().limits} items={progress()} />
+        </Show>
         <Facts
           title={t().passport}
           items={[
@@ -125,6 +163,9 @@ function Details(props: { data: TorrentDetails; period: number }): JSX.Element {
             [t().openFor, millis(engine()?.opened)],
             [t().private, engine() && yes(engine()?.private ?? false)],
             [t().describing, engine()?.describing || undefined],
+            [t().trouble, troubleName(engine()?.trouble)],
+            [t().paused, engine() && yes(engine()?.paused ?? false)],
+            [t().closesIn, millis(engine()?.closes_in)],
           ]}
         />
         <Show when={engine()}>

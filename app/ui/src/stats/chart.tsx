@@ -1,6 +1,9 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
-import { clock } from "../format.ts";
+import { clock, percent } from "../format.ts";
+import { Progress } from "../ui/status.tsx";
+import { area, line, SAMPLES, slices } from "./math.ts";
+import type { Slice } from "./math.ts";
 import { t } from "./text.ts";
 
 export type Series = { name: string; values: ReadonlyArray<number> };
@@ -13,14 +16,6 @@ type ChartProps = {
   /** Seconds between two values. */
   period: number;
 };
-
-/** As many as the server keeps: the chart does not move its scale while it fills. */
-const SAMPLES = 180;
-
-function path(values: ReadonlyArray<number>, top: number): string {
-  const start = SAMPLES - values.length;
-  return values.map((value, at) => `${at ? "L" : "M"}${start + at} ${(100 - (value / top) * 96).toFixed(2)}`).join("");
-}
 
 /** The last quarter of an hour of a number, the newest at the right. */
 export function Chart(props: ChartProps): JSX.Element {
@@ -73,7 +68,14 @@ export function Chart(props: ChartProps): JSX.Element {
       >
         <path class="grid" d={`M0 4H${SAMPLES - 1}M0 52H${SAMPLES - 1}M0 99.5H${SAMPLES - 1}`} />
         <For each={props.series} keyed={false}>
-          {(one, index) => <path class={`line s${index + 1}`} d={path(one().values, top())} />}
+          {(one, index) => (
+            <>
+              <Show when={index === 0}>
+                <path class="area" d={area(one().values, top())} />
+              </Show>
+              <path class={`line s${index + 1}`} d={line(one().values, top())} />
+            </>
+          )}
         </For>
         <Show when={at() !== undefined}>
           <path class="cross" d={`M${SAMPLES - length() + (at() ?? 0)} 0V100`} />
@@ -105,7 +107,7 @@ export function Bars(props: { title: string; counts: Record<string, number>; for
                   {row()[0]}
                 </span>
                 <span class="value">{props.format ? props.format(row()[1]) : row()[1]}</span>
-                <span class="track" aria-hidden="true">
+                <span class="gauge" aria-hidden="true">
                   <span style={{ width: `${(row()[1] / top()) * 100}%` }} />
                 </span>
               </li>
@@ -136,13 +138,112 @@ export function Facts(props: { title: string; items: ReadonlyArray<readonly [str
   );
 }
 
-/** A large number. */
-export function Tile(props: { name: string; value: string | number; sub?: string }): JSX.Element {
+/** A large number; below it the way it has gone, or how much of its most it is. */
+export function Tile(props: {
+  name: string;
+  value: string | number;
+  sub?: string;
+  trend?: ReadonlyArray<number>;
+  /** From 0 to 1. */
+  share?: number;
+}): JSX.Element {
+  const top = (): number => Math.max(0, ...(props.trend ?? []));
   return (
     <div class="tile">
       <span class="muted">{props.name}</span>
       <b>{props.value}</b>
       <span class="muted">{props.sub}</span>
+      <Show when={props.trend}>
+        {(trend) => (
+          // Unlike a chart, it spans what there is: it has no time axis to keep.
+          <svg
+            class="spark"
+            viewBox={`${SAMPLES - trend().length} 0 ${Math.max(1, trend().length - 1)} 100`}
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <path class="area" d={area(trend(), top())} />
+            <path class="line s1" d={line(trend(), top())} />
+          </svg>
+        )}
+      </Show>
+      <Show when={props.share !== undefined}>
+        <Progress value={props.share ?? 0} label={props.name} />
+      </Show>
     </div>
+  );
+}
+
+/** How much of its most each thing takes. */
+export function Meters(props: { title: string; items: ReadonlyArray<{ name: string; value: string; share: number }> }): JSX.Element {
+  return (
+    <section class="card-box meters">
+      <h3>{props.title}</h3>
+      <For each={props.items} keyed={(item) => item.name}>
+        {(item) => (
+          <div>
+            <span>{item().name}</span>
+            <span>{item().value}</span>
+            <Progress value={item().share} label={item().name} />
+          </div>
+        )}
+      </For>
+    </section>
+  );
+}
+
+/** A slice alone is the whole circle: it needs no gap. */
+const dashes = (share: number, of: number): string => {
+  const drawn = of > 1 ? Math.max(0.5, share - 1) : share;
+  return `${drawn} ${100 - drawn}`;
+};
+
+const colour = (slice: Slice, at: number): string => (slice.other ? "other" : `s${at + 1}`);
+
+/** Shares of a whole as a ring, with each of them named and counted beside it. */
+export function Ring(props: { title: string; counts: Record<string, number>; format?: (value: number) => string }): JSX.Element {
+  const parts = (): Array<Slice> => slices(props.counts, t().others);
+  const written = (value: number): string => (props.format ? props.format(value) : String(value));
+  const total = (): number => parts().reduce((sum, slice) => sum + slice.value, 0);
+  return (
+    <section class="card-box donut">
+      <h3>{props.title}</h3>
+      <Show when={parts().length > 0} fallback={<p class="muted">{t().empty}</p>}>
+        <div class="donut-body">
+          <svg viewBox="0 0 42 42" aria-hidden="true">
+            <For each={parts()} keyed={(slice) => slice.name}>
+              {(slice, index) => (
+                <circle
+                  class={colour(slice(), index())}
+                  cx="21"
+                  cy="21"
+                  r="15.915"
+                  // The circle is 100 long, and so is a dash with its gap; a little is left between slices.
+                  stroke-dasharray={dashes(slice().share, parts().length)}
+                  stroke-dashoffset={25 - slice().from}
+                />
+              )}
+            </For>
+            <text x="21" y="21">
+              {written(total())}
+            </text>
+          </svg>
+          <ul>
+            <For each={parts()} keyed={(slice) => slice.name}>
+              {(slice, index) => (
+                <li class={colour(slice(), index())}>
+                  <span class="label" title={slice().name}>
+                    {slice().name}
+                  </span>
+                  <span class="value">
+                    {written(slice().value)} <span class="muted">{percent(Math.round(slice().share) / 100)}</span>
+                  </span>
+                </li>
+              )}
+            </For>
+          </ul>
+        </div>
+      </Show>
+    </section>
   );
 }

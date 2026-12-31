@@ -1,10 +1,10 @@
 import type { JSX } from "@solidjs/web";
 import { size, speed } from "../format.ts";
-import { Bars, Chart, Facts, Tile } from "./chart.tsx";
+import { Chart, Facts, Ring, Tile } from "./chart.tsx";
 import { Table } from "./table.tsx";
 import { t } from "./text.ts";
 import type { Stats, Watcher } from "./types.ts";
-import { bytes, millis, ratio, statsOf } from "./values.ts";
+import { bytes, millis, rate, ratio, statsOf, worded } from "./values.ts";
 
 const share = (value: number): string => `${value}%`;
 
@@ -15,13 +15,19 @@ export function Overview(props: { stats: Stats }): JSX.Element {
   return (
     <>
       <div class="tiles">
-        <Tile name={t().download} value={speed(server().download_speed)} sub={size(server().downloaded)} />
-        <Tile name={t().upload} value={speed(server().upload_speed)} sub={size(server().uploaded)} />
-        <Tile name={t().peerCount} value={server().peers} sub={`DHT ${props.stats.network.dht.nodes}`} />
-        <Tile name={t().viewers} value={server().viewers} sub={`${t().torrents}: ${server().torrents}`} />
-        <Tile name={t().buffer} value={size(server().buffer)} sub={`/ ${size(server().buffer_limit)}`} />
+        <Tile name={t().download} value={speed(server().download_speed)} sub={size(server().downloaded)} trend={history("download")} />
+        <Tile name={t().upload} value={speed(server().upload_speed)} sub={size(server().uploaded)} trend={history("upload")} />
+        <Tile name={t().peerCount} value={server().peers} sub={`DHT ${props.stats.network.dht.nodes}`} trend={history("peers")} />
+        <Tile name={t().viewers} value={server().viewers} sub={`${t().torrents}: ${server().torrents}`} trend={history("viewers")} />
+        <Tile
+          name={t().buffer}
+          value={size(server().buffer)}
+          sub={`/ ${size(server().buffer_limit)}`}
+          share={server().buffer / (server().buffer_limit || 1)}
+          trend={history("buffer")}
+        />
         {server().memory === undefined ? null : (
-          <Tile name={t().memory} value={bytes(server().memory)} sub={bytes(server().memory_total)} />
+          <Tile name={t().memory} value={bytes(server().memory)} sub={bytes(server().memory_total)} trend={history("memory")} />
         )}
       </div>
       <div class="charts">
@@ -80,6 +86,7 @@ export function Overview(props: { stats: Stats }): JSX.Element {
           { name: t().torrent, cell: (one) => <a href={statsOf(one.hash)}>{one.title || one.hash.slice(0, 8)}</a>, text: true },
           { name: t().file, cell: (one) => one.file, text: true },
           { name: t().given, cell: (one) => size(one.given), by: (one) => one.given },
+          { name: t().speed, cell: (one) => rate(one.speed), by: (one) => one.speed },
           { name: t().waited, cell: (one) => millis(one.waited), by: (one) => one.waited },
           { name: t().lasted, cell: (one) => millis(one.lasted), by: (one) => one.lasted },
           { name: t().connections, cell: (one) => one.connections, by: (one) => one.connections },
@@ -99,9 +106,9 @@ export function Overview(props: { stats: Stats }): JSX.Element {
             [t().evicted, tally().evicted],
           ]}
         />
-        <Bars title={t().programs} counts={props.stats.clients.programs} />
-        <Bars title={t().sources} counts={props.stats.clients.source} />
-        <Bars title={t().transport} counts={props.stats.clients.transport} />
+        <Ring title={t().programs} counts={props.stats.clients.programs} />
+        <Ring title={t().sources} counts={worded(props.stats.clients.source)} />
+        <Ring title={t().transport} counts={props.stats.clients.transport} />
       </div>
     </>
   );
