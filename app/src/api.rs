@@ -1,6 +1,7 @@
 //! What the server can be asked, by the paths of TorrServer.
 
 mod commands;
+mod metrics;
 mod play;
 mod state;
 mod stats;
@@ -204,10 +205,11 @@ pub async fn answer(app: &Rc<App>, to: &mut Connection, request: &Request) -> io
         .target
         .split_once('?')
         .unwrap_or((&request.target, ""));
-    let interface = path.starts_with("/api/");
+    // The numbers for Prometheus are no more for other sites than our own page is.
+    let interface = path.starts_with("/api/") || path == "/metrics";
     to.open_to_sites = !interface;
     let asked_by_page = request.header("x-requested-with") == Some(b"tsr");
-    to.has_form = interface || asked_by_page;
+    to.has_form = path.starts_with("/api/") || asked_by_page;
     // Those that ask know neither the password nor a name of ours, and learn nothing.
     if matches!(path, "/healthz" | "/readyz") && matches!(request.method.as_str(), "GET" | "HEAD") {
         return to.text(200, "ok").await;
@@ -385,7 +387,7 @@ async fn unauthorized(to: &mut Connection) -> io::Result<()> {
     to.respond(head, b"").await
 }
 
-/// What is under `/api/`, for our own page alone.
+/// What is under `/api/`, for our own page alone, and `/metrics`.
 async fn for_interface(
     app: &Rc<App>,
     to: &mut Connection,
@@ -395,7 +397,8 @@ async fn for_interface(
 ) -> io::Result<()> {
     let allowed = match path {
         "/api/settings" => "GET, PUT",
-        "/api/status" | "/api/log" | "/api/sound" | "/api/stats" | "/api/stats/peers" => "GET",
+        "/api/status" | "/api/log" | "/api/sound" | "/api/stats" | "/api/stats/peers"
+        | "/metrics" => "GET",
         _ if path.starts_with("/api/stats/torrent/") => "GET",
         _ => return error(to, 404, "not found").await,
     };
@@ -418,6 +421,11 @@ async fn for_interface(
             return to.respond(head, lines.as_bytes()).await;
         }
         "/api/sound" => return play::sound(app, to, query).await,
+        "/metrics" => {
+            let kind = "text/plain; version=0.0.4; charset=utf-8";
+            let head = Head::new(200).header("Content-Type", kind);
+            return to.respond(head, metrics::describe(app).as_bytes()).await;
+        }
         "/api/stats" => return json(to, 200, &stats::describe(app)).await,
         "/api/stats/peers" => return json(to, 200, &stats::peers(app)).await,
         _ => {
