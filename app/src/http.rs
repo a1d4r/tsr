@@ -1,5 +1,6 @@
 //! HTTP/1.1 over one connection: requests and their limits, and sending what a reader has.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::io::{self, ErrorKind, IoSlice};
 use std::net::SocketAddr;
@@ -59,6 +60,35 @@ impl Head {
 enum Unread {
     Length(u64),
     Chunked,
+}
+
+/// The requests answered since the start.
+#[derive(Clone, Copy, Default)]
+pub struct Counters {
+    pub requests: u64,
+    pub ok: u64,
+    pub redirected: u64,
+    /// With a status of 4xx, the wrong passwords among them.
+    pub refused: u64,
+    pub failed: u64,
+    pub denied: u64,
+    /// Bytes of bodies.
+    pub sent: u64,
+}
+
+impl Counters {
+    fn count(&mut self, status: u16, sent: u64) {
+        self.requests += 1;
+        match status {
+            200..300 => self.ok += 1,
+            300..400 => self.redirected += 1,
+            401 => (self.refused, self.denied) = (self.refused + 1, self.denied + 1),
+            400..500 => self.refused += 1,
+            500.. => self.failed += 1,
+            _ => {}
+        }
+        self.sent += sent;
+    }
 }
 
 pub struct Connection {
@@ -156,6 +186,9 @@ impl Connection {
             self.wish.clear();
             let done = api::answer(app, self, &request).await;
             let ((status, sent), wish) = (self.answered, &self.wish);
+            let mut counters = app.counters.get();
+            counters.count(status, sent);
+            app.counters.set(counters);
             if !is_often || status != 200 {
                 let (sent, took) = (Size(sent), Took(begun.elapsed()));
                 tsr_engine::debug!(
@@ -382,7 +415,7 @@ impl Connection {
         hidden: &[u64],
     ) -> io::Result<()> {
         head.length = reader.left();
-        self.place.set_watched(Some(file));
+        let live = self.place.set_watched(Some(file));
         self.respond_head(&head).await?;
         if let Some(path) = film {
             self.place.begin(file, path);
@@ -394,7 +427,7 @@ impl Connection {
             all: reader.left(),
             reader,
         };
-        let sent = send(&mut self.socket, &mut giving.reader, end, hidden).await;
+        let sent = send(&mut self.socket, &mut giving.reader, end, hidden, &live).await;
         self.answered.1 = giving.given();
         drop(giving);
         sent?;
@@ -500,6 +533,7 @@ async fn send(
     reader: &mut Reader,
     end: u64,
     hidden: &[u64],
+    live: &Cell<u64>,
 ) -> io::Result<()> {
     /// Of a control track, which nobody plays.
     const PASSED_OVER: [u8; 1] = [0x20];
@@ -526,6 +560,7 @@ async fn send(
         match given {
             Ok(count) => {
                 burst += count;
+                live.set(live.get() + count as u64);
                 if burst >= TURN {
                     burst = 0;
                     tokio::task::yield_now().await;

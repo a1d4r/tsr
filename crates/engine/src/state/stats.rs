@@ -332,3 +332,31 @@ impl Shared {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tracker_is_named_without_what_lets_in() {
+        for (url, shown) in [
+            (
+                "https://t.example/announce?passkey=secret",
+                "https://t.example",
+            ),
+            (
+                "udp://t.example:6969/secret/announce",
+                "udp://t.example:6969",
+            ),
+            ("http://user:secret@t.example/a", "http://t.example"),
+            ("nonsense", "://"),
+        ] {
+            let told = without_path(url);
+            assert!(!told.contains("secret"), "{told}");
+            assert!(
+                told.starts_with(shown.split("://").next().unwrap()),
+                "{url}: {told}"
+            );
+        }
+    }
+}

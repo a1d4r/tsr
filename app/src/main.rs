@@ -10,6 +10,8 @@ mod config;
 mod contract;
 mod file;
 mod files;
+mod history;
+mod host;
 mod http;
 mod library;
 mod listen;

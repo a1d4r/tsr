@@ -83,6 +83,11 @@ impl Viewed {
     }
 
     /// The file with the highest number: where TorrServer starts a playlist `fromlast`.
+    /// How many files of a torrent are marked.
+    pub fn count(&self, hash: &InfoHash) -> usize {
+        self.marks.borrow().get(hash).map_or(0, BTreeMap::len)
+    }
+
     pub fn last(&self, hash: &InfoHash) -> Option<u32> {
         let marks = self.marks.borrow();
         marks.get(hash)?.keys().next_back().copied()

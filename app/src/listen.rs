@@ -1,5 +1,6 @@
 //! The addresses connections are taken at, and the connections there are.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Arguments;
 use std::io;
@@ -28,7 +29,7 @@ use crate::settings::Invalid;
 use crate::socket::Socket;
 
 /// A player has two or three connections, a page of Lampa a few more.
-const MAX_CONNECTIONS: usize = 64;
+pub const MAX_CONNECTIONS: usize = 64;
 /// How often it is said that no connection can be taken.
 const AGAIN: Duration = Duration::from_secs(60);
 /// A client that has said nothing for so long is asked by the system whether it is still there,
@@ -199,13 +200,24 @@ pub struct Connections {
     next: u64,
     pub open: BTreeMap<u64, (Option<Instant>, AbortHandle)>,
     /// Those that a file is given over: to whom, and which of what torrent.
-    watched: BTreeMap<u64, Watched>,
+    watched: BTreeMap<u64, (Watched, Rc<Cell<u64>>)>,
     /// For the log: those that were begun and not ended.
     films: BTreeMap<Watched, Film>,
 }
 
 /// To whom which file of what torrent is given.
 type Watched = (IpAddr, InfoHash, usize);
+
+/// Somebody who watches a film.
+pub struct Viewer {
+    pub client: IpAddr,
+    pub hash: InfoHash,
+    pub path: String,
+    pub given: u64,
+    pub waited: Duration,
+    pub lasted: Duration,
+    pub connections: usize,
+}
 
 struct Film {
     path: String,
@@ -241,7 +253,31 @@ impl Connections {
 
     /// A player that has several connections for one file is one viewer.
     pub fn viewers(&self) -> usize {
-        self.watched.values().collect::<BTreeSet<_>>().len()
+        let watched = self.watched.values().map(|(watched, _)| watched);
+        watched.collect::<BTreeSet<_>>().len()
+    }
+
+    /// The bytes given by the requests that still go on.
+    pub fn sending(&self) -> u64 {
+        self.watched.values().map(|(_, given)| given.get()).sum()
+    }
+
+    /// The films that are watched, or were a moment ago.
+    pub fn films(&self) -> Vec<Viewer> {
+        let films = self.films.iter().map(|(watched, film)| {
+            let live = self.watched.values().filter(|(other, _)| other == watched);
+            let (client, hash, _) = *watched;
+            Viewer {
+                client,
+                hash,
+                path: film.path.clone(),
+                given: film.given + live.map(|(_, given)| given.get()).sum::<u64>(),
+                waited: film.waited,
+                lasted: film.begun.elapsed(),
+                connections: film.now,
+            }
+        });
+        films.collect()
     }
 
     /// Logs the end of the films, as that of the server comes.
@@ -284,12 +320,18 @@ impl Place {
     }
 
     /// Notes which file the client is given now, if any.
-    pub fn set_watched(&self, file: Option<(InfoHash, usize)>) {
+    /// Gives the count of the bytes given for it, to be kept up by whoever gives them.
+    pub fn set_watched(&self, file: Option<(InfoHash, usize)>) -> Rc<Cell<u64>> {
+        let given = Rc::<Cell<u64>>::default();
         let watched = &mut self.app.connections.borrow_mut().watched;
         match file {
-            Some((hash, number)) => watched.insert(self.id, (self.client.ip(), hash, number)),
+            Some((hash, number)) => {
+                let file = (self.client.ip(), hash, number);
+                watched.insert(self.id, (file, Rc::clone(&given)))
+            }
             None => watched.remove(&self.id),
         };
+        given
     }
 
     /// A film is given over this connection. Logged if it was not before.

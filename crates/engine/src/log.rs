@@ -89,6 +89,11 @@ pub fn is_on(level: Level) -> bool {
 pub fn write(level: Level, text: Arguments<'_>) {
     let line = line(level, text);
     let mut log = lock();
+    match level {
+        Level::Error => log.errors += 1,
+        Level::Warn => log.warnings += 1,
+        _ => {}
+    }
     log.keep(line.as_bytes());
     if log.has_writer {
         log.wake();
@@ -102,6 +107,12 @@ pub fn write(level: Level, text: Arguments<'_>) {
         // `eprintln!` would panic when the disk with the log is full, or nobody reads it any more.
         let _ = io::stderr().write_all(line.as_bytes());
     }
+}
+
+/// Warnings, errors and lines nobody took in time, since the start.
+pub fn counts() -> (u64, u64, u64) {
+    let log = lock();
+    (log.warnings, log.errors, log.dropped)
 }
 
 /// How many lines there have been: another number means that [`since`] has others.
@@ -138,6 +149,10 @@ struct Log {
     /// How many bytes at the end are still to be written, and how many lines went before they were.
     due: usize,
     lost: u64,
+    /// Lines since the start: warnings, errors and those nobody took in time.
+    warnings: u64,
+    errors: u64,
+    dropped: u64,
     has_writer: bool,
     is_writing: bool,
     is_asleep: bool,
@@ -153,6 +168,9 @@ impl Log {
             until: None,
             due: 0,
             lost: 0,
+            warnings: 0,
+            errors: 0,
+            dropped: 0,
             has_writer: false,
             is_writing: false,
             is_asleep: false,
@@ -176,6 +194,7 @@ impl Log {
             if self.due > self.lines.len() {
                 self.due = self.lines.len();
                 self.lost += 1;
+                self.dropped += 1;
             }
         }
     }

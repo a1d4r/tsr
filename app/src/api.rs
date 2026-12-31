@@ -3,6 +3,7 @@
 mod commands;
 mod play;
 mod state;
+mod stats;
 mod torrserver;
 
 use std::cell::{Cell, RefCell};
@@ -20,7 +21,8 @@ use tsr_wire::json::{self, Value};
 use crate::access::{self, Accounts};
 use crate::apply::{self, Doors};
 use crate::config::{Config, Failure};
-use crate::http::{Connection, Head};
+use crate::history::{self, History};
+use crate::http::{Connection, Counters, Head};
 use crate::library::Library;
 use crate::listen::Connections;
 use crate::mdns::Announcer;
@@ -47,6 +49,8 @@ pub struct App {
     /// Forms are read into memory, so not many large ones at a time.
     uploads: Semaphore,
     pub connections: RefCell<Connections>,
+    pub history: RefCell<History>,
+    pub counters: Cell<Counters>,
     pub doors: RefCell<Doors>,
     /// None: the home network is told nothing.
     pub announcer: RefCell<Option<Announcer>>,
@@ -89,11 +93,14 @@ impl App {
             page: Page::new(),
             uploads: Semaphore::new(2),
             connections: RefCell::default(),
+            history: RefCell::default(),
+            counters: Cell::default(),
             doors: RefCell::default(),
             announcer: RefCell::default(),
             stopping: Cell::new(false),
         });
         apply::apply(&app, &settings, ready);
+        tokio::task::spawn_local(history::run(Rc::downgrade(&app)));
         Ok(app)
     }
 
@@ -388,7 +395,8 @@ async fn for_interface(
 ) -> io::Result<()> {
     let allowed = match path {
         "/api/settings" => "GET, PUT",
-        "/api/status" | "/api/log" | "/api/sound" => "GET",
+        "/api/status" | "/api/log" | "/api/sound" | "/api/stats" | "/api/stats/peers" => "GET",
+        _ if path.starts_with("/api/stats/torrent/") => "GET",
         _ => return error(to, 404, "not found").await,
     };
     if !allowed.split(", ").any(|method| method == request.method) {
@@ -410,7 +418,16 @@ async fn for_interface(
             return to.respond(head, lines.as_bytes()).await;
         }
         "/api/sound" => return play::sound(app, to, query).await,
-        _ => {}
+        "/api/stats" => return json(to, 200, &stats::describe(app)).await,
+        "/api/stats/peers" => return json(to, 200, &stats::peers(app)).await,
+        _ => {
+            if let Some(hash) = path.strip_prefix("/api/stats/torrent/") {
+                return match stats::torrent(app, hash) {
+                    Some(told) => json(to, 200, &told).await,
+                    None => error(to, 404, "not found").await,
+                };
+            }
+        }
     }
     if request.method == "PUT" {
         // Pages of other sites cannot send this type without asking first, and are not let.
