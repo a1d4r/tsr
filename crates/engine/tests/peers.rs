@@ -747,6 +747,10 @@ fn a_liar_among_honest_peers_is_left_alone() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "needs 127.0.0.2: sudo ifconfig lo0 alias 127.0.0.2"
+)]
 fn a_liar_has_no_other_port_to_come_back_from() {
     run(async {
         let film = film();
@@ -1715,7 +1719,7 @@ fn a_block_begun_is_sent_to_the_end() {
                     break;
                 }
             }
-            // macOS holds more on the way.
+            // The buffers of sockets on macOS take a little more.
             let most = if cfg!(target_os = "macos") { 48 } else { 40 };
             assert!(
                 uploaded() < most * 16384,

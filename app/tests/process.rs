@@ -143,7 +143,9 @@ mod running {
     /// listener would live on in a program that another test is starting, and take connections.
     fn free() -> SocketAddr {
         static NEXT: AtomicU8 = AtomicU8::new(2);
-        let ip = [127, 0, 0, NEXT.fetch_add(1, Ordering::Relaxed)];
+        // macOS has no other than 127.0.0.1, and seldom gives one port twice.
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let ip = [127, 0, 0, if cfg!(target_os = "macos") { 1 } else { next }];
         let free = UdpSocket::bind((IpAddr::from(ip), 0)).unwrap();
         free.local_addr().unwrap()
     }

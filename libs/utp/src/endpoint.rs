@@ -774,11 +774,11 @@ mod tests {
         for _ in 0..20 {
             client.socket().try_send_to(b"d1:y1:qe", at).unwrap();
         }
+        let _incoming = server.listen();
+        // Its datagrams come after those: once it is answered, all of them were read.
+        client.connect(at).await.unwrap();
+        assert_eq!(others.len(), 8);
         let datagram = others.recv().await.unwrap();
         assert_eq!(datagram, (b"d1:y1:qe".to_vec(), from));
-        let _incoming = server.listen();
-        client.connect(at).await.unwrap();
-        // On macOS some arrive after one was taken, and fill its place.
-        assert!(matches!(others.len(), 7 | 8));
     }
 }

@@ -17,7 +17,7 @@ use tsr_wire::torrent::{File, Info};
 use tsr_wire::xml;
 
 use super::{ANSWER, Account, Bucket, Delete, GIVE_UP, Keys, Layout, Place, Record, Storage};
-use crate::{Config, Engine, Limits, Source};
+use crate::{Config, Engine, Limits, Source, steady_clock};
 
 const MIB: u64 = 1 << 20;
 
@@ -407,6 +407,7 @@ async fn uploads_that_are_not_whole_go_without_the_files_that_are() {
 )]
 #[tokio::test(flavor = "local", start_paused = true)]
 async fn an_s3_that_says_nothing_is_an_error_after_a_minute() {
+    steady_clock();
     let (stand, place) = Stand::listen().await;
     let (info, film) = torrent(32 << 20, &[("a", 32 * MIB)]);
     let source = |bytes: Range<u64>| Some(film[bytes.start as usize..bytes.end as usize].to_vec());
@@ -428,6 +429,7 @@ async fn an_s3_that_says_nothing_is_an_error_after_a_minute() {
 
 #[tokio::test(flavor = "local", start_paused = true)]
 async fn new_settings_end_a_wait() {
+    steady_clock();
     let (stand, place) = Stand::listen().await;
     let engine = Engine::new(Config {
         limits: Limits::default(),
@@ -457,6 +459,7 @@ async fn new_settings_end_a_wait() {
 )]
 #[tokio::test(flavor = "local", start_paused = true)]
 async fn a_player_outlasts_a_short_outage_and_does_not_wait_long_for_more() {
+    steady_clock();
     let (stand, place) = Stand::listen().await;
     let (info, film) = torrent(1 << 20, &[("a", MIB)]);
     let source = |bytes: Range<u64>| Some(film[bytes.start as usize..bytes.end as usize].to_vec());

@@ -855,3 +855,19 @@ impl Drop for Reader {
         }
     }
 }
+
+/// On macOS what is written to the loopback arrives a moment later. A paused clock takes that
+/// moment for one with nothing to do, and jumps to the next timer. Called in a test with such a
+/// clock, this keeps it from jumping: it goes 50 ms for each real millisecond instead.
+#[cfg(test)]
+fn steady_clock() {
+    if cfg!(target_os = "macos") {
+        tokio::task::spawn_local(async {
+            let moment = || std::thread::sleep(std::time::Duration::from_millis(1));
+            // While this runs, the clock does not go by itself.
+            while tokio::task::spawn_blocking(moment).await.is_ok() {
+                tokio::time::advance(std::time::Duration::from_millis(50)).await;
+            }
+        });
+    }
+}

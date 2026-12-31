@@ -34,10 +34,17 @@ pub async fn port_of(
     for port in ports {
         let tcp = TcpSocket::new_v4().unwrap();
         // Windows keeps some ports from one protocol and not from the other.
-        if tcp.bind((address, port).into()).is_ok()
-            && let Ok(udp) = UdpSocket::bind(tcp.local_addr().unwrap()).await
-        {
-            return (tcp, udp);
+        match tcp.bind((address, port).into()) {
+            // No port would help, and there is no end to them.
+            Err(error) if error.kind() == io::ErrorKind::AddrNotAvailable => {
+                panic!("{address}: {error}")
+            }
+            Ok(()) => {
+                if let Ok(udp) = UdpSocket::bind(tcp.local_addr().unwrap()).await {
+                    return (tcp, udp);
+                }
+            }
+            Err(_) => {}
         }
     }
     panic!("no port is free");

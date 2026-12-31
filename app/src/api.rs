@@ -703,7 +703,9 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
 
             let own = format!(r#"{{"downloads":{:?}}}"#, server.directory.0);
-            for (change, key) in [
+            // Where the memory is unknown, as on macOS, no cache is too large.
+            let limited = |(_, key): &(&str, &str)| *key != "cache" || memory::total().is_some();
+            let refused = [
                 (r#"{"connections":4}"#, "connections"),
                 (r#"{"upload_limit":6,"cahce":1}"#, "cahce"),
                 (r#"{"reset":["cahce"]}"#, "cahce"),
@@ -724,7 +726,8 @@ mod tests {
                 (r#"{"download_limit":0}"#, "download_limit"),
                 (r#"{"cache":1073741824}"#, "cache"),
                 (&own, "downloads"),
-            ] {
+            ];
+            for (change, key) in refused.into_iter().filter(limited) {
                 let (head, body) = server.ask(put(change)).await;
                 assert!(head.starts_with("HTTP/1.1 400 "), "{change}: {head}");
                 assert_eq!(field(&json::parse(&body).unwrap(), "key"), key);
@@ -819,10 +822,12 @@ mod tests {
                 (settings.limits.cache, settings.preload),
                 (64 << 20, 32 << 20)
             );
-            let body = r#"{"action":"set","sets":{"CacheSize":1125899906842624}}"#;
-            command(&server, "/settings", body).await;
-            let most = memory::most_cache() >> 20 << 20;
-            assert_eq!(server.app.config.settings().limits.cache as u64, most);
+            if memory::total().is_some() {
+                let body = r#"{"action":"set","sets":{"CacheSize":1125899906842624}}"#;
+                command(&server, "/settings", body).await;
+                let most = memory::most_cache() >> 20 << 20;
+                assert_eq!(server.app.config.settings().limits.cache as u64, most);
+            }
             command(&server, "/settings", r#"{"action":"def"}"#).await;
             assert!(server.app.config.settings().limits.utp);
             let kept = std::fs::read_to_string(&file).unwrap();

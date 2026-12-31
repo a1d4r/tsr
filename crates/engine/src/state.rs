@@ -2138,6 +2138,7 @@ pub mod tests {
     )]
     #[tokio::test(flavor = "local", start_paused = true)]
     async fn trackers_that_fail_are_asked_soon_while_somebody_waits() {
+        crate::steady_clock();
         let (shared, id) = torrent();
         shared.configure(Limits {
             dht: false,
