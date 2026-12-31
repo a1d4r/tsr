@@ -62,6 +62,30 @@ enum Unread {
     Chunked,
 }
 
+/// What requests are counted by: the first part of the path.
+pub const ROUTES: [&str; 9] = [
+    "page", "stream", "playlist", "torrents", "cache", "settings", "api", "metrics", "other",
+];
+
+/// Which of [`ROUTES`] a request asks for.
+fn route(target: &str) -> usize {
+    let path = target.split_once('?').map_or(target, |(path, _)| path);
+    let first = path.trim_start_matches('/').split('/').next();
+    let name = match first.unwrap_or_default() {
+        "" => "page",
+        "play" | "stream" => "stream",
+        "playlist" | "playlistall" => "playlist",
+        "torrents" | "torrent" | "viewed" => "torrents",
+        "cache" => "cache",
+        "settings" => "settings",
+        "api" => "api",
+        "metrics" => "metrics",
+        _ => "other",
+    };
+    let at = ROUTES.iter().position(|&route| route == name);
+    at.unwrap_or(ROUTES.len() - 1)
+}
+
 /// The requests answered since the start.
 #[derive(Clone, Copy, Default)]
 pub struct Counters {
@@ -74,11 +98,14 @@ pub struct Counters {
     pub denied: u64,
     /// Bytes of bodies.
     pub sent: u64,
+    /// Requests by what they ask for, in the order of [`ROUTES`].
+    pub routes: [u64; ROUTES.len()],
 }
 
 impl Counters {
-    fn count(&mut self, status: u16, sent: u64) {
+    fn count(&mut self, target: &str, status: u16, sent: u64) {
         self.requests += 1;
+        self.routes[route(target)] += 1;
         match status {
             200..300 => self.ok += 1,
             300..400 => self.redirected += 1,
@@ -187,7 +214,7 @@ impl Connection {
             let done = api::answer(app, self, &request).await;
             let ((status, sent), wish) = (self.answered, &self.wish);
             let mut counters = app.counters.get();
-            counters.count(status, sent);
+            counters.count(&request.target, status, sent);
             app.counters.set(counters);
             if !is_often || status != 200 {
                 let (sent, took) = (Size(sent), Took(begun.elapsed()));
@@ -1009,5 +1036,26 @@ mod tests {
                 sleep(Duration::from_millis(10)).await;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[test]
+    fn requests_are_counted_by_the_start_of_their_path() {
+        for (target, name) in [
+            ("/", "page"),
+            ("/stream/film.mkv?link=x&play", "stream"),
+            ("/play/hash/1", "stream"),
+            ("/playlistall/all.m3u", "playlist"),
+            ("/torrents", "torrents"),
+            ("/api/stats/peers", "api"),
+            ("/metrics", "metrics"),
+            ("/favicon.ico", "other"),
+        ] {
+            assert_eq!(ROUTES[route(target)], name, "{target}");
+        }
     }
 }

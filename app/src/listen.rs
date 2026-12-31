@@ -214,6 +214,8 @@ pub struct Viewer {
     pub hash: InfoHash,
     pub path: String,
     pub given: u64,
+    /// Bytes per second, as last measured.
+    pub rate: u64,
     pub waited: Duration,
     pub lasted: Duration,
     pub connections: usize,
@@ -229,6 +231,9 @@ struct Film {
     all: u64,
     given: u64,
     waited: Duration,
+    /// When the rate was last measured, what had been given by then, and the rate.
+    measured: (Instant, u64),
+    rate: u64,
 }
 
 impl Film {
@@ -262,6 +267,20 @@ impl Connections {
         self.watched.values().map(|(_, given)| given.get()).sum()
     }
 
+    /// Takes the speed at which each film has been given since the last call.
+    pub fn measure(&mut self) {
+        let now = Instant::now();
+        for (watched, film) in &mut self.films {
+            let live = self.watched.values().filter(|(other, _)| other == watched);
+            let given = film.given + live.map(|(_, given)| given.get()).sum::<u64>();
+            let (at, before) = film.measured;
+            let passed = now.saturating_duration_since(at).as_millis().max(1);
+            let rate = u128::from(given.saturating_sub(before)) * 1000 / passed;
+            film.rate = u64::try_from(rate).unwrap_or(u64::MAX);
+            film.measured = (now, given);
+        }
+    }
+
     /// The films that are watched, or were a moment ago.
     pub fn films(&self) -> Vec<Viewer> {
         let films = self.films.iter().map(|(watched, film)| {
@@ -272,6 +291,7 @@ impl Connections {
                 hash,
                 path: film.path.clone(),
                 given: film.given + live.map(|(_, given)| given.get()).sum::<u64>(),
+                rate: film.rate,
                 waited: film.waited,
                 lasted: film.begun.elapsed(),
                 connections: film.now,
@@ -350,6 +370,8 @@ impl Place {
                 all: 0,
                 given: 0,
                 waited: Duration::ZERO,
+                measured: (now, 0),
+                rate: 0,
             }
         });
         (film.now, film.all) = (film.now + 1, film.all + 1);

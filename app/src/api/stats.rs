@@ -11,7 +11,7 @@ use tsr_wire::magnet::parse_hash;
 
 use super::{App, state};
 use crate::history::{PERIOD, SERVER, Series, TORRENT};
-use crate::status::member;
+use crate::status::{member, trouble_name};
 use crate::{host, memory};
 
 fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
@@ -123,6 +123,7 @@ fn watchers(app: &App) -> Value {
             ("title", text(title)),
             ("file", text(&film.path)),
             ("given", number(film.given)),
+            ("speed", number(film.rate)),
             ("waited", millis(film.waited)),
             ("lasted", millis(film.lasted)),
             ("connections", number(film.connections)),
@@ -188,6 +189,8 @@ fn network(app: &App) -> Value {
                 ("unjudged", number(it.cache.unjudged)),
                 ("hasher", Value::Bool(it.cache.hasher)),
                 ("read_ahead", number(limits.ahead)),
+                ("batches", number(it.cache.batches.0)),
+                ("batches_done", number(it.cache.batches.1)),
             ]),
         ),
         ("tally", tally(it.tally)),
@@ -241,6 +244,11 @@ fn torrents(app: &App) -> Value {
                 ("uploaded", maybe(details.as_ref().map(|it| it.uploaded))),
                 ("buffer", maybe(details.as_ref().map(|it| it.held))),
                 ("viewed", number(app.library.viewed.count(&hash))),
+                (
+                    "trouble",
+                    open.and_then(|it| it.trouble)
+                        .map_or(Value::Null, |it| text(trouble_name(it))),
+                ),
             ])
         });
         entry.unwrap_or(Value::Null)
@@ -295,6 +303,17 @@ fn http(app: &App) -> Value {
         ("failed", number(it.failed)),
         ("denied", number(it.denied)),
         ("sent", number(it.sent + connections.sending())),
+        (
+            "routes",
+            Value::Object(
+                crate::http::ROUTES
+                    .iter()
+                    .zip(it.routes)
+                    .filter(|&(_, count)| count > 0)
+                    .map(|(name, count)| member(name, count))
+                    .collect(),
+            ),
+        ),
     ])
 }
 
@@ -342,6 +361,7 @@ pub fn peers(app: &App) -> Value {
             ("choking", Value::Bool(peer.choking)),
             ("choked", Value::Bool(peer.choked)),
             ("interested", Value::Bool(peer.interested)),
+            ("owed", number(peer.owed)),
             ("waiting", number(peer.pace.waiting)),
             ("limit", number(peer.pace.limit)),
             (
@@ -420,6 +440,14 @@ fn live(it: &TorrentStats) -> Value {
         ("checked", number(it.checked)),
         ("held", number(it.held)),
         ("describing", number(it.describing)),
+        ("metadata_pieces", maybe(it.metadata.map(|it| it.1))),
+        ("metadata_got", maybe(it.metadata.map(|it| it.0))),
+        ("paused", Value::Bool(it.paused)),
+        (
+            "trouble",
+            it.trouble.map_or(Value::Null, |it| text(trouble_name(it))),
+        ),
+        ("closes_in", it.closes_in.map_or(Value::Null, millis)),
         (
             "addresses",
             object([
@@ -447,6 +475,7 @@ fn live(it: &TorrentStats) -> Value {
                     ("seeds", maybe(tracker.seeds)),
                     ("leechers", maybe(tracker.leechers)),
                     ("interval", maybe(tracker.interval)),
+                    ("next", tracker.next.map_or(Value::Null, millis)),
                     ("error", tracker.error.as_deref().map_or(Value::Null, text)),
                 ])
             }),
@@ -519,6 +548,11 @@ mod tests {
             let history = all.get("history").unwrap();
             assert_eq!(items(history.get("peers").unwrap()), [Value::from(1u64)]);
 
+            // The sample has measured what was given: it is a speed now.
+            assert!(number(&watchers[0], "speed") > 0);
+            let routes = all.get("http").unwrap().get("routes").unwrap();
+            assert_eq!(number(routes, "stream"), 1);
+
             let peers = told(&server, "/api/stats/peers").await;
             assert!(number(&items(&peers)[0], "downloaded") >= length(&head) as u64);
 
@@ -527,6 +561,9 @@ mod tests {
             let engine = one.get("engine").unwrap();
             assert!(number(engine.get("tally").unwrap(), "verified") > 0);
             assert_eq!(number(engine.get("addresses").unwrap(), "connected"), 1);
+            // Its reader may be gone or not: either way nothing is paused or in trouble.
+            assert_eq!(engine.get("paused"), Some(&Value::Bool(false)));
+            assert_eq!(engine.get("trouble"), None);
 
             let none = format!("GET /api/stats/torrent/{} HTTP/1.1\r\n\r\n", "0".repeat(40));
             let (head, _) = server.ask(none).await;

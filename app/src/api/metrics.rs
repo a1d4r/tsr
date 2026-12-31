@@ -1,11 +1,13 @@
 //! The numbers of `/api/stats` for Prometheus. Neither addresses of peers nor names of files.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Write};
 
-use tsr_engine::log;
+use tsr_engine::{TorrentStats, TrackerStats, log};
 use tsr_wire::link::hex;
 
 use super::App;
+use crate::http::ROUTES;
 use crate::{host, memory};
 
 /// The text exposition format of Prometheus.
@@ -62,6 +64,7 @@ pub fn describe(app: &App) -> String {
     let mut page = Page::default();
     server(app, &mut page);
     engine(app, &mut page);
+    peers(app, &mut page);
     torrents(app, &mut page);
     http(app, &mut page);
     page.0
@@ -179,6 +182,48 @@ fn engine(app: &App, page: &mut Page) {
     );
     page.gauge("tsr_utp_buffer_bytes", "Their buffers.", it.utp_memory);
     page.gauge("tsr_announces", "Trackers asked now.", it.announcing);
+    page.gauge("tsr_cache_slabs", "Blocks of 1 MiB taken.", it.cache.slabs);
+    page.gauge(
+        "tsr_pieces_unjudged",
+        "Waiting for a check.",
+        it.cache.unjudged,
+    );
+    let (ordered, done) = it.cache.batches;
+    page.counter(
+        "tsr_hasher_batches_total",
+        "Handed to the hashing thread.",
+        ordered,
+    );
+    page.counter("tsr_hasher_batches_done_total", "Done by it.", done);
+    let limits = app.config.settings().limits;
+    // No sample where there is no limit.
+    if let Some(limit) = limits.download {
+        page.gauge("tsr_download_limit_bytes_per_second", "Limit.", limit);
+    }
+    if let Some(limit) = limits.upload {
+        page.gauge("tsr_upload_limit_bytes_per_second", "Limit.", limit);
+    }
+    page.gauge(
+        "tsr_torrent_connections_limit",
+        "Most peers of a torrent.",
+        limits.connections,
+    );
+}
+
+/// The peers counted. Not by their program: they name it themselves, as they like.
+fn peers(app: &App, page: &mut Page) {
+    let mut counts = BTreeMap::new();
+    for peer in app.library.engine.peers() {
+        let labels = format!(
+            "{{transport=\"{}\",encrypted=\"{}\",direction=\"{}\",source=\"{}\"}}",
+            if peer.utp.is_some() { "utp" } else { "tcp" },
+            peer.encrypted,
+            if peer.incoming { "in" } else { "out" },
+            peer.source
+        );
+        *counts.entry(labels).or_insert(0u64) += 1;
+    }
+    page.labelled("tsr_peers", "gauge", "Connected peers.", counts);
 }
 
 /// The open ones: the others have nothing to tell.
@@ -236,6 +281,70 @@ fn torrents(app: &App, page: &mut Page) {
         "Sent since it was added.",
         &|at| open[at].2.as_ref().map(|it| it.uploaded),
     );
+    family(
+        "tsr_torrent_known_addresses",
+        "gauge",
+        "Addresses of peers known.",
+        &|at| Some(open[at].1.peers.known as u64),
+    );
+    family(
+        "tsr_torrent_corrupt_pieces_total",
+        "counter",
+        "Pieces with a wrong hash.",
+        &|at| open[at].2.as_ref().map(|it| it.tally.corrupt),
+    );
+    family(
+        "tsr_torrent_wasted_bytes_total",
+        "counter",
+        "Bytes of no use.",
+        &|at| open[at].2.as_ref().map(|it| it.tally.wasted),
+    );
+    family(
+        "tsr_torrent_stalled",
+        "gauge",
+        "1 while nothing comes though wanted.",
+        &|at| Some(u64::from(open[at].1.trouble.is_some())),
+    );
+    trackers(
+        open.iter().filter_map(|(_, _, details)| details.as_ref()),
+        page,
+    );
+}
+
+/// What the trackers said the last time.
+fn trackers<'a>(torrents: impl Iterator<Item = &'a TorrentStats>, page: &mut Page) {
+    // Two addresses at one host are one once the paths are gone, and a series may come only once.
+    let mut seen = BTreeSet::new();
+    let mut all = Vec::new();
+    for torrent in torrents {
+        for tracker in &torrent.trackers {
+            let labels = format!(
+                "{{hash=\"{}\",tracker=\"{}\"}}",
+                hex(&torrent.hash),
+                escaped(&tracker.url)
+            );
+            if seen.insert(labels.clone()) {
+                all.push((labels, tracker));
+            }
+        }
+    }
+    let mut family = |name, help, of: fn(&TrackerStats) -> Option<u64>| {
+        let samples = all.iter();
+        let samples = samples.filter_map(|(labels, tracker)| Some((labels.clone(), of(tracker)?)));
+        page.labelled(name, "gauge", help, samples);
+    };
+    family("tsr_tracker_up", "1 if it has answered.", |it| {
+        Some(u64::from(it.answered && it.error.is_none()))
+    });
+    family("tsr_tracker_peers", "Peers it named.", |it| {
+        Some(it.peers as u64)
+    });
+    family("tsr_tracker_seeds", "Seeds it counts.", |it| {
+        it.seeds.map(u64::from)
+    });
+    family("tsr_tracker_leechers", "Leechers it counts.", |it| {
+        it.leechers.map(u64::from)
+    });
 }
 
 fn http(app: &App, page: &mut Page) {
@@ -246,7 +355,15 @@ fn http(app: &App, page: &mut Page) {
         "Open connections.",
         connections.open.len(),
     );
-    page.counter("tsr_http_requests_total", "Requests.", it.requests);
+    page.labelled(
+        "tsr_http_requests_total",
+        "counter",
+        "Requests by what they ask for.",
+        ROUTES
+            .iter()
+            .zip(it.routes)
+            .map(|(route, count)| (label("route", route), count)),
+    );
     page.labelled(
         "tsr_http_responses_total",
         "counter",
@@ -295,8 +412,18 @@ mod tests {
             assert!(!head.contains("Access-Control"), "{head}");
             assert!(body.contains("\ntsr_torrents 1\n"), "{body}");
             assert!(body.contains("\ntsr_torrent_peers{hash=\""), "{body}");
-            // No addresses of peers or viewers.
-            assert!(!body.contains("127.0.0.1"), "{body}");
+            assert!(
+                body.contains("tsr_http_requests_total{route=\"stream\"} 1\n"),
+                "{body}"
+            );
+            assert!(body.contains("\ntsr_peers{transport=\""), "{body}");
+            // Each family once, as the format asks.
+            let families: Vec<_> = body.lines().filter(|it| it.starts_with("# TYPE")).collect();
+            let unique: std::collections::BTreeSet<_> = families.iter().collect();
+            assert_eq!(unique.len(), families.len());
+            // No addresses of peers or viewers. The tracker of the stand is here too, and is told.
+            let mut others = body.lines().filter(|it| !it.starts_with("tsr_tracker_"));
+            assert!(others.all(|it| !it.contains("127.0.0.1")), "{body}");
         });
     }
 

@@ -80,6 +80,7 @@ pub async fn run(app: Weak<App>) {
 }
 
 pub fn sample(app: &App, busy: u64, cpu: u64) {
+    app.connections.borrow_mut().measure();
     let engine = &app.library.engine;
     let mut open = engine.list();
     open.retain(|torrent| torrent.open);

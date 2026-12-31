@@ -115,13 +115,7 @@ fn describe(
         }
         // Clients of TorrServer know nothing of these.
         if let Some(trouble) = open.and_then(|status| status.trouble) {
-            let trouble = match trouble {
-                Trouble::Trackers => "trackers",
-                Trouble::Nobody => "nobody",
-                Trouble::Unreachable => "unreachable",
-                Trouble::Stalled => "stalled",
-            };
-            members.push(member("trouble", trouble));
+            members.push(member("trouble", trouble_name(trouble)));
         }
         if let Some(storage) = &entry.storage {
             let name = match storage.place {
@@ -203,6 +197,16 @@ fn nearest(mut pieces: Vec<PieceView>, readers: &[u64], most: usize) -> Vec<Piec
         pieces.sort_by_key(|piece| piece.index);
     }
     pieces
+}
+
+/// How `trouble` is called in JSON.
+pub fn trouble_name(trouble: Trouble) -> &'static str {
+    match trouble {
+        Trouble::Trackers => "trackers",
+        Trouble::Nobody => "nobody",
+        Trouble::Unreachable => "unreachable",
+        Trouble::Stalled => "stalled",
+    }
 }
 
 #[cfg(test)]
