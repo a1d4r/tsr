@@ -36,6 +36,13 @@ pub struct Upload {
     given: u64,
 }
 
+impl Upload {
+    /// Blocks it has asked for and not got yet.
+    pub fn owed(&self) -> usize {
+        self.queue.len()
+    }
+}
+
 impl Default for Upload {
     fn default() -> Upload {
         Upload {

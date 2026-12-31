@@ -1564,6 +1564,14 @@ impl Torrent {
         }
     }
 
+    /// Notes when a tracker is to be asked again, which is not news of its answer.
+    pub fn schedule_of(&mut self, url: &str, next: Instant) {
+        let mut trackers = self.trackers.iter_mut();
+        if let Some(tracker) = trackers.find(|tracker| tracker.url == url) {
+            tracker.report.next = Some(next);
+        }
+    }
+
     /// How many peers are connected or being connected to.
     pub fn busy(&self) -> usize {
         let addresses = self.addresses.values();
@@ -2174,6 +2182,13 @@ pub mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         let with = ports.take();
         assert_eq!((without, with), (vec![1], vec![own]));
+        // For those who watch: when it is asked again, and when nobody's torrent is closed.
+        let stats = shared.state.borrow().torrent_stats(&[0; 20]).unwrap();
+        let next = stats.trackers[0].next.unwrap();
+        assert!(next > std::time::Duration::from_secs(1700), "{next:?}");
+        assert_eq!(stats.trackers[0].interval, Some(1800));
+        assert!(stats.closes_in.unwrap() <= shared.state.borrow().limits.idle);
+        assert_eq!((stats.metadata, stats.paused), (None, false));
         assert!(search.is_finished());
         drop(dht);
     }

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use tsr_wire::tracker::Tracker as Target;
 
-use super::{Shared, State, Torrent};
+use super::{Shared, State, Torrent, Trouble};
 use crate::InfoHash;
 use crate::cache::{CacheStats, ReaderStats};
 use crate::dht::DhtStats;
@@ -77,6 +77,8 @@ pub struct PeerStats {
     pub choked: bool,
     /// It wants something of ours.
     pub interested: bool,
+    /// Blocks it waits for from us.
+    pub owed: usize,
     pub pace: Pace,
 }
 
@@ -110,6 +112,8 @@ pub struct TrackerStats {
     pub leechers: Option<u32>,
     /// Seconds it asked to be left alone for.
     pub interval: Option<u32>,
+    /// Until it is asked again.
+    pub next: Option<Duration>,
     pub error: Option<String>,
 }
 
@@ -121,6 +125,7 @@ pub struct Report {
     pub seeds: Option<u32>,
     pub leechers: Option<u32>,
     pub interval: Option<u32>,
+    pub next: Option<Instant>,
     pub error: Option<String>,
 }
 
@@ -143,6 +148,14 @@ pub struct TorrentStats {
     pub held: u64,
     /// Peers that send the list of files, while it is not known.
     pub describing: usize,
+    /// Pieces of that list that have come, of how many.
+    pub metadata: Option<(usize, usize)>,
+    /// Peers are given nothing for now, as a reader waits for data.
+    pub paused: bool,
+    /// Why nothing comes, once that has lasted.
+    pub trouble: Option<Trouble>,
+    /// Until it is closed, if nobody reads it in that time.
+    pub closes_in: Option<Duration>,
     pub addresses: AddressStats,
     pub trackers: Vec<TrackerStats>,
     pub readers: Vec<ReaderStats>,
@@ -213,6 +226,7 @@ impl State {
                 seeds: report.seeds,
                 leechers: report.leechers,
                 interval: report.interval,
+                next: report.next.map(|at| at.saturating_duration_since(now)),
                 error: report.error.clone(),
             }
         });
@@ -231,6 +245,16 @@ impl State {
             checked,
             held,
             describing: torrent.metadata.peers(),
+            metadata: torrent.metadata.progress(),
+            paused: torrent.paused,
+            trouble: torrent.trouble(),
+            closes_in: (torrent.open
+                && !torrent.is_downloading()
+                && self.cache.readers(id).next().is_none())
+            .then(|| {
+                let unused = now.saturating_duration_since(torrent.used);
+                self.limits.idle.saturating_sub(unused)
+            }),
             addresses: torrent.address_stats(),
             trackers: trackers.collect(),
             readers: self.cache.reader_stats(id, now),
@@ -274,6 +298,7 @@ impl State {
                     choking: peer.choked,
                     choked: link.upload.choked,
                     interested: link.upload.interested,
+                    owed: link.upload.owed(),
                     pace: peer.pacing(),
                 });
             }

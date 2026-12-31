@@ -138,8 +138,9 @@ pub struct CacheStats {
     pub readers: usize,
     /// Pieces whose hashes are still to come.
     pub unjudged: usize,
-    /// Whether another thread hashes.
+    /// Whether another thread hashes, and the batches it was handed and has done.
     pub hasher: bool,
+    pub batches: (u64, u64),
 }
 
 /// A reader of a torrent.
@@ -473,6 +474,7 @@ impl Cache {
                 .count(),
             unjudged: self.unjudged.len(),
             hasher: self.hasher.is_on(),
+            batches: self.hasher.batches(),
         }
     }
 

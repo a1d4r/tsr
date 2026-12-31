@@ -108,6 +108,11 @@ impl Hasher {
         }
     }
 
+    /// Batches handed to the thread since the start, and those it has done.
+    pub fn batches(&self) -> (u64, u64) {
+        (self.ordered, self.done)
+    }
+
     /// Adds the next bytes of a piece.
     pub fn update(&mut self, hash: &mut Hash, data: &[u8]) {
         if self.thread.is_none() {
@@ -207,6 +212,7 @@ mod tests {
                 hasher.update(&mut hashes[1], &part[1..]);
                 hasher.update(&mut hashes[2], part);
                 assert!(hasher.ordered - hasher.done <= BATCHES);
+                assert_eq!(hasher.batches(), (hasher.ordered, hasher.done));
                 if at == 9 {
                     hashes[2] = Hash::default();
                 }

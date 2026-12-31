@@ -72,6 +72,13 @@ impl Metadata {
         self.peers.len()
     }
 
+    /// The pieces of the dictionary that have come, of how many: of the size furthest along.
+    pub fn progress(&self) -> Option<(usize, usize)> {
+        let drafts = self.drafts.values();
+        let progress = drafts.map(|draft| draft.assembler.progress());
+        progress.max_by_key(|&(have, all)| have * 1000 / all.max(1))
+    }
+
     /// Whether some peer is expected to send it.
     pub fn is_coming(&self) -> bool {
         let mut peers = self.peers.values();

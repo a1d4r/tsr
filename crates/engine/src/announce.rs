@@ -143,6 +143,10 @@ pub async fn run(shared: Rc<Shared>, id: TorrentId, url: String, source: Source)
                 pause(failures, alone)
             }
         };
+        if let Some(torrent) = shared.state.borrow_mut().torrents.get_mut(&id) {
+            let next = Instant::now() + Duration::from_secs(wait.into());
+            torrent.schedule_of(&url, next);
+        }
         tokio::select! {
             () = sleep(Duration::from_secs(wait.into())) => {}
             // The DHT has shown at which port others see us, or uTP is on again.

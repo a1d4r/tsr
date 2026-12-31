@@ -128,6 +128,12 @@ impl Assembler {
         self.bytes.len() as u32
     }
 
+    /// How many pieces have come, and how many there are.
+    pub fn progress(&self) -> (usize, usize) {
+        let have = self.have.iter().filter(|have| **have);
+        (have.count(), self.have.len())
+    }
+
     /// The pieces to ask for.
     pub fn missing(&self) -> impl Iterator<Item = u32> {
         (0..)
@@ -223,6 +229,7 @@ mod tests {
         let info: Vec<u8> = (0..PIECE * 2 + 100).map(|at| (at % 251) as u8).collect();
         let size = info.len() as u32;
         let mut parts = Assembler::new(torrent::info_hash(&info), size).unwrap();
+        assert_eq!(parts.progress(), (0, 3));
         for (piece, last) in [(2, false), (0, false), (2, false), (1, true)] {
             let message = Message::answer(&info, piece);
             let Message::Data { data, .. } = message else {
@@ -231,6 +238,8 @@ mod tests {
             assert_eq!(parts.add(piece, size, data), Ok(last));
         }
         assert_eq!(parts.missing().next(), None);
+        // A piece that came twice counts once.
+        assert_eq!(parts.progress(), (3, 3));
         assert_eq!(parts.finish(), Ok(info));
     }
 
