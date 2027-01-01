@@ -1,9 +1,15 @@
 //! How much memory there is for the server, and how much it takes.
 
+#[cfg(target_os = "macos")]
+use std::sync::{
+    LazyLock,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+
 /// For all but the cache: a server that may take less than both together gets killed.
 const REST: u64 = 64 << 20;
 
-/// What macOS knows about itself by this name.
+/// What macOS knows about itself by this name. Whoever asks waits for another program.
 #[cfg(target_os = "macos")]
 pub fn sysctl(name: &str) -> Option<String> {
     said("/usr/sbin/sysctl", &["-n", name])
@@ -75,7 +81,8 @@ pub fn total() -> Option<u64> {
 
 #[cfg(target_os = "macos")]
 pub fn total() -> Option<u64> {
-    sysctl("hw.memsize")?.parse().ok()
+    static TOTAL: LazyLock<Option<u64>> = LazyLock::new(|| sysctl("hw.memsize")?.parse().ok());
+    *TOTAL
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -100,12 +107,28 @@ pub fn taken() -> Option<u64> {
     Some(memory.WorkingSetSize as u64)
 }
 
-// shortcut: a process per question, as only unsafe code could ask the kernel; once a second is fine.
+/// Without unsafe code only another program can tell. No film would be sent while it runs, so but for
+/// the first time a thread waits for it, and the answer is the one to the question before.
 #[cfg(target_os = "macos")]
 pub fn taken() -> Option<u64> {
-    let pid = std::process::id().to_string();
-    let taken = said("/bin/ps", &["-o", "rss=", "-p", &pid])?;
-    Some(taken.parse::<u64>().ok()? << 10)
+    static TAKEN: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(ask()));
+    static IS_ASKED: AtomicBool = AtomicBool::new(false);
+    fn ask() -> u64 {
+        let pid = std::process::id().to_string();
+        let taken = said("/bin/ps", &["-o", "rss=", "-p", &pid]);
+        taken.and_then(|taken| taken.parse().ok()).unwrap_or(0) << 10
+    }
+    let taken = TAKEN.load(Ordering::Relaxed);
+    if !IS_ASKED.swap(true, Ordering::Relaxed) {
+        let thread = std::thread::Builder::new().spawn(|| {
+            TAKEN.store(ask(), Ordering::Relaxed);
+            IS_ASKED.store(false, Ordering::Relaxed);
+        });
+        if thread.is_err() {
+            IS_ASKED.store(false, Ordering::Relaxed);
+        }
+    }
+    (taken > 0).then_some(taken)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -123,6 +146,18 @@ mod tests {
         for bytes in [total(), taken()] {
             assert_eq!(bytes.is_some_and(|bytes| bytes > 0), known);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn more_taken_is_noticed() {
+        taken();
+        let more = vec![1u8; 256 << 20];
+        let is_noticed = (0..1000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            taken().unwrap() > more.len() as u64
+        });
+        assert!(is_noticed);
     }
 
     #[cfg(target_os = "linux")]
