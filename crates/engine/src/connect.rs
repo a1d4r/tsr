@@ -86,6 +86,8 @@ pub async fn meet(
                 } += 1;
                 dials.encrypted += u64::from(met.way.encrypted);
             }
+            // Nobody is called over uTP while it is off.
+            Err(error) if error.kind() == ErrorKind::Unsupported => {}
             Err(_) if way.utp => dials.utp_failed += 1,
             Err(_) => dials.tcp_failed += 1,
         }
