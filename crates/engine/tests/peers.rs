@@ -1719,8 +1719,9 @@ fn a_block_begun_is_sent_to_the_end() {
                     break;
                 }
             }
-            // The buffers of sockets on macOS take a little more.
-            let most = if cfg!(target_os = "macos") { 48 } else { 40 };
+            // macOS has each receiver over loopback take 320 KiB, however little it asks for, and the
+            // front is one more.
+            let most = if cfg!(target_os = "macos") { 64 } else { 40 };
             assert!(
                 uploaded() < most * 16384,
                 "{method:?}: {} taken",
