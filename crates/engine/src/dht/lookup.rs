@@ -49,7 +49,7 @@ pub struct DhtStats {
     pub nodes: usize,
     pub searches: usize,
     pub in_flight: usize,
-    /// Since the start.
+    /// Since the start. Telling nodes of ourselves is no question: nobody waits for the answer.
     pub queries: u64,
     pub answers: u64,
 }
@@ -66,8 +66,9 @@ pub struct Core {
     public: fn(IpAddr) -> bool,
     secret: RandomState,
     count: u64,
-    /// Answers to our questions.
-    answered: u64,
+    /// Questions, and the answers to them.
+    queries: u64,
+    answers: u64,
     /// The last node to answer for each family and first byte of an id: spread over the whole
     /// DHT, some are near any torrent.
     known: BTreeMap<(bool, u8), (Id, SocketAddr)>,
@@ -135,7 +136,8 @@ impl Core {
             public,
             secret,
             count: 0,
-            answered: 0,
+            queries: 0,
+            answers: 0,
             known: BTreeMap::new(),
             hints: VecDeque::new(),
             lookups: Vec::new(),
@@ -148,8 +150,8 @@ impl Core {
             nodes: self.known.len(),
             searches: self.lookups.len(),
             in_flight: self.flights.len(),
-            queries: self.count,
-            answers: self.answered,
+            queries: self.queries,
+            answers: self.answers,
         }
     }
 
@@ -285,6 +287,7 @@ impl Core {
                     let to = lookup.nodes[at].address;
                     if send(to, &packet) {
                         waiting += 1;
+                        self.queries += 1;
                         self.flights.push(Flight {
                             lookup: lookup.key,
                             node: at,
@@ -359,12 +362,12 @@ impl Core {
         if !self.flights.iter().any(|flight| flight.to == from) {
             return None;
         }
-        self.answered += 1;
         let answer = Answer::parse(packet).ok()?;
         let at = self
             .flights
             .iter()
             .position(|flight| flight.to == from && flight.transaction == answer.transaction)?;
+        self.answers += 1;
         self.take(at, from, &answer);
         answer.seen
     }
@@ -778,6 +781,7 @@ mod tests {
         );
         core.receive(node, &more);
         assert!(peers.try_recv().is_err());
+        assert_eq!((core.stats().queries, core.stats().answers), (2, 1));
     }
 
     #[test]
