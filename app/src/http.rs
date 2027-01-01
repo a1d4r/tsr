@@ -472,6 +472,7 @@ impl Connection {
         while left > 0 && !self.bodiless {
             let part = left.min(ZEROS.len() as u64);
             self.write(&ZEROS[..part as usize]).await?;
+            self.answered.1 += part;
             left -= part;
         }
         Ok(())
@@ -805,6 +806,7 @@ mod tests {
                 let body = client.body(sent).await;
                 assert!(status != "HTTP/1.1 200 " || body.iter().all(|&byte| byte == 0));
             }
+            assert_eq!(server.app.counters.get().sent, (3 << 20) + 2 * 43);
         });
     }
 
