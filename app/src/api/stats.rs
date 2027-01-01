@@ -59,7 +59,7 @@ fn tally(it: Tally) -> Value {
     ])
 }
 
-/// The title and the length of each torrent the engine or the list knows.
+/// The title of each torrent of the list.
 fn titles(app: &App) -> BTreeMap<InfoHash, String> {
     let shown = app.library.list().into_iter();
     shown
