@@ -17,13 +17,15 @@ use tokio_rustls::TlsConnector;
 use tsr_wire::url::Url;
 
 use crate::address::Rules;
+use crate::dns;
 use crate::http1::{Body, read_head};
 use crate::log::Took;
 
 const REDIRECTS: usize = 5;
 /// How long one address of a host may take to answer: there may be others.
 const CONNECT: Duration = Duration::from_secs(10);
-/// Each takes a thread and a socket, and goes on when nobody waits for it any more.
+/// Each that the system does takes a thread and a socket, and goes on when nobody waits for it any
+/// more.
 static LOOKUPS: Semaphore = Semaphore::const_new(64);
 
 /// What was found at an address.
@@ -137,12 +139,20 @@ fn escape(url: &str) -> String {
 pub async fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     let turn = LOOKUPS.acquire().await.map_err(io::Error::other)?;
     let name = (host.to_owned(), port);
-    let lookup = move || {
-        let _turn = turn;
-        Ok(name.to_socket_addrs()?.collect())
-    };
     let begun = Instant::now();
-    let found: io::Result<Vec<SocketAddr>> = spawn_blocking(lookup).await?;
+    let found: io::Result<Vec<SocketAddr>> = match dns::servers_for(host) {
+        Some(servers) => {
+            let found = dns::lookup(&servers, host).await;
+            found.map(|ips| ips.into_iter().map(|ip| (ip, port).into()).collect())
+        }
+        None => {
+            let lookup = move || {
+                let _turn = turn;
+                Ok(name.to_socket_addrs()?.collect())
+            };
+            spawn_blocking(lookup).await?
+        }
+    };
     let took = Took(begun.elapsed());
     match &found {
         Ok(addresses) => crate::debug!("dns {host}: {addresses:?} in {took}"),

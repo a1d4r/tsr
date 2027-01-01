@@ -8,7 +8,7 @@ use std::rc::Rc;
 use tokio::net::TcpListener;
 use tokio::task::{AbortHandle, spawn_local};
 use tokio_rustls::TlsAcceptor;
-use tsr_engine::{Keys, log};
+use tsr_engine::{Keys, dns, log};
 
 use crate::access::Accounts;
 use crate::api::App;
@@ -130,6 +130,7 @@ fn unless_kept<T>(read: Result<T, Invalid>, asked: bool) -> Result<Option<T>, In
 /// Not async, so that no request sees only some of the settings changed.
 pub fn apply(app: &Rc<App>, settings: &Settings, ready: Ready) {
     log::set_level(settings.log);
+    dns::set_servers(&settings.dns);
     if let Some(accounts) = ready.accounts {
         // Whoever has a password may have a server of torrent files at home.
         app.library.set_private(accounts.required());
@@ -196,6 +197,7 @@ mod tests {
     use std::fs;
     use std::sync::Arc;
     use std::time::Duration;
+    use tokio::net::UdpSocket;
     use tokio::time::{sleep, timeout};
 
     const ECHO: &str = "GET /echo HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
@@ -487,6 +489,25 @@ mod tests {
             let answer = change(&server, r#"{"s3_access_key":"me"}"#, 400).await;
             assert!(answer.contains(r#""key":"s3_secret_key""#), "{answer}");
             change(&server, r#"{"upload_limit":5}"#, 200).await;
+        });
+    }
+
+    #[test]
+    fn other_dns_servers_are_asked_at_once() {
+        run(async {
+            let server = Server::new(Directory::new(), None);
+            let dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let body = format!(
+                r#"{{"dns":["{}"],"trackers":["http://tracker.example/announce"]}}"#,
+                dns.local_addr().unwrap()
+            );
+            change(&server, &body, 200).await;
+            server.ask(form(&[], &show())).await;
+            let mut query = [0; 512];
+            let length = dns.recv(&mut query).await.unwrap();
+            let mut asked = query[..length].windows(17);
+            assert!(asked.any(|it| it == b"\x07tracker\x07example\0"));
+            change(&server, r#"{"dns":["tracker.example"]}"#, 400).await;
         });
     }
 

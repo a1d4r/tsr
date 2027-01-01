@@ -36,6 +36,7 @@ services:
       TSR_ENCRYPTION:
       TSR_ENCRYPTION_THREAD:
       TSR_IPV6:
+      TSR_DNS:
       TSR_TRACKERS:
       TSR_S3_ENDPOINT:
       TSR_S3_REGION:

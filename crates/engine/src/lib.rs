@@ -14,6 +14,7 @@ mod cache;
 mod clock;
 mod connect;
 mod dht;
+pub mod dns;
 pub mod fetch;
 pub mod file;
 mod hasher;

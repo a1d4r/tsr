@@ -23,7 +23,7 @@ use tokio::task::spawn_local;
 use tsr_utp::Endpoint;
 use tsr_wire::krpc::{Id, MAX_PACKET};
 
-use crate::Mode;
+use crate::{Mode, dns, fetch};
 use lookup::Core;
 pub use udp::Udp;
 
@@ -218,7 +218,12 @@ async fn run(stop: Stop, mut sockets: Sockets) {
 }
 
 async fn resolve(shared: Rc<Shared>, key: u64, name: String) {
-    let found = tokio::net::lookup_host(&name).await;
+    let asked = name.rsplit_once(':');
+    let asked = asked.filter(|(host, _)| dns::servers_for(host).is_some());
+    let found: io::Result<Vec<_>> = match asked.map(|(host, port)| (host, port.parse())) {
+        Some((host, Ok(port))) => fetch::resolve(host, port).await,
+        _ => tokio::net::lookup_host(&name).await.map(Iterator::collect),
+    };
     if let Err(error) = &found {
         crate::debug!("dht {name}: {error}");
     }
@@ -385,6 +390,19 @@ mod tests {
         .await
         .unwrap();
         assert!(told().iter().all(|(_, port)| *port == SEEN.port()));
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn routers_are_looked_up_at_the_servers_of_the_settings() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        dns::set_servers(&[server.local_addr().unwrap()]);
+        let routers = vec!["router.example:6881".to_string()];
+        let dht = Dht::with(Rc::default(), routers, |_| true);
+        let _search = dht.search([1; 20]).unwrap();
+        let mut query = [0; 512];
+        let asked = timeout(SOON, server.recv(&mut query)).await;
+        let asked = &query[..asked.unwrap().unwrap()];
+        assert!(asked.windows(16).any(|it| it == b"\x06router\x07example\0"));
     }
 
     #[test]

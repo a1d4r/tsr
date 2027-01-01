@@ -54,6 +54,9 @@ Usage: tsr [OPTIONS]
                              several cores, for a little more memory; false by default
   --ipv6 off|auto|on         IPv6 for peers, the DHT and trackers; auto uses it if this machine
                              has it; auto by default
+  --dns ADDRESS,ADDRESS      ask these DNS servers for the addresses of trackers, the DHT and other
+                             hosts, not the system, which may know of none, as on Android; each
+                             may have a port: 1.1.1.1:53 or [2606:4700:4700::1111]:53
   --trackers URL,URL         ask these trackers instead of the built-in ones about every torrent
                              that is not private; or a file with one URL per line
   --downloads PATH           folder for downloaded torrents; downloads next to this program by
@@ -369,9 +372,32 @@ mod tests {
     }
 
     #[test]
+    fn dns_servers_are_addresses_and_may_have_ports() {
+        let servers = |text: &str| {
+            let config = try_open("", &[("TSR_DNS", text)])?;
+            Ok::<_, String>(config.settings().dns.clone())
+        };
+        let all = "1.1.1.1, 127.0.0.1:5353,2606:4700:4700::1111,[::1]:54,";
+        let read = [
+            "1.1.1.1:53",
+            "127.0.0.1:5353",
+            "[2606:4700:4700::1111]:53",
+            "[::1]:54",
+        ];
+        assert_eq!(servers(all), Ok(read.map(|it| it.parse().unwrap()).into()));
+        assert!(open("", NOTHING).settings().dns.is_empty());
+        for wrong in ["dns.example", "1.1.1", "1.1.1.1:0", "1.1.1.1:x", "[::1]"] {
+            let error = servers(&format!("1.1.1.1,{wrong}")).unwrap_err();
+            let named = format!("TSR_DNS: \"{wrong}\" is not");
+            assert!(error.starts_with(&named), "{error}");
+        }
+    }
+
+    #[test]
     fn the_file_can_be_undone() {
         let directory = crate::stand::Directory::new();
         let file = r#"{"auth": "a:b", "download_limit": 5, "trackers": [], "hosts": ["a"],
+            "dns": ["1.1.1.1"],
             "s3_endpoint": "https://a", "s3_bucket": "default", "cache": 20}"#;
         std::fs::write(directory.0.join("config.json"), file).unwrap();
         let variables = [
@@ -381,6 +407,7 @@ mod tests {
             ("TSR_DOWNLOAD_LIMIT", "default"),
             ("TSR_TRACKERS", "default"),
             ("TSR_HOSTS", "default"),
+            ("TSR_DNS", "default"),
             ("TSR_CACHE", "default"),
             ("TSR_DOWNLOADS", "default"),
             ("TSR_S3_REGION", "default"),
@@ -388,6 +415,7 @@ mod tests {
         let settings = open("", &variables).settings();
         assert_eq!((&settings.auth, settings.limits.download), (&None, None));
         assert!(settings.trackers.is_none() && settings.hosts.is_empty());
+        assert!(settings.dns.is_empty());
         assert_eq!(
             (settings.limits.cache, settings.preload),
             (64 << 20, 32 << 20)

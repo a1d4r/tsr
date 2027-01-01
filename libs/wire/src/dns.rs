@@ -1,10 +1,12 @@
 //! The messages of DNS (RFC 1035) as a responder of mDNS (RFC 6762) needs them: questions and
-//! records are read, and answers, probes and announcements written.
+//! records are read, and answers, probes and announcements written. Whoever looks names up needs no
+//! more.
 
 /// The largest message mDNS allows.
 pub const MAX_PACKET: usize = 9000;
 
 pub const A: u16 = 1;
+pub const CNAME: u16 = 5;
 pub const PTR: u16 = 12;
 pub const TXT: u16 = 16;
 pub const AAAA: u16 = 28;
@@ -20,9 +22,14 @@ pub const TOP: u16 = 1 << 15;
 
 /// This is an answer, and by the one the name belongs to.
 pub const RESPONSE: u16 = 0x8400;
+/// This is a question, and the server is to ask others what it does not know.
+pub const QUERY: u16 = 0x0100;
 const IS_RESPONSE: u16 = 1 << 15;
 const OPCODE: u16 = 0x7800;
 const TRUNCATED: u16 = 1 << 9;
+const CODE: u16 = 0xf;
+/// The code of an answer that nobody has the name.
+pub const NO_SUCH_NAME: u16 = 3;
 
 const HEADER: usize = 12;
 const MAX_LABEL: usize = 63;
@@ -117,7 +124,7 @@ impl Record<'_> {
     pub fn data(&self) -> Option<Vec<u8>> {
         let (start, end) = self.data;
         let before = match self.kind {
-            PTR => 0,
+            PTR | CNAME => 0,
             SRV => 6,
             _ => return Some(self.packet[start..end].to_vec()),
         };
@@ -138,8 +145,10 @@ pub struct Message<'a> {
     packet: &'a [u8],
     pub id: u16,
     pub is_response: bool,
-    /// More of what the asker knows is in the next message.
+    /// More of what the asker knows is in the next message. In an answer: it did not fit.
     pub is_truncated: bool,
+    /// In an answer: what went wrong, or 0.
+    pub code: u16,
     counts: [u16; 4],
     /// Where the records begin.
     records: usize,
@@ -168,6 +177,7 @@ impl<'a> Message<'a> {
             id,
             is_response: flags & IS_RESPONSE != 0,
             is_truncated: flags & TRUNCATED != 0,
+            code: flags & CODE,
             counts,
             records: reader.at,
         };
@@ -325,7 +335,7 @@ impl Writer {
         let length = self.out.len();
         self.out.extend_from_slice(&[0; 2]);
         match kind {
-            PTR => self.put_name(data),
+            PTR | CNAME => self.put_name(data),
             // Old resolvers do not look for names elsewhere in a record like SRV.
             _ => self.out.extend_from_slice(data),
         }

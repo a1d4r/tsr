@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{self, Path, PathBuf};
 use std::time::Duration;
 
@@ -72,6 +72,8 @@ enum Kind {
     /// One that needs no rights, or 0.
     Port,
     Names,
+    /// Addresses of DNS servers, with a port or without.
+    Servers,
     Trackers,
 }
 
@@ -79,7 +81,7 @@ const fn key(name: &'static str, kind: Kind) -> Key {
     Key { name, kind }
 }
 
-pub const KEYS: [Key; 35] = [
+pub const KEYS: [Key; 36] = [
     key("listen", Kind::Address),
     key("listen_tls", Kind::Address),
     key("cert", Kind::File),
@@ -109,6 +111,7 @@ pub const KEYS: [Key; 35] = [
     key("encryption", Kind::Mode),
     key("encryption_thread", Kind::Switch),
     key("ipv6", Kind::Mode),
+    key("dns", Kind::Servers),
     key("trackers", Kind::Trackers),
     key("downloads", Kind::Folder),
     key("s3_endpoint", Kind::Endpoint),
@@ -163,7 +166,7 @@ impl Key {
     pub fn default(&self, values: &Values) -> Value {
         match self.name {
             "listen" => "127.0.0.1:8090".into(),
-            "hosts" => Value::Array(Vec::new()),
+            "hosts" | "dns" => Value::Array(Vec::new()),
             "cache" => 64.into(),
             "read_ahead" => 75.into(),
             "seconds_ahead" => 45.into(),
@@ -202,7 +205,7 @@ impl Key {
                 Ok(number) => number.into(),
                 Err(_) => text.into(),
             },
-            Kind::Names => {
+            Kind::Names | Kind::Servers => {
                 let names = text.split(',').map(str::trim);
                 let names = names.filter(|name| !name.is_empty());
                 Value::Array(names.map(Value::from).collect())
@@ -288,6 +291,13 @@ impl Key {
                 None => return Ok(()),
             },
             (Kind::Names, _) => "a list of names".to_string(),
+            (Kind::Servers, Value::Array(servers)) => {
+                return match servers.iter().find(|it| server(it).is_none()) {
+                    Some(it) => Err(format!("{} is not ADDRESS or ADDRESS:PORT", shown(it))),
+                    None => Ok(()),
+                };
+            }
+            (Kind::Servers, _) => "a list of addresses".to_string(),
             (Kind::Trackers, Value::Array(urls)) => {
                 return match urls.iter().find(|url| !is_tracker(url)) {
                     Some(url) => Err(format!("{} is not the URL of a tracker", shown(url))),
@@ -350,6 +360,16 @@ fn is_host(name: &Value) -> bool {
     matches!(name, Value::String(name) if !name.is_empty() && authority::split(name) == Ok((name, None)))
 }
 
+/// An IPv6 address with a port stands in brackets.
+fn server(text: &Value) -> Option<SocketAddr> {
+    let Value::String(text) = text else {
+        return None;
+    };
+    let usual = |ip: IpAddr| SocketAddr::new(ip, 53);
+    let server = text.parse().or_else(|_| text.parse().map(usual)).ok()?;
+    (server.port() != 0).then_some(server)
+}
+
 fn is_tracker(url: &Value) -> bool {
     matches!(url, Value::String(url) if parse_list(url) == [url.as_str()])
 }
@@ -376,6 +396,8 @@ pub struct Settings {
     pub limits: Limits,
     /// In bytes.
     pub preload: u64,
+    /// Whom to ask for the addresses of hosts. None of them: the system knows.
+    pub dns: Vec<SocketAddr>,
     /// None: those built in.
     pub trackers: Option<Vec<String>>,
     /// Where torrents are stored, from the root on.
@@ -501,6 +523,10 @@ impl Settings {
             },
             // More would push out what was fetched first.
             preload: (count("preload") << 20).min(cache),
+            dns: match values.get("dns") {
+                Some(Value::Array(servers)) => servers.iter().filter_map(server).collect(),
+                _ => Vec::new(),
+            },
             trackers: list("trackers"),
             downloads,
             s3,
