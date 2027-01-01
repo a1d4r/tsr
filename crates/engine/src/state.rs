@@ -78,17 +78,16 @@ const MAX_OWN_ANNOUNCES: usize = 16;
 /// How the peer ids of this program begin, whatever its version.
 const CLIENT: &[u8] = b"-TS";
 /// How the peer ids of this version begin.
-const VERSION: &str = concat!(
-    "-TS",
-    env!("CARGO_PKG_VERSION_MAJOR"),
-    env!("CARGO_PKG_VERSION_MINOR"),
-    env!("CARGO_PKG_VERSION_PATCH"),
-    "0-"
-);
-const _: () = assert!(
-    VERSION.len() == 8,
-    "a peer id has one character for each number of the version: choose a letter for ten and more"
-);
+const VERSION: [u8; 8] = [
+    b'-',
+    b'T',
+    b'S',
+    digit(env!("CARGO_PKG_VERSION_MAJOR")),
+    digit(env!("CARGO_PKG_VERSION_MINOR")),
+    digit(env!("CARGO_PKG_VERSION_PATCH")),
+    b'0',
+    b'-',
+];
 /// What a buffer of messages keeps when it is empty: most of them have held no block.
 const SPARE: usize = 4 << 10;
 const TICK: Duration = Duration::from_millis(100);
@@ -98,6 +97,15 @@ const PATIENCE: u32 = 15;
 const BEST: usize = 5;
 /// Ticks in a second.
 pub const SECOND: u32 = 10;
+
+/// A number of the version in the one character a peer id has for it: letters follow the nine.
+const fn digit(number: &str) -> u8 {
+    match u8::from_str_radix(number, 10) {
+        Ok(number @ 0..=9) => b'0' + number,
+        Ok(number @ 10..=35) => b'A' + number - 10,
+        _ => panic!("a peer id has no character for this number of the version"),
+    }
+}
 
 pub struct Shared {
     pub state: RefCell<State>,
@@ -305,7 +313,7 @@ impl Shared {
     pub fn new(config: Config) -> Rc<Shared> {
         let mut peer_id = [0; 20];
         let (version, rest) = peer_id.split_at_mut(VERSION.len());
-        version.copy_from_slice(VERSION.as_bytes());
+        version.copy_from_slice(&VERSION);
         for byte in rest {
             *byte = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-."
                 [random() as usize % 64];
@@ -1904,6 +1912,11 @@ pub mod tests {
 
     fn address(at: usize) -> SocketAddr {
         ([8, 8, (at >> 8) as u8, at as u8], 2).into()
+    }
+
+    #[test]
+    fn numbers_of_the_version_take_one_character() {
+        assert_eq!(["0", "9", "10", "35"].map(digit), *b"09AZ");
     }
 
     #[test]
