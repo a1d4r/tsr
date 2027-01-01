@@ -1391,6 +1391,7 @@ impl Tracker {
     fn stop(&mut self, shared: &Rc<Shared>, announce: Announce) {
         self.task = None;
         self.answered = false;
+        self.report.next = None;
         if std::mem::take(&mut self.told) {
             spawn_local(announce::stop(
                 Rc::clone(shared),
@@ -2204,6 +2205,9 @@ pub mod tests {
         assert_eq!(stats.trackers[0].interval, Some(1800));
         assert!(stats.closes_in.unwrap() <= shared.state.borrow().limits.idle);
         assert_eq!((stats.metadata, stats.paused), (None, false));
+        shared.close(&mut shared.state.borrow_mut(), id);
+        let stats = shared.state.borrow().torrent_stats(&[0; 20]).unwrap();
+        assert_eq!(stats.trackers[0].next, None);
         assert!(search.is_finished());
         drop(dht);
     }
