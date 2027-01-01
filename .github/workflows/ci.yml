@@ -84,10 +84,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # The nodes of the DHT tests are in networks of their own; macOS has only 127.0.0.1 of them.
+      # Of all that tests use macOS has only 127.0.0.1. Those that need the others are ignored without them.
       - name: Add the loopback addresses
-        run: for at in $(seq 1 70); do sudo ifconfig lo0 alias 127.81.$at.1; done
-      - run: cargo test --workspace --locked
+        run: for ip in 127.0.0.2 127.81.{1..70}.1; do sudo ifconfig lo0 alias $ip; done
+      - run: cargo test --workspace --locked -- --include-ignored
 
   ui:
     runs-on: ubuntu-24.04

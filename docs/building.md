@@ -11,9 +11,6 @@ docker build -t tsr .                               # образ; нужен т�
 docker build --target binary --output target/dist . # то же, но сам файл, без образа
 ```
 
-На macOS тесты ждут адресов loopback, которых там нет, пока их не добавить (`sudo ifconfig lo0 alias ...`,
-список - в `.github/workflows/ci.yml`); после перезагрузки их снова не будет.
-
 Версия Rust записана в `rust-toolchain.toml`, `Cargo.toml` и `Dockerfile`: меняйте вместе.
 
 Страница интерфейса уже собрана и лежит в `app/ui/dist`. После правки `app/ui/src` соберите её заново, нужны
@@ -48,6 +45,14 @@ python3 dist/synology/test_build.py
 # тесты для ARM64
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64-static
 cargo test --workspace --locked --target aarch64-unknown-linux-musl
+```
+
+На macOS пропускаются тесты, которым нужны другие адреса loopback, кроме `127.0.0.1`. Чтобы запустить и их, добавьте
+адреса; после перезагрузки их снова не будет:
+
+```sh
+for ip in 127.0.0.2 127.81.{1..70}.1; do sudo ifconfig lo0 alias $ip; done
+cargo test --workspace --locked -- --include-ignored
 ```
 
 Фаззинг разборщиков: `libs/wire/fuzz/run.sh 60` и `libs/utp/fuzz/run.sh 60` (нужны `cargo-fuzz` и nightly).
