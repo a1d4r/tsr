@@ -155,7 +155,7 @@ export function Cache(props: { stats: Stats }): JSX.Element {
 
 const lasting = (seconds: number): string => {
   const days = Math.floor(seconds / 86_400);
-  return `${days ? `${days.toLocaleString(lang())}d ` : ""}${millis((seconds % 86_400) * 1000)}`;
+  return `${days ? `${days.toLocaleString(lang())} ${t().days} ` : ""}${millis((seconds % 86_400) * 1000)}`;
 };
 
 export function System(props: { stats: Stats }): JSX.Element {

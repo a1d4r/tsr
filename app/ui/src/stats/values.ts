@@ -1,4 +1,5 @@
 import { clock, size, speed } from "../format.ts";
+import { lang } from "../i18n.ts";
 import { t } from "./text.ts";
 import type { Trouble } from "./types.ts";
 
@@ -7,7 +8,9 @@ export const bytes = (value?: number): string => (value === undefined ? "" : siz
 export const rate = (value?: number): string => (value ? speed(value) : "");
 export const millis = (value?: number): string => (value === undefined ? "" : clock(value / 1000));
 export const yes = (value: boolean): string => (value ? t().yes : t().no);
-export const ratio = (given: number, got: number): string => (got ? (given / got).toFixed(2) : "");
+export const fraction = (value: number, digits: number): string =>
+  value.toLocaleString(lang(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
+export const ratio = (given: number, got: number): string => (got ? fraction(given / got, 2) : "");
 const TROUBLES = {
   trackers: "troubleTrackers",
   nobody: "troubleNobody",

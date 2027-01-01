@@ -1,12 +1,12 @@
 import type { JSX } from "@solidjs/web";
-import { size, speed } from "../format.ts";
+import { percent, size, speed } from "../format.ts";
 import { Chart, Facts, Ring, Tile } from "./chart.tsx";
 import { Table } from "./table.tsx";
 import { t } from "./text.ts";
 import type { Stats, Watcher } from "./types.ts";
 import { bytes, millis, rate, ratio, statsOf, worded } from "./values.ts";
 
-const share = (value: number): string => `${value}%`;
+const share = (value: number): string => percent(value / 100);
 
 export function Overview(props: { stats: Stats }): JSX.Element {
   const server = (): Stats["server"] => props.stats.server;

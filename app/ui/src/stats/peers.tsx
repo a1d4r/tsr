@@ -8,7 +8,7 @@ import { Loaded } from "../ui/status.tsx";
 import { Table } from "./table.tsx";
 import { t } from "./text.ts";
 import type { Peer } from "./types.ts";
-import { bytes, millis, rate, statsOf } from "./values.ts";
+import { bytes, fraction, millis, rate, statsOf } from "./values.ts";
 
 const flags = (peer: Peer): string =>
   [peer.choking && t().chokesUs, peer.choked && t().choked, peer.interested && t().interested, peer.snubbed && t().snubbed]
@@ -68,7 +68,7 @@ export function Peers(): JSX.Element {
               },
               {
                 name: t().perBlock,
-                cell: (peer) => (peer.per_block === undefined ? "" : `${(peer.per_block / 1000).toFixed(1)} ${t().ms}`),
+                cell: (peer) => (peer.per_block === undefined ? "" : `${fraction(peer.per_block / 1000, 1)} ${t().ms}`),
                 by: (peer) => peer.per_block ?? Number.MAX_SAFE_INTEGER,
               },
               { name: "uTP RTT", cell: (peer) => utp(peer, (it) => `${it.rtt} ${t().ms}`), by: (peer) => peer.utp?.rtt ?? -1 },
