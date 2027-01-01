@@ -130,7 +130,7 @@ pub struct Connection {
     /// A page made it that asks its user for the password itself.
     pub has_form: bool,
     body: Unread,
-    /// The status of the last answer and how many bytes went with it.
+    /// The status of the answer to the current request and how many bytes went with it, if any.
     answered: (u16, u64),
     /// For the log: what the body of the current request asks for.
     pub wish: String,
@@ -211,6 +211,7 @@ impl Connection {
                 );
             }
             self.wish.clear();
+            self.answered = (0, 0);
             let done = api::answer(app, self, &request).await;
             let ((status, sent), wish) = (self.answered, &self.wish);
             let mut counters = app.counters.get();
@@ -804,6 +805,30 @@ mod tests {
                 let body = client.body(sent).await;
                 assert!(status != "HTTP/1.1 200 " || body.iter().all(|&byte| byte == 0));
             }
+        });
+    }
+
+    #[test]
+    fn a_request_without_an_answer_counts_no_bytes() {
+        run(async {
+            let (server, link) = start().await;
+            let before = server.app.counters.get();
+            let mut client = Client::new(server.address).await;
+            let play = format!("GET /stream?{link}&index=1&play HTTP/1.1\r\n\r\n");
+            client.send(play).await;
+            let sent = length(&client.head().await);
+            client.body(sent).await;
+            client
+                .send("POST /torrents HTTP/1.1\r\nContent-Length: 9\r\n\r\n{")
+                .await;
+            drop(client);
+            while !server.app.connections.borrow().open.is_empty() {
+                sleep(Duration::from_millis(10)).await;
+            }
+            let after = server.app.counters.get();
+            assert_eq!(after.requests - before.requests, 2);
+            assert_eq!(after.ok - before.ok, 1);
+            assert_eq!(after.sent - before.sent, sent as u64);
         });
     }
 
