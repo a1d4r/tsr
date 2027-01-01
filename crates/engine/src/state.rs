@@ -2102,6 +2102,21 @@ pub mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn tallies_outlive_their_torrents() {
+        let (shared, id) = torrent();
+        let repeats = || shared.network_stats().tally.repeats;
+        shared.open(&mut shared.state.borrow_mut(), id, Instant::now());
+        let mut state = shared.state.borrow_mut();
+        state.torrents.get_mut(&id).unwrap().schedule.repeats = 2;
+        drop(state);
+        assert_eq!(repeats(), 2);
+        shared.close(&mut shared.state.borrow_mut(), id);
+        assert_eq!(repeats(), 2);
+        assert!(shared.remove(&mut shared.state.borrow_mut(), id));
+        assert_eq!(repeats(), 2);
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn a_port_set_by_hand_is_open_while_peers_are_looked_for() {
         let (shared, id) = torrent();
         // The system gives none of these to those who ask for any.

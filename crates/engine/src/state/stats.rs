@@ -8,7 +8,7 @@ use tsr_wire::tracker::Tracker as Target;
 
 use super::{Shared, State, Torrent, Trouble};
 use crate::InfoHash;
-use crate::cache::{CacheStats, ReaderStats};
+use crate::cache::{CacheStats, ReaderStats, TorrentId};
 use crate::dht::DhtStats;
 use crate::queue::Source;
 use crate::schedule::Pace;
@@ -202,13 +202,18 @@ fn without_path(url: &str) -> String {
 }
 
 impl State {
+    /// With what has not been added to the tally of the torrent yet.
+    fn tally(&self, id: TorrentId, torrent: &Torrent) -> Tally {
+        let mut tally = torrent.tally;
+        tally.repeats += u64::from(torrent.schedule.repeats);
+        tally.evicted += u64::from(self.cache.evicted_lately(id));
+        tally
+    }
+
     pub fn torrent_stats(&self, hash: &InfoHash) -> Option<TorrentStats> {
         let id = self.find(hash)?;
         let torrent = &self.torrents[&id];
         let now = Instant::now();
-        let mut tally = torrent.tally;
-        tally.repeats += u64::from(torrent.schedule.repeats);
-        tally.evicted += u64::from(self.cache.evicted_lately(id));
         let (mut cached, mut checked, mut held) = (0, 0, 0);
         for piece in self.cache.pieces(id) {
             cached += u64::from(piece.held > 0);
@@ -240,7 +245,7 @@ impl State {
             upload_rate: torrent.upload_rate,
             downloaded: torrent.downloaded,
             uploaded: torrent.uploaded,
-            tally,
+            tally: self.tally(id, torrent),
             cached,
             checked,
             held,
@@ -339,8 +344,8 @@ impl Shared {
             (utp_connections, utp_memory) = (utp_connections + connections, utp_memory + memory);
         }
         let mut tally = state.past_tally;
-        for torrent in state.torrents.values() {
-            tally.add(torrent.tally);
+        for (&id, torrent) in &state.torrents {
+            tally.add(state.tally(id, torrent));
         }
         NetworkStats {
             port: self.port(),
