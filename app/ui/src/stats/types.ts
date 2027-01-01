@@ -83,6 +83,7 @@ export type Stats = {
     dht: { nodes: number; searches: number; in_flight: number; queries: number; answers: number };
     dials: Record<"tcp" | "tcp_failed" | "utp" | "utp_failed" | "encrypted" | "incoming" | "incoming_failed", number>;
     announcing: number;
+    announces_limit: number;
     cache: {
       held: number;
       limit: number;

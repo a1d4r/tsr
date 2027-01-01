@@ -179,6 +179,7 @@ fn network(app: &App) -> Value {
             ]),
         ),
         ("announcing", number(it.announcing)),
+        ("announces_limit", number(it.announces_limit)),
         (
             "cache",
             object([

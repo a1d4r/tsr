@@ -175,8 +175,9 @@ pub struct NetworkStats {
     pub utp_memory: usize,
     pub dht: DhtStats,
     pub dials: Dials,
-    /// Trackers asked right now.
+    /// Trackers asked right now, and the most at once.
     pub announcing: usize,
+    pub announces_limit: usize,
     pub cache: CacheStats,
     pub tally: Tally,
 }
@@ -357,6 +358,7 @@ impl Shared {
             dht: self.dht.stats(),
             dials: self.dials.get(),
             announcing: super::MAX_ANNOUNCES.saturating_sub(self.announces.available_permits()),
+            announces_limit: super::MAX_ANNOUNCES,
             cache: state.cache.stats(),
             tally,
         }

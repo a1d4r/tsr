@@ -25,7 +25,11 @@ export function Network(props: { stats: Stats }): JSX.Element {
             value: `${speed(props.stats.server.upload_speed)} / ${limit(net().upload_limit)}`,
             share: net().upload_limit ? props.stats.server.upload_speed / (net().upload_limit ?? 1) : 0,
           },
-          { name: t().announces, value: `${net().announcing} / 64`, share: net().announcing / 64 },
+          {
+            name: t().announces,
+            value: `${net().announcing} / ${net().announces_limit}`,
+            share: net().announcing / net().announces_limit,
+          },
         ]}
       />
       <Facts
