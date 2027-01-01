@@ -860,6 +860,7 @@ fn file_list(files: &Files) -> String {
 mod tests {
     use super::*;
     use crate::stand::{Directory, Server, run, show};
+    use tokio::task::coop;
     use tokio::time::sleep;
     use tsr_wire::torrent::info_hash;
 
@@ -927,7 +928,14 @@ mod tests {
             while library.with(&hashes[0], is_whole) != Some(true) {
                 sleep(Duration::from_millis(10)).await;
             }
-            let remove = || library.remove(&hashes, Some(Delete::All));
+            let remove = || async {
+                // The disk may be done before the others are asked. Whoever has used up its turn waits
+                // for the next one all the same.
+                while coop::has_budget_remaining() {
+                    coop::consume_budget().await;
+                }
+                library.remove(&hashes, Some(Delete::All)).await
+            };
             let add = || library.add_file(&show, details(), true, place());
             let busy = || Err(REMOVING.to_string());
 
