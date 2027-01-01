@@ -7,3 +7,4 @@ httpRoute:
   enabled: true
   parentRefs: [{ name: gateway }]
   hostnames: [tsr.example.com]
+ffprobe: { image: ffmpeg:t }

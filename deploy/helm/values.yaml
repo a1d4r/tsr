@@ -21,8 +21,14 @@ config:
 env: []
 
 # Empty: memory follows config.cache, or the value of TSR_CACHE in "env", plus 32 MiB requested and
-# plus 128 MiB at most. The chart cannot see TSR_CACHE given by valueFrom: set resources then.
+# plus 128 MiB at most, or 640 with ffprobe. The chart cannot see TSR_CACHE given by valueFrom: set
+# resources then.
 resources: {}
+
+# What tells JacRed and the like about tracks. Needs Kubernetes 1.35 or newer.
+ffprobe:
+  # An image with a static ffprobe in its root, such as mwader/static-ffmpeg:9.1-1. Empty: none.
+  image: ""
 
 persistence:
   # Enough for the list of torrents. What is downloaded goes to the same volume, unless there is one

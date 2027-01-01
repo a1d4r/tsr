@@ -88,6 +88,8 @@ spec:
             # Without a password the server answers only to names it knows.
             - name: TSR_HOSTS
               value: "tsr.example.com"
+            - name: PATH
+              value: /ffprobe
             - name: TSR_CACHE
               value: "256"
           ports:
@@ -109,7 +111,7 @@ spec:
               cpu: 50m
               memory: 288Mi
             limits:
-              memory: 384Mi
+              memory: 896Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -118,10 +120,16 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            - name: ffprobe
+              mountPath: /ffprobe
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
             claimName: tsr
+        - name: ffprobe
+          image:
+            reference: ffmpeg:t
 ---
 # Source: tsr/templates/httproute.yaml
 apiVersion: gateway.networking.k8s.io/v1

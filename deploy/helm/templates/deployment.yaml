@@ -6,6 +6,7 @@
 {{- $cache = .value | default $cache | int | default 64 }}
 {{- end }}
 {{- end }}
+{{- $ffprobe := (.Values.ffprobe | default dict).image }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -65,6 +66,10 @@ spec:
             - name: TSR_PEER_PORT
               value: {{ . | quote }}
             {{- end }}
+            {{- if $ffprobe }}
+            - name: PATH
+              value: /ffprobe
+            {{- end }}
             {{- with .Values.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -97,7 +102,7 @@ spec:
               cpu: 50m
               memory: {{ add $cache 32 }}Mi
             limits:
-              memory: {{ add $cache 128 }}Mi
+              memory: {{ add $cache (ternary 640 128 (not (empty $ffprobe))) }}Mi
             {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -110,6 +115,11 @@ spec:
             {{- if .Values.persistence.downloads }}
             - name: downloads
               mountPath: /data/downloads
+            {{- end }}
+            {{- if $ffprobe }}
+            - name: ffprobe
+              mountPath: /ffprobe
+              readOnly: true
             {{- end }}
             {{- if $mounted }}
             - name: config
@@ -128,6 +138,11 @@ spec:
         {{- with .Values.persistence.downloads }}
         - name: downloads
           {{- toYaml . | nindent 10 }}
+        {{- end }}
+        {{- with $ffprobe }}
+        - name: ffprobe
+          image:
+            reference: {{ . }}
         {{- end }}
         {{- if $mounted }}
         - name: config
