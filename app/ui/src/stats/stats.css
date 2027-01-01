@@ -257,7 +257,13 @@
   border-radius: 2px;
   background: var(--s1);
 }
+/* A long name makes way for its value, which would else break between any two letters. */
+.stats .facts dt {
+  flex: 1 1 0;
+}
 .stats .facts dd {
+  flex: none;
+  max-width: 70%;
   overflow-wrap: anywhere;
 }
 .stats .scroll {
