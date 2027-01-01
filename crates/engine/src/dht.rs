@@ -270,7 +270,8 @@ mod tests {
     const SOON: Duration = Duration::from_secs(20);
 
     /// Runs nodes in networks of their own in 127.0.0.0/8, at any ports that are free, and gives a
-    /// client that knows them.
+    /// client that knows them. They are in 70 networks, as few of one network are asked, so on
+    /// macOS each needs an alias: `sudo ifconfig lo0 alias 127.81.1.1` and so on up to 127.81.70.1.
     async fn network(seed: u64) -> (Dht, Rc<RefCell<Net>>) {
         let mut sockets = Vec::new();
         for at in 1..=70 {
@@ -326,6 +327,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    #[cfg_attr(target_os = "macos", ignore = "needs 127.81.1-70.1 on lo0")]
     async fn searches_share_a_socket_and_close_it() {
         let (dht, net) = network(81).await;
         let hash = net.borrow().target;
@@ -342,6 +344,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    #[cfg_attr(target_os = "macos", ignore = "needs 127.81.1-70.1 on lo0")]
     async fn a_dropped_search_stops_the_client_and_a_new_one_starts_it() {
         let (dht, net) = network(82).await;
         let hash = net.borrow().target;
@@ -357,6 +360,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    #[cfg_attr(target_os = "macos", ignore = "needs 127.81.1-70.1 on lo0")]
     async fn who_takes_connections_is_announced_at_the_port_others_see() {
         let (dht, net) = network(83).await;
         let hash = net.borrow().target;

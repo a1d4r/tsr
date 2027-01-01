@@ -34,10 +34,17 @@ pub async fn port_of(
     for port in ports {
         let tcp = TcpSocket::new_v4().unwrap();
         // Windows keeps some ports from one protocol and not from the other.
-        if tcp.bind((address, port).into()).is_ok()
-            && let Ok(udp) = UdpSocket::bind(tcp.local_addr().unwrap()).await
-        {
-            return (tcp, udp);
+        match tcp.bind((address, port).into()) {
+            // No port would help, and there is no end to them.
+            Err(error) if error.kind() == io::ErrorKind::AddrNotAvailable => {
+                panic!("{address}: {error}")
+            }
+            Ok(()) => {
+                if let Ok(udp) = UdpSocket::bind(tcp.local_addr().unwrap()).await {
+                    return (tcp, udp);
+                }
+            }
+            Err(_) => {}
         }
     }
     panic!("no port is free");
@@ -240,6 +247,11 @@ pub async fn calls(us: SocketAddr, peer: SocketAddr, hash: [u8; 20], encrypted: 
     to.read_exact(&mut [0; Handshake::LEN]).await.unwrap();
     let (taken, socket) = port(peer.ip()).await;
     let endpoint = Endpoint::new(socket, 1 << 20).unwrap();
+    // macOS answers one at 127.0.0.2 from that address, not from the one it has called.
+    let us = match cfg!(target_os = "macos") {
+        true => SocketAddr::new(peer.ip(), us.port()),
+        false => us,
+    };
     let stream = endpoint.connect(us).await.unwrap();
     spawn_local(async move {
         let _taken = taken;

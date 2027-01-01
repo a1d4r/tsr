@@ -94,11 +94,17 @@ struct Server {
 }
 
 impl Server {
-    /// At an IP of its own, else another test may be given the same port.
+    /// At an IP of its own, else another test may be given the same port. macOS has no other than
+    /// 127.0.0.1, and seldom gives one port twice.
     fn start(name: &str, ip: &str) -> Server {
         let directory = format!("tsr-log-{name}-{}", std::process::id());
         let directory = std::env::temp_dir().join(directory);
         fs::create_dir(&directory).unwrap();
+        let ip = if cfg!(target_os = "macos") {
+            "127.0.0.1"
+        } else {
+            ip
+        };
         let free = UdpSocket::bind((ip, 0)).unwrap();
         let address = free.local_addr().unwrap();
         let process = Command::new(env!("CARGO_BIN_EXE_tsr"))

@@ -139,6 +139,14 @@ pub fn usual_name() -> String {
 
 /// The name of this machine without its domain.
 fn machine() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    let name = {
+        // Asked for once: a film would wait each time.
+        static NAME: std::sync::LazyLock<Option<String>> =
+            std::sync::LazyLock::new(|| crate::memory::sysctl("kern.hostname"));
+        NAME.clone()?
+    };
+    #[cfg(not(target_os = "macos"))]
     let name = match cfg!(windows) {
         true => std::env::var("COMPUTERNAME").ok(),
         // The first one is out of sight in a strict service of systemd.
@@ -538,7 +546,8 @@ fn open(network: &Network) -> io::Result<Vec<(UdpSocket, SocketAddr)>> {
 fn open_v4(ip: Ipv4Addr) -> io::Result<(UdpSocket, SocketAddr)> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
     // At the group nothing comes that is meant for another program, or from another network.
-    let at = if cfg!(unix) {
+    // What Apple's systems send from a socket bound to the group gets nowhere.
+    let at = if cfg!(all(unix, not(target_vendor = "apple"))) {
         GROUP
     } else {
         Ipv4Addr::UNSPECIFIED
@@ -555,7 +564,7 @@ fn open_v4(ip: Ipv4Addr) -> io::Result<(UdpSocket, SocketAddr)> {
 fn open_v6(index: u32) -> io::Result<(UdpSocket, SocketAddr)> {
     let socket = Socket::new(Domain::IPV6, Type::DGRAM, None)?;
     let all = SocketAddrV6::new(GROUP_V6, PORT, 0, index).into();
-    let at = match cfg!(unix) {
+    let at = match cfg!(all(unix, not(target_vendor = "apple"))) {
         true => all,
         false => (Ipv6Addr::UNSPECIFIED, PORT).into(),
     };
@@ -570,6 +579,9 @@ fn open_v6(index: u32) -> io::Result<(UdpSocket, SocketAddr)> {
 fn share(socket: Socket, at: SocketAddr, all: SocketAddr) -> io::Result<(UdpSocket, SocketAddr)> {
     socket.set_nonblocking(true)?;
     socket.set_reuse_address(true)?;
+    // The system's own responder has the port: there this is what shares it.
+    #[cfg(target_vendor = "apple")]
+    socket.set_reuse_port(true)?;
     socket.bind(&at.into())?;
     Ok((UdpSocket::from_std(socket.into())?, all))
 }

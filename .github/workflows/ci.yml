@@ -72,6 +72,23 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build -p tsr --locked
 
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Of all that tests use macOS has only 127.0.0.1. Those that need the others are ignored without them.
+      - name: Add the loopback addresses
+        run: for ip in 127.0.0.2 127.81.{1..70}.1; do sudo ifconfig lo0 alias $ip; done
+      - run: cargo test --workspace --locked -- --include-ignored
+
   ui:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

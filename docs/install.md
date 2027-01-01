@@ -8,6 +8,7 @@
 | Docker, Kubernetes | образ `ghcr.io/janeblower/tsr`, amd64 и arm64 | [deploy/README.md](../deploy/README.md) |
 | Synology, DSM 7 | `tsr-synology-*.spk` | [dist/synology/README.md](../dist/synology/README.md) |
 | Windows | `tsr-windows-x86_64.zip` | ниже |
+| macOS | `tsr-macos-aarch64` (Apple Silicon) или `-x86_64` (Intel) | ниже |
 
 ## Linux
 
@@ -43,6 +44,21 @@ ExecStart=/usr/local/bin/tsr --listen 0.0.0.0:8090 --auth @%d/accounts --dir %S/
 Ctrl+C останавливает сервер. Чтобы пустить телевизор, в «Настройки - Доступ» задайте имя и пароль и адрес
 сервера `0.0.0.0:8090`, сохраните и разрешите сервер в брандмауэре Windows. Раздачи и настройки
 лежат рядом, в папке `torrents`, скачанное - в `downloads`. Установщика и службы нет.
+
+## macOS
+
+```sh
+curl -fLo tsr https://github.com/janeblower/tsr/releases/latest/download/tsr-macos-aarch64
+chmod +x tsr
+ulimit -n 8192
+./tsr
+```
+
+Для Mac на Intel возьмите `tsr-macos-x86_64`. Интерфейс откроется на `http://127.0.0.1:8090`, Ctrl+C останавливает
+сервер. Каждое соединение с пиром или плеером занимает файловый дескриптор, а программе из терминала macOS даёт их
+лишь 256: лимит поднимает `ulimit`. Файл не подписан: если скачали его браузером, снимите пометку карантина командой
+`xattr -d com.apple.quarantine tsr-macos-*`. Для домашней сети - как в разделе «Запуск без установки» ниже.
+Службы launchd в комплекте нет.
 
 ## В домашней сети
 

@@ -320,7 +320,13 @@ mod tests {
             let port = port();
             let body = format!(r#"{{"listen":"127.0.0.1:{port}","auth":"me:x"}}"#);
             change(&server, &body, 500).await;
-            assert!(!echo(SocketAddr::from(([127, 0, 0, 1], port))).await);
+            // What was opened for it closes a moment later.
+            while tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_ok()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
             assert!(!server.app.accounts.borrow().required());
             assert_eq!(fs::read(&file).unwrap(), before);
             assert_eq!(server.app.config.document(), settings);
@@ -433,8 +439,10 @@ mod tests {
             )
             .await;
             assert!(server.app.doors.borrow().address(true).is_none());
-            tokio::task::yield_now().await;
-            assert!(tokio::net::TcpStream::connect(address).await.is_err());
+            // The listener goes with its task, which may take a moment.
+            while tokio::net::TcpStream::connect(address).await.is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
         });
     }
 

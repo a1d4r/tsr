@@ -5,6 +5,7 @@
 ```sh
 dist/build.sh                                       # Linux: x86_64, aarch64, armv7 и SHA256SUMS
 dist/windows.sh                                     # .exe и .zip для Windows; нужны Docker и zip
+cargo build --release --locked -p tsr               # на Mac: target/release/tsr под этот Mac
 dist/synology/build.py target/dist/tsr-linux-*      # .spk для Synology; нужен Python 3.11
 docker build -t tsr .                               # образ; нужен только Docker
 docker build --target binary --output target/dist . # то же, но сам файл, без образа
@@ -44,6 +45,14 @@ python3 dist/synology/test_build.py
 # тесты для ARM64
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64-static
 cargo test --workspace --locked --target aarch64-unknown-linux-musl
+```
+
+На macOS пропускаются тесты, которым нужны другие адреса loopback, кроме `127.0.0.1`. Чтобы запустить и их, добавьте
+адреса; после перезагрузки их снова не будет:
+
+```sh
+for ip in 127.0.0.2 127.81.{1..70}.1; do sudo ifconfig lo0 alias $ip; done
+cargo test --workspace --locked -- --include-ignored
 ```
 
 Фаззинг разборщиков: `libs/wire/fuzz/run.sh 60` и `libs/utp/fuzz/run.sh 60` (нужны `cargo-fuzz` и nightly).

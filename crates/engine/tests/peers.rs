@@ -747,6 +747,10 @@ fn a_liar_among_honest_peers_is_left_alone() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "needs 127.0.0.2: sudo ifconfig lo0 alias 127.0.0.2"
+)]
 fn a_liar_has_no_other_port_to_come_back_from() {
     run(async {
         let film = film();
@@ -1715,7 +1719,14 @@ fn a_block_begun_is_sent_to_the_end() {
                     break;
                 }
             }
-            assert!(uploaded() < 40 * 16384, "{method:?}: {} taken", uploaded());
+            // macOS has each receiver over loopback take 320 KiB, however little it asks for, and the
+            // front is one more.
+            let most = if cfg!(target_os = "macos") { 64 } else { 40 };
+            assert!(
+                uploaded() < most * 16384,
+                "{method:?}: {} taken",
+                uploaded()
+            );
             let rest = Manner {
                 far: Duration::from_millis(5),
                 ..Manner::default()

@@ -19,7 +19,7 @@ PotPlayer. Внутри он написан заново на Rust.
 - **Играет в браузере или в вашем плеере.** Субтитры из раздачи, следующая серия, Infuse, VLC, IINA и PotPlayer в одно
   нажатие.
 - **Находит пиров.** Трекеры, DHT, обмен между пирами, uTP, IPv6 и шифрование, если провайдер замедляет торренты.
-- **Ставится куда угодно.** Linux (x86_64, ARM64, ARMv7), Windows, Synology, Docker и Kubernetes.
+- **Ставится куда угодно.** Linux (x86_64, ARM64, ARMv7), Windows, macOS, Synology, Docker и Kubernetes.
 
 | Тёмная тема | На телефоне |
 |---|---|
@@ -36,7 +36,7 @@ docker run -d --name tsr -p 8090:8090 -v tsr:/data -e TSR_AUTH=имя:парол
 
 ## Документация
 
-- [Установка](docs/install.md): Linux, Windows, [Docker и Kubernetes](deploy/README.md), [Synology](dist/synology/README.md)
+- [Установка](docs/install.md): Linux, Windows, macOS, [Docker и Kubernetes](deploy/README.md), [Synology](dist/synology/README.md)
 - [Веб-интерфейс и плееры](docs/clients.md): Lampa, TorrServe, VLC, PotPlayer
 - [Настройки](docs/settings.md): все переменные и флаги, шифрование, IPv6
 - [Пароль и HTTPS](docs/security.md)

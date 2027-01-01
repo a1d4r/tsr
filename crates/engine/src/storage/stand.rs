@@ -17,7 +17,7 @@ use tsr_wire::torrent::{File, Info};
 use tsr_wire::xml;
 
 use super::{ANSWER, Account, Bucket, Delete, GIVE_UP, Keys, Layout, Place, Record, Storage};
-use crate::{Config, Engine, Limits, Source};
+use crate::{Config, Engine, Limits, Source, steady_clock};
 
 const MIB: u64 = 1 << 20;
 
@@ -78,9 +78,11 @@ impl Stand {
         let mut body = vec![0; length];
         let key = header("Authorization: ").unwrap();
         let is_right = key.contains("Credential=right/");
-        // Others are cut short, but on Windows the answer would be lost then. Who has no more to
-        // send has given up.
-        if (is_right || cfg!(windows)) && stream.read_exact(&mut body).await.is_err() {
+        // Others are cut short, but on Windows and macOS the answer would be lost then. Who has no
+        // more to send has given up.
+        if (is_right || cfg!(any(windows, target_os = "macos")))
+            && stream.read_exact(&mut body).await.is_err()
+        {
             return;
         }
         let (head, body) = match is_right {
@@ -401,8 +403,15 @@ async fn uploads_that_are_not_whole_go_without_the_files_that_are() {
 
 #[tokio::test(flavor = "local", start_paused = true)]
 async fn an_s3_that_says_nothing_is_an_error_after_a_minute() {
+    steady_clock();
     let (stand, place) = Stand::listen().await;
-    let (info, film) = torrent(32 << 20, &[("a", 32 * MIB)]);
+    // Sockets on macOS take more after some seconds, though nobody reads: the minute would begin anew.
+    let length = if cfg!(target_os = "macos") {
+        MIB / 16
+    } else {
+        32 * MIB
+    };
+    let (info, film) = torrent(32 << 20, &[("a", length)]);
     let source = |bytes: Range<u64>| Some(film[bytes.start as usize..bytes.end as usize].to_vec());
     let notes = notes("s3-silent");
     let (_, storage) = open(&place, &notes);
@@ -422,6 +431,7 @@ async fn an_s3_that_says_nothing_is_an_error_after_a_minute() {
 
 #[tokio::test(flavor = "local", start_paused = true)]
 async fn new_settings_end_a_wait() {
+    steady_clock();
     let (stand, place) = Stand::listen().await;
     let engine = Engine::new(Config {
         limits: Limits::default(),
@@ -447,6 +457,7 @@ async fn new_settings_end_a_wait() {
 
 #[tokio::test(flavor = "local", start_paused = true)]
 async fn a_player_outlasts_a_short_outage_and_does_not_wait_long_for_more() {
+    steady_clock();
     let (stand, place) = Stand::listen().await;
     let (info, film) = torrent(1 << 20, &[("a", MIB)]);
     let source = |bytes: Range<u64>| Some(film[bytes.start as usize..bytes.end as usize].to_vec());
