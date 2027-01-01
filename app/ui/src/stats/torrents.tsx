@@ -278,7 +278,9 @@ export function OneTorrent(props: { hash: string; period: number }): JSX.Element
         )}
       </Loaded>
       <section class="card-box wide">
-        <Button onClick={() => setMap((shown) => !shown)}>{t().showMap}</Button>
+        <div>
+          <Button onClick={() => setMap((shown) => !shown)}>{t().showMap}</Button>
+        </div>
         <p class="note muted">{t().mapHint}</p>
         <For each={map() ? [props.hash] : []}>{(hash) => <PieceMap hash={hash} />}</For>
       </section>
