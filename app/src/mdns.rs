@@ -140,7 +140,12 @@ pub fn usual_name() -> String {
 /// The name of this machine without its domain.
 fn machine() -> Option<String> {
     #[cfg(target_os = "macos")]
-    let name = crate::memory::sysctl("kern.hostname")?;
+    let name = {
+        // Asked for once: a film would wait each time.
+        static NAME: std::sync::LazyLock<Option<String>> =
+            std::sync::LazyLock::new(|| crate::memory::sysctl("kern.hostname"));
+        NAME.clone()?
+    };
     #[cfg(not(target_os = "macos"))]
     let name = match cfg!(windows) {
         true => std::env::var("COMPUTERNAME").ok(),
