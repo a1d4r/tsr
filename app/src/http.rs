@@ -194,8 +194,8 @@ impl Connection {
             }
             patience = IDLE;
             let (client, begun) = (self.place.client, Instant::now());
-            // Our page asks these all the time, and would read of little else.
-            let is_often = ["/api/status", "/api/log"];
+            // Our page and Prometheus ask these all the time, and would read of little else.
+            let is_often = ["/api/status", "/api/log", "/api/stats", "/metrics"];
             let is_often = is_often.iter().any(|path| request.target.starts_with(path));
             let Request { method, target, .. } = &request;
             // Others are answered at once, or tell what they want in the body.
